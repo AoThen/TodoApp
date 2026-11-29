@@ -22,7 +22,8 @@ import ConflictsModal from './components/tasks/ConflictsModal';
 import NotificationSystem from './components/NotificationSystem';
 import { clearDeviceKey } from './utils/crypto';
 import { clearWebDeviceId } from './services/deviceKey';
-import { toast } from 'react-toastify';
+import { toast, ToastContainer } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
 import './App.css';
 
 // 服务端数据统一交由 React Query 管理拉取、缓存与重试
@@ -549,6 +550,8 @@ const App: React.FC = () => {
         <AppContent />
         {/* 常驻挂载：保证 syncManager 冲突监听在任意视图（含登录页/加载中）下都生效 */}
         <ConflictsModal />
+        {/* 常驻挂载：react-toastify 必须渲染容器，否则全部 toast.success/error 静默失效 */}
+        <ToastContainer autoClose={3000} hideProgressBar={false} position="top-center" />
       </ErrorBoundary>
     </QueryClientProvider>
   );

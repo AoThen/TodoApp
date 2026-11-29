@@ -55,8 +55,17 @@ vi.mock('./services/websocket', () => ({
 
 vi.mock('react-toastify', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
-  ToastContainer: () => null,
+  ToastContainer: () => <div data-testid="toast-container" />,
 }));
+
+describe('App 通知容器常驻', () => {
+  it('任意视图下均挂载 toast 容器，防止提醒静默失效', async () => {
+    cleanup();
+    localStorage.clear();
+    render(<App />);
+    expect(await screen.findByTestId('toast-container')).toBeInTheDocument();
+  });
+});
 
 describe('App 登录守卫', () => {
   beforeEach(() => {
