@@ -17,6 +17,7 @@ services:
       - TZ=${TZ:-Asia/Shanghai}
       - INITIAL_ADMIN_EMAIL=${INITIAL_ADMIN_EMAIL:?必须在 .env 或环境中设置 INITIAL_ADMIN_EMAIL}
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:?必须在 .env 或环境中设置强 INITIAL_ADMIN_PASSWORD（禁止使用弱默认值）}
+      - SERVER_URL=${SERVER_URL:?必须在 .env 或环境中设置 SERVER_URL（设备对外可访问的服务器地址，写入配对二维码，生产填 https 域名）}
       - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
       - TRUSTED_PROXY=${TRUSTED_PROXY:-false}
       - STATIC_DIR=${STATIC_DIR:-web/build}
