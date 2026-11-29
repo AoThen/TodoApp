@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 
 	"todoapp/internal/crypto"
+	"todoapp/internal/db"
 )
 
 const (
@@ -32,20 +34,22 @@ var Upgrader = gorillawebsocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
 	CheckOrigin: func(r *http.Request) bool {
-		// 未配置白名单时放行（仅限本地开发；生产环境应配置 WS_ALLOWED_ORIGINS）
-		if len(wsAllowedOrigins) == 0 {
+		origin := r.Header.Get("Origin")
+		// 无 Origin 头:非浏览器客户端(如安卓 OkHttp),不存在跨站 CSRF 面,放行
+		if origin == "" {
 			return true
 		}
-		origin := r.Header.Get("Origin")
-		if origin == "" {
+		// 配置了白名单:仅放行白名单内的浏览器 Origin
+		if len(wsAllowedOrigins) > 0 {
+			for _, allowed := range wsAllowedOrigins {
+				if strings.EqualFold(origin, allowed) {
+					return true
+				}
+			}
 			return false
 		}
-		for _, allowed := range wsAllowedOrigins {
-			if strings.EqualFold(origin, allowed) {
-				return true
-			}
-		}
-		return false
+		// 未配置白名单:浏览器请求仅在非生产环境放行;生产环境 fail-closed
+		return os.Getenv("ENVIRONMENT") != "production"
 	},
 }
 
@@ -80,18 +84,20 @@ type Client struct {
 	userID    int64
 	email     string
 	deviceID  string
+	token     string
 	send      chan []byte
 	encryptor *WebSocketEncryptor
 }
 
 // NewClient 创建新客户端（cm 为该连接所属设备的密钥管理器）
-func NewClient(hub *Hub, conn *gorillawebsocket.Conn, userID int64, email, deviceID string, encryptionEnabled bool, cm *crypto.CryptoManager) *Client {
+func NewClient(hub *Hub, conn *gorillawebsocket.Conn, userID int64, email, deviceID, token string, encryptionEnabled bool, cm *crypto.CryptoManager) *Client {
 	return &Client{
 		hub:       hub,
 		conn:      conn,
 		userID:    userID,
 		email:     email,
 		deviceID:  deviceID,
+		token:     token,
 		send:      make(chan []byte, 256),
 		encryptor: NewWebSocketEncryptor(encryptionEnabled, email, cm),
 	}
@@ -108,6 +114,14 @@ func (c *Client) ReadPump() {
 	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	c.conn.SetPongHandler(func(string) error {
 		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		// 周期性复验令牌:登出/拉黑后命中的长连接应立即断开
+		// (每收到一次 pong 触发一次,pongWait*0.9≈54s)
+		if c.token != "" {
+			if revoked, err := db.IsTokenBlacklisted(c.token); err == nil && revoked {
+				log.Printf("websocket 令牌已失效,主动断开: user=%s", c.email)
+				_ = c.conn.Close()
+			}
+		}
 		return nil
 	})
 

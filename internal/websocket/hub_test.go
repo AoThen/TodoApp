@@ -8,7 +8,7 @@ import (
 )
 
 func newTestClient(h *Hub, userID int64) *Client {
-	return NewClient(h, nil, userID, "user@test.local", "", false, nil)
+	return NewClient(h, nil, userID, "user@test.local", "", "", false, nil)
 }
 
 func waitHubCount(t *testing.T, h *Hub, want int) {
@@ -144,13 +144,14 @@ func TestSendMessageOnClosedChannelDoesNotPanic(t *testing.T) {
 
 func TestCheckOrigin(t *testing.T) {
 	t.Cleanup(func() { SetAllowedOrigins(nil) })
+	t.Setenv("ENVIRONMENT", "development")
 
 	// 未配置白名单：放行（仅限开发）
 	SetAllowedOrigins(nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("Origin", "https://evil.example.com")
+	req.Header.Set("Origin", "https://dev.example.com")
 	if !Upgrader.CheckOrigin(req) {
-		t.Fatal("未配置白名单时应放行")
+		t.Fatal("开发环境未配置白名单应放行浏览器 Origin")
 	}
 
 	// 配置白名单：精确匹配（大小写不敏感）
@@ -168,7 +169,21 @@ func TestCheckOrigin(t *testing.T) {
 
 	// 空 Origin（非浏览器客户端）拒绝
 	req.Header.Del("Origin")
+	if !Upgrader.CheckOrigin(req) {
+		t.Fatal("无 Origin 的原生客户端应放行")
+	}
+
+	// 生产环境未配置白名单:浏览器 Origin fail-closed
+	t.Setenv("ENVIRONMENT", "production")
+	SetAllowedOrigins(nil)
+	req.Header.Set("Origin", "https://app.example.com")
 	if Upgrader.CheckOrigin(req) {
-		t.Fatal("白名单模式下空 Origin 应拒绝")
+		t.Fatal("生产环境未配置白名单应拒绝浏览器 Origin")
+	}
+
+	// 生产环境无 Origin 的原生客户端仍放行
+	req.Header.Del("Origin")
+	if !Upgrader.CheckOrigin(req) {
+		t.Fatal("生产环境无 Origin 的原生客户端应放行")
 	}
 }

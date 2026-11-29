@@ -53,6 +53,17 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, wsHub *websocket.Hu
 		return
 	}
 
+	// 登出后立即失效:拒绝已进入黑名单的访问令牌(比等待长连接下次 pong 复验更及时)
+	if blacklisted, blErr := db.IsTokenBlacklisted(token); blErr != nil {
+		log.Printf("WebSocket token 黑名单查询失败: %v", blErr)
+		response.ErrorResponse(w, "服务暂时不可用", http.StatusInternalServerError)
+		return
+	} else if blacklisted {
+		log.Printf("WebSocket connection rejected: token revoked from %s", r.RemoteAddr)
+		response.ErrorResponse(w, "令牌已失效", http.StatusUnauthorized)
+		return
+	}
+
 	userID, err := strconv.Atoi(claims.UserID)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -104,7 +115,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, wsHub *websocket.Hu
 	log.Printf("WebSocket connected: %s (ID: %d, encryption: %v)", claims.Email, userID, encryptionEnabled)
 
 	// 创建客户端并启动读写循环
-	client := websocket.NewClient(wsHub, conn, int64(userID), claims.Email, deviceID, encryptionEnabled, deviceCM)
+	client := websocket.NewClient(wsHub, conn, int64(userID), claims.Email, deviceID, token, encryptionEnabled, deviceCM)
 	wsHub.Register(client)
 
 	// 启动读写goroutine
