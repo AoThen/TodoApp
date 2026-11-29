@@ -304,9 +304,10 @@ func initSystemConfig(now time.Time) {
 	}
 }
 
-// SaveRefreshToken persists a refresh token for a user for rotation support
+// SaveRefreshToken persists a refresh token for a user for rotation support.
+// 令牌以 SHA-256 摘要落库，数据库中不保存明文刷新令牌。
 func SaveRefreshToken(userID string, token string, expiresAt time.Time) error {
-	_, err := DB.Exec("INSERT INTO tokens (user_id, access_token, refresh_token, expires_at, revoked) VALUES (?, NULL, ?, ?, 0)", userID, token, expiresAt)
+	_, err := DB.Exec("INSERT INTO tokens (user_id, access_token, refresh_token, expires_at, revoked) VALUES (?, NULL, ?, ?, 0)", userID, hashToken(token), expiresAt)
 	return err
 }
 
@@ -314,7 +315,7 @@ func SaveRefreshToken(userID string, token string, expiresAt time.Time) error {
 func ValidateRefreshToken(userID string, token string) (bool, error) {
 	var expiresAt time.Time
 	var revoked bool
-	err := DB.QueryRow("SELECT expires_at, revoked FROM tokens WHERE user_id = ? AND refresh_token = ?", userID, token).Scan(&expiresAt, &revoked)
+	err := DB.QueryRow("SELECT expires_at, revoked FROM tokens WHERE user_id = ? AND refresh_token = ?", userID, hashToken(token)).Scan(&expiresAt, &revoked)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return false, nil
@@ -332,7 +333,7 @@ func ValidateRefreshToken(userID string, token string) (bool, error) {
 
 // RevokeRefreshToken marks a refresh token as revoked (rotation/logout)
 func RevokeRefreshToken(userID string, token string) error {
-	_, err := DB.Exec("UPDATE tokens SET revoked = 1 WHERE user_id = ? AND refresh_token = ?", userID, token)
+	_, err := DB.Exec("UPDATE tokens SET revoked = 1 WHERE user_id = ? AND refresh_token = ?", userID, hashToken(token))
 	return err
 }
 
@@ -342,7 +343,7 @@ func RevokeRefreshToken(userID string, token string) error {
 func ConsumeRefreshToken(userID string, token string) (bool, error) {
 	result, err := DB.Exec(
 		"UPDATE tokens SET revoked = 1 WHERE user_id = ? AND refresh_token = ? AND revoked = 0 AND expires_at > ?",
-		userID, token, time.Now(),
+		userID, hashToken(token), time.Now(),
 	)
 	if err != nil {
 		return false, err
