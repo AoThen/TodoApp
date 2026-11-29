@@ -171,13 +171,14 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 批量插入
-	insertedIDs, err := db.BatchInsertTasks(userIDInt, tasks)
+	insertedIDs, dbSkipped, err := db.BatchInsertTasks(userIDInt, tasks)
 	if err != nil {
 		log.Printf("批量插入失败: %v", err)
 		response.ErrorResponse(w, "导入失败", http.StatusInternalServerError)
 		return
 	}
 
+	skippedCount += dbSkipped
 	importedCount = len(insertedIDs)
 
 	// 记录导入审计日志

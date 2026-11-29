@@ -18,20 +18,20 @@ func generateImportLocalID() string {
 }
 
 // BatchInsertTasks 批量插入任务（用于导入）
-func BatchInsertTasks(userID int, tasks []map[string]interface{}) ([]int64, error) {
+func BatchInsertTasks(userID int, tasks []map[string]interface{}) (insertedIDs []int64, skipped int, err error) {
 	tx, err := DB.Begin()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	committed := false
 	defer func() {
-		if err != nil {
+		// 仅在成功提交后不再回滚。此前的 defer 读取的是被循环内 `:=` 遮蔽的 err,
+		// 恒为 nil,导致出现致命错误时仍会提交并返回错误(留下部分写入)。
+		if !committed {
 			_ = tx.Rollback()
-		} else {
-			_ = tx.Commit()
 		}
 	}()
 
-	var insertedIDs []int64
 	now := time.Now().UTC()
 
 	for _, taskData := range tasks {
@@ -50,6 +50,7 @@ func BatchInsertTasks(userID int, tasks []map[string]interface{}) ([]int64, erro
 		}
 
 		if title == "" {
+			skipped++
 			continue
 		}
 
@@ -81,24 +82,30 @@ func BatchInsertTasks(userID int, tasks []map[string]interface{}) ([]int64, erro
 			dueAtArg = dueAt
 		}
 
-		result, err := tx.Exec(
+		result, execErr := tx.Exec(
 			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, sortOrder, recurrenceType, recurrenceSeriesID,
 		)
-
-		if err != nil {
+		if execErr != nil {
+			// 单行失败(如 local_id 冲突)跳过并计数,不中断整批
+			skipped++
 			continue
 		}
 
-		id, err := result.LastInsertId()
-		if err != nil {
-			return nil, err
+		id, idErr := result.LastInsertId()
+		if idErr != nil {
+			// 致命错误:回滚整批并向上抛出
+			return nil, skipped, idErr
 		}
 
 		insertedIDs = append(insertedIDs, id)
 	}
 
-	return insertedIDs, nil
+	if err := tx.Commit(); err != nil {
+		return nil, skipped, err
+	}
+	committed = true
+	return insertedIDs, skipped, nil
 }
 
 // taskValue 从interface安全地转换为字符串
