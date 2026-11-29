@@ -84,11 +84,31 @@ describe('apiService', () => {
     expect(localStorage.getItem('access_token')).toBe('at-2');
   });
 
-  it('refreshToken 失败时清理令牌并抛错', async () => {
+  it('refreshToken 瞬态失败(网络)时保留令牌并抛错', async () => {
     localStorage.setItem('access_token', 'stale');
-    getClient().post.mockRejectedValueOnce(new Error('refresh failed'));
+    getClient().post.mockRejectedValueOnce(new Error('network down'));
 
-    await expect(apiService.refreshToken()).rejects.toThrow('refresh failed');
+    await expect(apiService.refreshToken()).rejects.toThrow('network down');
+    expect(localStorage.getItem('access_token')).toBe('stale');
+  });
+
+  it('refreshToken 被服务端 401 拒绝时清理令牌并抛错', async () => {
+    localStorage.setItem('access_token', 'stale');
+    const err: any = new Error('unauthorized');
+    err.response = { status: 401 };
+    getClient().post.mockRejectedValueOnce(err);
+
+    await expect(apiService.refreshToken()).rejects.toBe(err);
+    expect(localStorage.getItem('access_token')).toBeNull();
+  });
+
+  it('refreshToken 被服务端 403 拒绝时清理令牌并抛错', async () => {
+    localStorage.setItem('access_token', 'stale');
+    const err: any = new Error('forbidden');
+    err.response = { status: 403 };
+    getClient().post.mockRejectedValueOnce(err);
+
+    await expect(apiService.refreshToken()).rejects.toBe(err);
     expect(localStorage.getItem('access_token')).toBeNull();
   });
 
@@ -289,7 +309,8 @@ describe('apiService', () => {
     expect(window.location.href).toBe('/login');
   });
 
-  it('401 业务请求：刷新失败时清理令牌并抛出原错误', async () => {
+  it('401 业务请求：刷新瞬态失败时保留令牌、不跳转并抛出原错误', async () => {
+    localStorage.setItem('access_token', 'keep');
     getClient().post.mockRejectedValueOnce(new Error('refresh exploded'));
     const error: any = {
       config: { url: '/tasks', headers: {} },
@@ -298,6 +319,22 @@ describe('apiService', () => {
     };
 
     await expect(responseRejected()(error)).rejects.toThrow('refresh exploded');
+    expect(localStorage.getItem('access_token')).toBe('keep');
+    expect(window.location.href).not.toBe('/login');
+  });
+
+  it('401 业务请求：刷新被服务端 401 拒绝时清理令牌并跳转登录', async () => {
+    localStorage.setItem('access_token', 'stale');
+    const rerr: any = new Error('refresh rejected');
+    rerr.response = { status: 401 };
+    getClient().post.mockRejectedValueOnce(rerr);
+    const error: any = {
+      config: { url: '/tasks', headers: {} },
+      response: { status: 401 },
+      message: 'unauthorized',
+    };
+
+    await expect(responseRejected()(error)).rejects.toBe(rerr);
     expect(localStorage.getItem('access_token')).toBeNull();
     expect(window.location.href).toBe('/login');
   });

@@ -6,6 +6,13 @@ import { Task, DeltaChange } from './indexedDB';
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 const REQUEST_TIMEOUT = 30000;
 
+// 服务端明确拒绝令牌(401/403)时才应登出;网络中断/超时/5xx 属瞬态错误,
+// 不应据此清令牌,否则弱网下会被强制退出登录
+function isAuthRejection(error: unknown): boolean {
+  const status = (error as AxiosError).response?.status;
+  return status === 401 || status === 403;
+}
+
 class ApiService {
   private client: AxiosInstance;
   private refreshPromise: Promise<void> | null = null;
@@ -86,8 +93,11 @@ class ApiService {
             return this.client(originalRequest as AxiosRequestConfig);
           } catch (refreshError) {
             this.refreshPromise = null;
-            this.clearTokens();
-            window.location.href = '/login';
+            // 仅服务端明确拒绝(401/403)时登出;瞬态错误保留会话,避免弱网强制登出
+            if (isAuthRejection(refreshError)) {
+              this.clearTokens();
+              window.location.href = '/login';
+            }
             throw refreshError;
           }
         }
@@ -162,6 +172,8 @@ class ApiService {
       const { access_token, expires_in } = response.data;
 
       if (!access_token) {
+        // 服务端 2xx 却未下发令牌:会话异常,清理后抛错
+        this.clearTokens();
         throw new Error('No access token received from refresh');
       }
 
@@ -169,7 +181,10 @@ class ApiService {
       localStorage.removeItem('refresh_token');
       localStorage.setItem('token_expires_at', String(Date.now() + expires_in * 1000));
     } catch (error) {
-      this.clearTokens();
+      // 仅服务端明确拒绝时清理令牌;瞬态错误保留会话,交由上层重试
+      if (isAuthRejection(error)) {
+        this.clearTokens();
+      }
       throw error;
     }
   }
