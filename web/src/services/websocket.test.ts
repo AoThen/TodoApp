@@ -227,4 +227,20 @@ describe('websocketService', () => {
     expect(MockWebSocket.instances.length).toBe(before);
     expect(websocketService.isConnected()).toBe(false);
   });
+
+  it('重连时读取最新 access_token（断线期间令牌已刷新）', async () => {
+    vi.useFakeTimers();
+    await websocketService.connect('tok-old', true);
+    await flushAsync();
+
+    // 模拟断线期间 access_token 已被刷新
+    localStorage.setItem('access_token', 'tok-new');
+    MockWebSocket.instances[0].onclose?.();
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1].url).toContain('token=tok-new');
+
+    localStorage.removeItem('access_token');
+  });
 });

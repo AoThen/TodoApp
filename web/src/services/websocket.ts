@@ -246,8 +246,10 @@ class WebSocketService {
       console.log(`[WebSocket] Reconnecting in ${delay}ms... (attempt ${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`);
 
       this.reconnectTimer = window.setTimeout(() => {
-        if (this.token) {
-          this.connect(this.token, this.encryptionEnabled, true);
+        // 重连时读取最新 access_token：断线期间可能已刷新令牌，复用旧 token 会持续 401
+        const latestToken = localStorage.getItem('access_token') || this.token;
+        if (latestToken) {
+          this.connect(latestToken, this.encryptionEnabled, true);
         }
       }, delay);
     } else {
