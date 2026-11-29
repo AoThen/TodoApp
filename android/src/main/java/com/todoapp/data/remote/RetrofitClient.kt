@@ -52,6 +52,35 @@ object RetrofitClient {
         }
     }
 
+    /**
+     * 为「待配对的目标服务器」创建一次性的 ApiService,用于配对阶段访问尚未切换过去的服务器。
+     * 不缓存、不修改全局 BASE_URL,且不含鉴权/加密拦截器:配对接口为公开接口,
+     * 此刻也尚未持有目标服务器的设备密钥(带加密/鉴权拦截器反而可能污染或失败)。
+     */
+    fun getPairingApiService(serverUrl: String): ApiService {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(createLoggingInterceptor())
+            .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
+            .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
+            .build()
+        return Retrofit.Builder()
+            .baseUrl(normalizeBaseUrl(serverUrl))
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(ApiService::class.java)
+    }
+
+    private fun normalizeBaseUrl(baseUrl: String): String {
+        return when {
+            baseUrl.endsWith("/api/v1/") -> baseUrl
+            baseUrl.endsWith("/api/v1") -> "$baseUrl/"
+            baseUrl.endsWith("/") -> baseUrl + "api/v1/"
+            else -> "$baseUrl/api/v1/"
+        }
+    }
+
     private fun getRetrofit(context: Context): Retrofit {
         return retrofit ?: synchronized(this) {
             retrofit ?: Retrofit.Builder()
@@ -240,15 +269,7 @@ object RetrofitClient {
     }
 
     fun setBaseUrl(baseUrl: String) {
-        BASE_URL = if (baseUrl.endsWith("/")) {
-            if (!baseUrl.endsWith("/api/v1/")) {
-                baseUrl + "api/v1/"
-            } else {
-                baseUrl
-            }
-        } else {
-            baseUrl + "/api/v1/"
-        }
+        BASE_URL = normalizeBaseUrl(baseUrl)
 
         retrofit = null
         apiService = null

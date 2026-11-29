@@ -70,7 +70,7 @@ class PairingViewModel @Inject constructor() : ViewModel() {
 
                 // 无配对凭据（如自定义服务器）时，先向服务端申请一次性配对码
                 if (pairingKey.isNullOrEmpty()) {
-                    val initResponse = RetrofitClient.getApiService(context)
+                    val initResponse = RetrofitClient.getPairingApiService(pairingData.server)
                         .initPairing(InitPairingRequest("android", deviceId))
                     val initBody = initResponse.body()
                     if (!initResponse.isSuccessful || initBody == null) {
@@ -85,7 +85,7 @@ class PairingViewModel @Inject constructor() : ViewModel() {
 
                 // 生成一次性客户端密钥对，用其公钥领取本设备专属密钥
                 val clientKey = EcdhKeyWrap.generateClientKeyPair()
-                val pairResponse = RetrofitClient.getApiService(context).pairDevice(
+                val pairResponse = RetrofitClient.getPairingApiService(serverUrl).pairDevice(
                     PairingRequest(
                         key = pairingKey,
                         deviceType = "android",
