@@ -39,8 +39,11 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
   const [showRefreshConfirm, setShowRefreshConfirm] = useState<boolean>(false);
 
   useEffect(() => {
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1';
-    const baseUrl = apiUrl.replace('/api/v1', '');
+    // 同源部署（未配置 VITE_API_URL）：服务器地址取当前访问 origin，
+    // 防止服务端 SERVER_URL 未配置时二维码指向 localhost；分离部署时取 API 根路径
+    const baseUrl = import.meta.env.VITE_API_URL
+      ? import.meta.env.VITE_API_URL.replace('/api/v1', '')
+      : window.location.origin;
     setServerUrl(baseUrl);
 
     initPairingFlow(baseUrl);
@@ -54,7 +57,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       const qrInfo = await apiService.initPairing('web');
 
       setKey(qrInfo.key);
-      setQrData(buildPairingData(qrInfo));
+      setQrData(buildPairingData(qrInfo, baseUrl));
 
       // 网页自身领取每设备密钥（幂等：已持有则跳过），与二维码使用不同的一次性配对码
       await ensureDeviceKey();
@@ -73,12 +76,14 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
     key: string;
     server_url: string;
     expires_at: string;
-  }): string => {
+  }, qrServer: string): string => {
     const pairingData: PairingData = {
       v: 2,
       type: 'todoapp-pairing',
       key: info.key,
-      server: info.server_url,
+      // 同源部署下以当前 origin 为准（服务端 SERVER_URL 未配置时仍可用）；
+      // 分离部署（配置 VITE_API_URL）时信任服务端返回的 server_url
+      server: import.meta.env.VITE_API_URL ? info.server_url : qrServer,
       expires: Math.floor(new Date(info.expires_at).getTime() / 1000),
     };
     return JSON.stringify(pairingData);
@@ -116,7 +121,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       
       setKey(pairingInfo.key);
 
-      setQrData(buildPairingData(pairingInfo));
+      setQrData(buildPairingData(pairingInfo, serverUrl));
 
       setSuccess('二维码已刷新');
       setTimeout(() => setSuccess(''), 3000);

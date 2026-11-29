@@ -65,7 +65,7 @@ describe('DevicePairing', () => {
     await waitFor(() => expect(mockApiService.initPairing).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mockEnsureDeviceKey).toHaveBeenCalled());
     expect(mockApiService.getDevices).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('http://localhost:8080')).toBeInTheDocument();
+    expect(screen.getByText(window.location.origin)).toBeInTheDocument();
   });
 
   it('二维码为 v2 且不含任何长期密钥', async () => {
@@ -78,7 +78,8 @@ describe('DevicePairing', () => {
       v: 2,
       type: 'todoapp-pairing',
       key: pairingInfo.key,
-      server: pairingInfo.server_url,
+      // 同源模式（未配置 VITE_API_URL）下二维码 server 取当前 origin，而非服务端默认值
+      server: window.location.origin,
       expires: Math.floor(new Date(pairingInfo.expires_at).getTime() / 1000),
     });
     expect(payload.encryption_key).toBeUndefined();
