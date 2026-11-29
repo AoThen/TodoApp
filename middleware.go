@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -161,7 +162,13 @@ func getClientIP(r *http.Request) string {
 			}
 		}
 	}
-	return strings.Split(r.RemoteAddr, ":")[0]
+	// RemoteAddr 形如 "ip:port";IPv6 为 "[::1]:port"。用 SplitHostPort 正确剥离端口,
+	// 避免 strings.Split(...,":") 在 IPv6 下取值错误(导致所有 IPv6 客户端共用同一限流桶)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func securityMiddleware(next http.Handler) http.Handler {

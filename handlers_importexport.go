@@ -210,6 +210,10 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 导出可能耗时较长(大库流式输出),放宽本条响应的写超时:
+	// 全局 WriteTimeout 仅 15s,大导出会被中途截断。不支持时回退到全局超时。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Minute))
+
 	t := r.URL.Query().Get("type")
 	if t != "tasks" {
 		response.ErrorResponse(w, "不支持的导出类型", http.StatusBadRequest)

@@ -21,6 +21,26 @@ func resetRateLimitState() {
 	ipMutex.Unlock()
 }
 
+func TestGetClientIPHandlesIPv6(t *testing.T) {
+	prev := trustedProxy
+	trustedProxy = false
+	t.Cleanup(func() { trustedProxy = prev })
+
+	cases := map[string]string{
+		"[::1]:54321":       "::1",
+		"[2001:db8::1]:443": "2001:db8::1",
+		"203.0.113.7:8080":  "203.0.113.7",
+		"203.0.113.9":       "203.0.113.9", // 无端口时原样返回
+	}
+	for remote, want := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		if got := getClientIP(req); got != want {
+			t.Errorf("getClientIP(%q)=%q, want %q", remote, got, want)
+		}
+	}
+}
+
 func TestLoginAllowedWithinWindow(t *testing.T) {
 	resetRateLimitState()
 	ip := "1.2.3.4"
