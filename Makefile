@@ -61,10 +61,20 @@ shell:
 
 # 清理
 clean: stop
-	@echo "🧹 清理容器和镜像..."
-	docker-compose down -v --rmi all
-	docker system prune -f
-	@echo "✅ 清理完成"
+	@echo "🧹 清理容器和镜像（保留数据卷）..."
+	docker-compose down --rmi all
+	@echo "✅ 清理完成（数据卷已保留；如需删除数据请用 make clean-data）"
+
+# 彻底重置：删除数据卷（会清空数据库），需显式确认，避免误删
+clean-data:
+	@printf "⚠️  将删除数据卷并清空数据库，确认请输入 YES: "; \
+	read ok; \
+	if [ "$$ok" = "YES" ]; then \
+		docker-compose down -v; \
+		echo "✅ 数据卷已删除"; \
+	else \
+		echo "已取消"; \
+	fi
 
 # 备份数据库（经 sqlite3 .backup 生成一致性快照，避免直接 cat 活库丢失 WAL 数据）
 db-backup:
