@@ -12,6 +12,9 @@ vi.mock('./services/indexedDB', () => ({
     addTask: vi.fn(async () => undefined),
     updateTask: vi.fn(async () => undefined),
     deleteTask: vi.fn(async () => undefined),
+    clearAllTasks: vi.fn(async () => undefined),
+    clearAllDeltas: vi.fn(async () => undefined),
+    clearAllConflicts: vi.fn(async () => undefined),
   },
 }));
 
@@ -169,5 +172,27 @@ describe('App 登录守卫', () => {
     });
     expect(vi.mocked(apiService.logout)).toHaveBeenCalled();
     expect(localStorage.getItem('access_token')).toBeNull();
+  });
+
+  it('登出时先停止自动同步并清理本地数据，同步失败也不阻塞登出', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    const { syncManager } = await import('./services/syncManager');
+    vi.mocked(apiService.logout).mockImplementation(async () => {
+      localStorage.removeItem('access_token');
+    });
+    vi.mocked(syncManager.sync).mockRejectedValueOnce(new Error('flush failed'));
+    localStorage.setItem('access_token', 'token-out2');
+    render(<App />);
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '登出' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /login/i })).toBeInTheDocument();
+    });
+    expect(vi.mocked(syncManager.stopAutoSync)).toHaveBeenCalled();
+    expect(vi.mocked(indexedDBService.clearAllTasks)).toHaveBeenCalled();
+    expect(vi.mocked(indexedDBService.clearAllDeltas)).toHaveBeenCalled();
   });
 });

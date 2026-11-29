@@ -216,6 +216,11 @@ class IndexedDBService {
     await this.db!.clear('delta_queue');
   }
 
+  // 清空本地全部任务(登出时使用,避免下一个账号看到上一账号残留数据)
+  async clearAllTasks(): Promise<void> {
+    await this.db!.clear('tasks');
+  }
+
   // Sync meta operations
   async getSyncMeta(userId: string): Promise<SyncMeta | undefined> {
     return this.db!.get('sync_meta', userId);

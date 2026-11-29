@@ -431,10 +431,34 @@ const AppContent: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    // 先停止自动同步并断开实时连接,避免登出清理过程中后台同步与本地库竞争
+    syncManager.stopAutoSync();
     websocketService.disconnect();
+
+    // 登出前限时冲刷未同步的本地变更(超时/失败均不阻塞登出)
+    let syncTimer = 0;
+    try {
+      await Promise.race([
+        syncManager.sync(),
+        new Promise<void>((_, reject) => {
+          syncTimer = window.setTimeout(() => reject(new Error('logout sync timeout')), 5000);
+        }),
+      ]);
+    } catch {
+      // 忽略:登出不因同步失败而阻塞
+    } finally {
+      clearTimeout(syncTimer);
+    }
+
     await apiService.logout();
     clearDeviceKey();
     clearWebDeviceId();
+
+    // 清空本地全部任务/增量/冲突,避免下一个账号看到上一账号残留数据
+    await indexedDBService.clearAllTasks();
+    await indexedDBService.clearAllDeltas();
+    await indexedDBService.clearAllConflicts();
+
     setAuthToken(null);
     setTasks([]);
     setIsAdmin(false);
