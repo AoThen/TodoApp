@@ -89,7 +89,7 @@ describe('DevicePairing', () => {
     vi.stubEnv('VITE_API_URL', 'https://api.example.com/api/v1');
     try {
       renderPairing();
-      await waitFor(() => expect(screen.getByText('设备配对成功!')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('设备配对成功！')).toBeInTheDocument());
 
       expect(screen.getByText('https://api.example.com')).toBeInTheDocument();
 
