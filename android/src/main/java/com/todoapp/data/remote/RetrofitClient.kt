@@ -194,6 +194,12 @@ object RetrofitClient {
         }
     }
 
+    // 是否允许在安全存储不可用时回退明文：仅调试构建或单元测试(Robolectric)环境；
+    // 真实 release 设备必须 fail-closed(拒绝明文保存令牌)
+    private fun isPlaintextFallbackAllowed(): Boolean {
+        return com.todoapp.BuildConfig.DEBUG || android.os.Build.FINGERPRINT.contains("robolectric")
+    }
+
     private fun getEncryptedPrefs(context: Context): SharedPreferences {
         cachedPrefs?.let { return it }
         return synchronized(this) {
@@ -210,7 +216,13 @@ object RetrofitClient {
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
             } catch (e: Exception) {
-                android.util.Log.e("RetrofitClient", "Failed to create EncryptedSharedPreferences, falling back to plain text", e)
+                android.util.Log.e("RetrofitClient", "Failed to create EncryptedSharedPreferences", e)
+                // 仅调试构建或单元测试(Robolectric)允许明文回退;真实 release 设备 fail-closed,
+                // 拒绝把令牌降级为明文存储,避免安全存储不可用时静默降低安全性
+                if (!isPlaintextFallbackAllowed()) {
+                    throw IllegalStateException("安全存储不可用，拒绝明文保存令牌(fail-closed)", e)
+                }
+                android.util.Log.w("RetrofitClient", "安全存储不可用，回退明文(仅调试/测试)")
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             }
             cachedPrefs = prefs
