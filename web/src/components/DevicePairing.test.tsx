@@ -85,6 +85,22 @@ describe('DevicePairing', () => {
     expect(payload.encryption_key).toBeUndefined();
   });
 
+  it('配置 VITE_API_URL 时服务器地址与二维码 server 信任服务端返回值', async () => {
+    vi.stubEnv('VITE_API_URL', 'https://api.example.com/api/v1');
+    try {
+      renderPairing();
+      await waitFor(() => expect(screen.getByText('设备配对成功!')).toBeInTheDocument());
+
+      expect(screen.getByText('https://api.example.com')).toBeInTheDocument();
+
+      const svg = document.getElementById('pairing-qr-code')!;
+      const payload = JSON.parse(svg.getAttribute('data-value')!);
+      expect(payload.server).toBe(pairingInfo.server_url);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('配对成功显示提示、已配对徽标与二维码内容', async () => {
     renderPairing();
     await waitFor(() => expect(screen.getByText('设备配对成功！')).toBeInTheDocument());
