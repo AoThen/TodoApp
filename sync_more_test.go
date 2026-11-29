@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,6 +155,118 @@ func TestSyncPoisonDeltaSkipped(t *testing.T) {
 	tasks, _ := dataMap(out)["tasks"].([]interface{})
 	if len(tasks) != 2 {
 		t.Errorf("正常 delta 应照常落库（2 条）, got %d: %v", len(tasks), out)
+	}
+}
+
+// TestSyncInvalidValuesRejected 验证携带非法枚举/超长标题/坏日期的 delta 被单条拒绝回执，
+// 不阻塞同批正常变更（PATCH 严格 400 由 TestTaskPatchInvalidFields 覆盖）
+func TestSyncInvalidValuesRejected(t *testing.T) {
+	cleanTables(t)
+	changes := []map[string]interface{}{
+		{
+			"local_id": "local-inv-status", "op": "insert",
+			"payload":        map[string]interface{}{"title": "状态越界", "status": "DONE", "priority": "medium"},
+			"client_version": 0,
+		},
+		{
+			"local_id": "local-inv-prio", "op": "insert",
+			"payload":        map[string]interface{}{"title": "优先级越界", "status": "todo", "priority": "urgent"},
+			"client_version": 0,
+		},
+		{
+			"local_id": "local-inv-title", "op": "insert",
+			"payload":        map[string]interface{}{"title": strings.Repeat("长", 201), "status": "todo", "priority": "medium"},
+			"client_version": 0,
+		},
+		{
+			"local_id": "local-inv-due", "op": "insert",
+			"payload":        map[string]interface{}{"title": "坏日期", "status": "todo", "priority": "medium", "due_at": "not-a-date"},
+			"client_version": 0,
+		},
+		{
+			"local_id": "local-inv-empty-title", "op": "insert",
+			"payload":        map[string]interface{}{"status": "todo", "priority": "medium"},
+			"client_version": 0,
+		},
+		insertChange("local-inv-ok", "正常任务"),
+	}
+	resp, out := syncChanges(t, userTok, "", changes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("含非法 delta 的同步仍应 200（不阻塞整批）, got %d %v", resp.StatusCode, out)
+	}
+	clientChanges, _ := out["client_changes"].([]interface{})
+	if len(clientChanges) != 6 {
+		t.Fatalf("6 条 delta 均应有回执, got %d: %v", len(clientChanges), out)
+	}
+	// 前 5 条非法变更：server_id=0 回执
+	for i := 0; i < 5; i++ {
+		cc, _ := clientChanges[i].(map[string]interface{})
+		if cc == nil {
+			t.Fatalf("client_change[%d] 结构异常: %v", i, clientChanges[i])
+		}
+		if sid, _ := cc["server_id"].(float64); sid != 0 {
+			t.Errorf("非法 delta %s 应回执 server_id=0, got %v", cc["local_id"], cc)
+		}
+	}
+	// 第 6 条正常变更：拿到真实 server_id
+	if cc, _ := clientChanges[5].(map[string]interface{}); cc == nil {
+		t.Fatalf("client_change[5] 结构异常: %v", clientChanges[5])
+	} else if sid, _ := cc["server_id"].(float64); sid == 0 {
+		t.Errorf("正常 delta 应拿到 server_id>0, got %v", cc)
+	}
+
+	// 仅正常任务入库，非法值未污染数据库
+	_, out = doJSON(t, http.MethodGet, "/api/v1/tasks?page=1&page_size=100", userTok, nil)
+	if tasks, _ := dataMap(out)["tasks"].([]interface{}); len(tasks) != 1 {
+		t.Errorf("应仅入库 1 个任务, got %d: %v", len(tasks), out)
+	}
+
+	// 更新路径同样拒绝非法枚举值
+	serverID := clientChanges[5].(map[string]interface{})["server_id"].(float64)
+	updResp, updOut := syncChanges(t, userTok, "", []map[string]interface{}{
+		{
+			"local_id": "local-inv-upd", "op": "update",
+			"payload":        map[string]interface{}{"id": serverID, "status": "ARCHIVED!"},
+			"client_version": 1,
+		},
+	})
+	if updResp.StatusCode != http.StatusOK {
+		t.Fatalf("含非法 update 的同步应 200, got %d %v", updResp.StatusCode, updOut)
+	}
+	updChanges, _ := updOut["client_changes"].([]interface{})
+	if len(updChanges) != 1 {
+		t.Fatalf("update 应回执 1 条, got %v", updChanges)
+	}
+	if cc, _ := updChanges[0].(map[string]interface{}); cc == nil || cc["server_id"].(float64) != 0 {
+		t.Errorf("非法 update 应回执 server_id=0, got %v", updChanges[0])
+	}
+}
+
+// TestTaskPatchInvalidFields 验证 REST PATCH 对非法 status/priority/标题 严格 400
+func TestTaskPatchInvalidFields(t *testing.T) {
+	cleanTables(t)
+	task := createTaskViaAPI(t, userTok, "待PATCH任务")
+	taskID := task["id"].(float64)
+
+	cases := []map[string]interface{}{
+		{"status": "DONE"},
+		{"priority": "urgent"},
+		{"title": strings.Repeat("长", 201)},
+		{"due_at": "not-a-date"},
+	}
+	for i, body := range cases {
+		resp, out := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/tasks/%v", taskID), userTok, body)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("case %d (%v) 应 400, got %d %v", i, body, resp.StatusCode, out)
+		}
+	}
+
+	// 合法 PATCH 不受影响
+	resp, out := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/tasks/%v", taskID), userTok, map[string]interface{}{
+		"status": "done", "priority": "high",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("合法 PATCH 应 200, got %d %v", resp.StatusCode, out)
 	}
 }
 

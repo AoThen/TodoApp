@@ -172,6 +172,22 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				recurrenceSeriesID = ""
 			}
 
+			// 输入字段校验：缺标题或非法 title/status/priority/due_at 的单条 delta
+			// 拒绝并回执 server_id=0（客户端据此清理滞留 delta），不阻塞同批其他变更
+			msg := ""
+			if title == "" {
+				msg = "任务标题不能为空"
+			} else {
+				msg = validateTaskFields(title, status, priority, dueAt)
+			}
+			if msg != "" {
+				log.Printf("同步插入校验失败，拒绝该条 delta: local_id=%s %s", c.LocalID, msg)
+				clientChanges = append(clientChanges, map[string]interface{}{
+					"local_id": c.LocalID, "server_id": int64(0), "op": "insert",
+				})
+				continue
+			}
+
 			// ✅ 检查 local_id 是否已存在（冲突检测）
 			existingID, _, checkErr := db.TaskExistsByLocalID(tx, userID, c.LocalID)
 			if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
@@ -250,6 +266,20 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				var clientDueAt *string
 				if v, ok := c.Payload["due_at"].(string); ok {
 					clientDueAt = &v
+				}
+
+				// 字段级校验：payload 中携带的 title/status/priority/due_at 非法时，
+				// 拒绝该条 delta 并回执 server_id=0（客户端清理滞留 delta），不阻塞同批其他变更
+				cTitle, _ := c.Payload["title"].(string)
+				cStatus, _ := c.Payload["status"].(string)
+				cPriority, _ := c.Payload["priority"].(string)
+				cDueAt, _ := c.Payload["due_at"].(string)
+				if msg := validateTaskFields(cTitle, cStatus, cPriority, cDueAt); msg != "" {
+					log.Printf("同步更新校验失败，拒绝该条 delta: local_id=%s id=%v %s", c.LocalID, idVal, msg)
+					clientChanges = append(clientChanges, map[string]interface{}{
+						"local_id": c.LocalID, "server_id": int64(0), "op": op,
+					})
+					continue
 				}
 
 				// ✅ 获取服务器当前版本和数据（校验任务归属，防止越权修改他人任务）

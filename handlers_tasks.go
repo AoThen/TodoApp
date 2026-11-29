@@ -210,6 +210,12 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// 字段级校验：与 POST 一致，拒绝枚举越界的 status/priority 与超长标题，防止脏数据入库
+		if msg := validateTaskFields(title, status, priority, dueAt); msg != "" {
+			response.ErrorResponse(w, msg, http.StatusBadRequest)
+			return
+		}
+
 		// 手动排序/循环任务字段：显式携带才更新
 		extra := &db.TaskExtraFields{}
 		hasExtra := false
@@ -448,4 +454,26 @@ func isValidTaskPriority(s string) bool {
 		return true
 	}
 	return false
+}
+
+// validateTaskFields 校验任务写入路径（REST PATCH / delta sync）可显式携带的字段。
+// 空串视为"未携带"跳过；返回非空错误消息表示校验失败
+func validateTaskFields(title, status, priority, dueAt string) string {
+	if title != "" && !validator.IsValidTaskTitle(title) {
+		return "标题长度需在1-200字符之间"
+	}
+	if status != "" && !isValidTaskStatus(status) {
+		return "任务状态无效"
+	}
+	if priority != "" && !isValidTaskPriority(priority) {
+		return "优先级无效"
+	}
+	if dueAt != "" {
+		if _, err := time.Parse(time.RFC3339, dueAt); err != nil {
+			if _, err2 := time.Parse("2006-01-02", dueAt); err2 != nil {
+				return "截止日期格式无效"
+			}
+		}
+	}
+	return ""
 }
