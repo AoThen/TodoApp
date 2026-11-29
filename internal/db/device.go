@@ -118,6 +118,9 @@ func GetUserDevices(userID int) ([]map[string]interface{}, error) {
 			"is_active":   isActive.Bool,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 

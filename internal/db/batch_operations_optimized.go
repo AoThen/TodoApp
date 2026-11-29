@@ -70,6 +70,9 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		}
 		tasksToProcess = append(tasksToProcess, t)
 	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 
 	if len(tasksToProcess) == 0 {
 		return 0, nil

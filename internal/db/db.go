@@ -411,6 +411,9 @@ func GetTasksChangedSince(userID int, since time.Time) ([]map[string]interface{}
 			"op":                   "update",
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -610,6 +613,10 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 			}
 			batch = append(batch, row)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 
 		if len(batch) == 0 {
@@ -754,6 +761,9 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 			"recurrence_series_id": recurrenceSeriesID.String,
 		}
 		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 	return results, total, nil
 }
@@ -1057,6 +1067,9 @@ func GetAllUsers() ([]map[string]interface{}, error) {
 			"is_locked":            lockedUntil.Valid && lockedUntil.Time.After(time.Now()),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -1142,6 +1155,9 @@ func GetUsersPaginated(page, pageSize int, email, role string) ([]map[string]int
 			"updated_at":           updatedAt,
 			"is_locked":            lockedUntil.Valid && lockedUntil.Time.After(time.Now()),
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 
 	return userResults, total, nil
@@ -1380,6 +1396,9 @@ func GetAdminLogs(filters map[string]string) ([]map[string]interface{}, error) {
 			"timestamp":      timestamp,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -1441,6 +1460,9 @@ func GetLoginLogsWithFilters(filters map[string]string) ([]map[string]interface{
 			"timestamp":  timestamp,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -1459,6 +1481,9 @@ func GetSystemConfig() (map[string]string, error) {
 			return nil, err
 		}
 		config[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return config, nil
 }
@@ -1577,6 +1602,9 @@ func GetNotificationsPaginated(userID int, page, pageSize int, filters map[strin
 				return nil
 			}(),
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 
 	return results, total, nil
