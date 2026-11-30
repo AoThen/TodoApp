@@ -18,7 +18,7 @@ class SyncPayloadConverterTest {
             {"id":0,"localId":"abc","serverId":null,"userId":"1","serverVersion":0,
              "title":"买牛奶","description":"两盒","status":"todo","priority":"high",
              "dueAt":"2026-12-01","createdAt":"2026-11-20T00:00:00Z","updatedAt":"2026-11-20T00:00:00Z",
-             "completedAt":null,"isDeleted":false,"isArchived":false,"archivedAt":null,
+             "completedAt":null,"isDeleted":false,
              "lastModified":"2026-11-20T00:00:00Z"}
         """.trimIndent()
 
@@ -39,7 +39,7 @@ class SyncPayloadConverterTest {
             {"id":7,"localId":"abc","serverId":42,"userId":"1","serverVersion":3,
              "title":"改标题","description":"","status":"done","priority":"low",
              "dueAt":null,"createdAt":"2026-11-20T00:00:00Z","updatedAt":"2026-11-20T01:00:00Z",
-             "completedAt":null,"isDeleted":false,"isArchived":false,"archivedAt":null,
+             "completedAt":null,"isDeleted":false,
              "lastModified":"2026-11-20T01:00:00Z"}
         """.trimIndent()
 

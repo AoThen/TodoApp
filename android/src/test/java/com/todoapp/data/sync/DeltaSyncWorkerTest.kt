@@ -5,17 +5,15 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.todoapp.data.local.AppDatabase
-import com.todoapp.data.local.ConflictDao
+import com.todoapp.data.local.Conflict
 import com.todoapp.data.local.DeltaChange
-import com.todoapp.data.local.DeltaQueueDao
-import com.todoapp.data.local.SyncMetaDao
+import com.todoapp.data.local.SyncMeta
 import com.todoapp.data.local.Task
-import com.todoapp.data.local.TaskDao
 import com.todoapp.data.remote.ApiService
 import com.todoapp.data.remote.ClientChange
-import com.todoapp.data.remote.Conflict
 import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.remote.ServerChange
+import com.todoapp.data.remote.SyncRequest
 import com.todoapp.data.remote.SyncResponse
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -29,6 +27,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,15 +37,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import retrofit2.Response
 
+/**
+ * DeltaSyncWorker 单元测试。
+ *
+ * 数据层使用真实 Room 内存库（[AppDatabase.getInMemoryInstance]），以便覆盖
+ * [DeltaSyncWorker] 内的 [androidx.room.withTransaction] 事务路径——mockk 松弛桩
+ * 无法拦截顶层扩展函数，会永久挂起，故必须用真实库。
+ * 仅网络层（RetrofitClient / ApiService）保持 mock，隔离外部依赖。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class DeltaSyncWorkerTest {
 
-    private lateinit var mockDb: AppDatabase
-    private lateinit var mockTaskDao: TaskDao
-    private lateinit var mockDeltaDao: DeltaQueueDao
-    private lateinit var mockSyncMetaDao: SyncMetaDao
-    private lateinit var mockConflictDao: ConflictDao
+    private lateinit var testDb: AppDatabase
     private lateinit var mockApi: ApiService
     private val context: Context = ApplicationProvider.getApplicationContext()
 
@@ -69,36 +74,45 @@ class DeltaSyncWorkerTest {
 
     @Before
     fun setUp() {
+        testDb = AppDatabase.getInMemoryInstance(context)
         mockkObject(AppDatabase.Companion)
         mockkObject(RetrofitClient)
 
-        mockTaskDao = mockk(relaxed = true)
-        mockDeltaDao = mockk(relaxed = true)
-        mockSyncMetaDao = mockk(relaxed = true)
-        mockConflictDao = mockk(relaxed = true)
-        mockDb = mockk(relaxed = true)
-        every { mockDb.taskDao() } returns mockTaskDao
-        every { mockDb.deltaQueueDao() } returns mockDeltaDao
-        every { mockDb.syncMetaDao() } returns mockSyncMetaDao
-        every { mockDb.conflictDao() } returns mockConflictDao
-        every { AppDatabase.getInstance(any()) } returns mockDb
+        // Worker 构造时通过 AppDatabase.getInstance 取库：拦截为内存库，事务可正常执行
+        every { AppDatabase.getInstance(any()) } returns testDb
 
         mockApi = mockk()
         every { RetrofitClient.getApiService(any()) } returns mockApi
         every { RetrofitClient.getAccessToken(any()) } returns validJwt()
-
-        coEvery { mockDeltaDao.getAllDeltas() } returns emptyList()
-        // relaxed mock 对可空返回值默认返回非 null mock，会误导 local_id 合并分支；默认无匹配任务
-        coEvery { mockTaskDao.getUnsyncedTaskByLocalId(any()) } returns null
-        coEvery { mockTaskDao.getTaskByLocalId(any()) } returns null
-        coEvery { mockTaskDao.getTaskByServerId(any(), any()) } returns null
-        coEvery { mockDeltaDao.countPendingMutations(any()) } returns 0
     }
 
     @After
     fun tearDown() {
+        testDb.close()
         unmockkAll()
     }
+
+    // ---- 真实库播种 / 断言 helper ----
+
+    private fun seedTask(task: Task) = runBlocking { testDb.taskDao().insertTask(task) }
+
+    private fun seedDelta(delta: DeltaChange) = runBlocking { testDb.deltaQueueDao().insertDelta(delta) }
+
+    private fun taskByLocalId(localId: String): Task? =
+        runBlocking { testDb.taskDao().getTaskByLocalId(localId) }
+
+    private fun taskByServerId(serverId: Long): Task? =
+        runBlocking { testDb.taskDao().getTaskByServerId("42", serverId) }
+
+    private fun allDeltas(): List<DeltaChange> =
+        runBlocking { testDb.deltaQueueDao().getAllDeltas() }
+
+    private fun deltaCount(localId: String, op: String): Int =
+        allDeltas().count { it.localId == localId && it.op == op }
+
+    private fun conflicts(): List<Conflict> = runBlocking { testDb.conflictDao().getAllConflicts() }
+
+    private fun syncMeta(): SyncMeta? = runBlocking { testDb.syncMetaDao().getSyncMeta("42") }
 
     private fun runWorker(): ListenableWorker.Result {
         val worker = TestListenableWorkerBuilder<DeltaSyncWorker>(context).build()
@@ -113,7 +127,7 @@ class DeltaSyncWorkerTest {
     private fun syncResponse(
         serverChanges: List<ServerChange> = emptyList(),
         clientChanges: List<ClientChange> = emptyList(),
-        conflicts: List<Conflict> = emptyList(),
+        conflicts: List<com.todoapp.data.remote.Conflict> = emptyList(),
         lastSyncAt: String = "2026-11-20T01:00:00Z"
     ) = SyncResponse(
         serverChanges = serverChanges,
@@ -135,7 +149,7 @@ class DeltaSyncWorkerTest {
     @Test
     fun unauthorized_failsWithoutRetry() {
         // 续期失败后的 401 需要重新登录，重试无意义
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
+        seedDelta(pendingDelta)
         stubSync(
             Response.error(
                 401,
@@ -172,7 +186,7 @@ class DeltaSyncWorkerTest {
 
     @Test
     fun apiFailure_retries() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
+        seedDelta(pendingDelta)
         stubSync(
             Response.error(
                 500,
@@ -185,17 +199,18 @@ class DeltaSyncWorkerTest {
 
     @Test
     fun success_backfillsServerIdAndClearsConfirmedDeltas() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        val localTask = Task(
-            id = 5,
-            localId = "local-1",
-            userId = "42",
-            title = "本地新建",
-            createdAt = "t",
-            updatedAt = "t",
-            lastModified = "t"
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                userId = "42",
+                title = "本地新建",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
         )
-        coEvery { mockTaskDao.getTaskByLocalId("local-1") } returns localTask
+        seedDelta(pendingDelta)
         stubSync(
             Response.success(
                 syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 100, op = "insert")))
@@ -204,33 +219,30 @@ class DeltaSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        val updated = slot<Task>()
-        coVerify(exactly = 1) { mockTaskDao.updateTask(capture(updated)) }
-        assertEquals(100L, updated.captured.serverId)
-        coVerify(exactly = 1) { mockDeltaDao.deleteDeltasByLocalIdAndOp("local-1", "insert") }
+        assertEquals(100L, taskByLocalId("local-1")?.serverId)
+        assertEquals(0, deltaCount("local-1", "insert"))
         coVerify(exactly = 1) { mockApi.sync(any()) }
     }
 
     @Test
     fun success_appliesServerChangesWithUpsert() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        val existing = Task(
-            id = 5,
-            localId = "local-2",
-            serverId = 200,
-            userId = "42",
-            serverVersion = 3,
-            title = "旧标题",
-            description = "原描述",
-            status = "todo",
-            priority = "low",
-            createdAt = "t0",
-            updatedAt = "t0",
-            lastModified = "t0"
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-2",
+                serverId = 200,
+                userId = "42",
+                serverVersion = 3,
+                title = "旧标题",
+                description = "原描述",
+                status = "todo",
+                priority = "low",
+                createdAt = "t0",
+                updatedAt = "t0",
+                lastModified = "t0"
+            )
         )
-        coEvery { mockTaskDao.getTaskByServerId("42", 200L) } returns existing
-        coEvery { mockTaskDao.getTaskByServerId("42", 300L) } returns null
-        coEvery { mockTaskDao.getTaskByServerId("42", 400L) } returns null
+        seedDelta(pendingDelta)
         stubSync(
             Response.success(
                 syncResponse(
@@ -268,42 +280,39 @@ class DeltaSyncWorkerTest {
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
         // 已存在：服务端非空字段覆盖，空字段保留本地值
-        val merged = slot<Task>()
-        coVerify(exactly = 1) { mockTaskDao.updateTask(capture(merged)) }
-        assertEquals(200L, merged.captured.serverId)
-        assertEquals(4, merged.captured.serverVersion)
-        assertEquals("服务端新标题", merged.captured.title)
-        assertEquals("原描述", merged.captured.description)
-        assertEquals("in_progress", merged.captured.status)
-        assertEquals("low", merged.captured.priority)
-        assertEquals("2026-12-01", merged.captured.dueAt)
-        assertEquals(false, merged.captured.isDeleted)
+        val merged = taskByServerId(200)!!
+        assertEquals(200L, merged.serverId)
+        assertEquals(4, merged.serverVersion)
+        assertEquals("服务端新标题", merged.title)
+        assertEquals("原描述", merged.description)
+        assertEquals("in_progress", merged.status)
+        assertEquals("low", merged.priority)
+        assertEquals("2026-12-01", merged.dueAt)
+        assertFalse(merged.isDeleted)
 
         // 本地不存在且未删除：作为其他设备的新建任务插入
-        val inserted = slot<Task>()
-        coVerify(exactly = 1) { mockTaskDao.insertTask(capture(inserted)) }
-        assertEquals(300L, inserted.captured.serverId)
-        assertEquals("其他设备新建", inserted.captured.title)
-        assertEquals("42", inserted.captured.userId)
+        val inserted = taskByServerId(300)!!
+        assertEquals("其他设备新建", inserted.title)
+        assertEquals("42", inserted.userId)
 
         // 本地不存在的删除变更：不产生任何写入
-        coVerify(exactly = 0) { mockTaskDao.softDeleteTask(any(), any()) }
+        assertNull(taskByServerId(400))
     }
 
     @Test
     fun success_mergesLocalUnsyncedTaskByLocalId() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        val ghost = Task(
-            id = 9,
-            localId = "local-ghost",
-            userId = "42",
-            title = "其他设备新建",
-            createdAt = "t0",
-            updatedAt = "t0",
-            lastModified = "t0"
+        seedTask(
+            Task(
+                id = 9,
+                localId = "local-ghost",
+                userId = "42",
+                title = "其他设备新建",
+                createdAt = "t0",
+                updatedAt = "t0",
+                lastModified = "t0"
+            )
         )
-        coEvery { mockTaskDao.getTaskByServerId("42", 300L) } returns null
-        coEvery { mockTaskDao.getUnsyncedTaskByLocalId("local-ghost") } returns ghost
+        seedDelta(pendingDelta)
         stubSync(
             Response.success(
                 syncResponse(
@@ -325,18 +334,15 @@ class DeltaSyncWorkerTest {
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
         // local_id 精确匹配的本地未同步任务被合并：采用服务端身份，而不是重复插入
-        val merged = slot<Task>()
-        coVerify(exactly = 1) { mockTaskDao.updateTask(capture(merged)) }
-        assertEquals("local-ghost", merged.captured.localId)
-        assertEquals(300L, merged.captured.serverId)
-        assertEquals(1, merged.captured.serverVersion)
-        coVerify(exactly = 0) { mockTaskDao.insertTask(any()) }
+        val merged = taskByLocalId("local-ghost")!!
+        assertEquals(300L, merged.serverId)
+        assertEquals(1, merged.serverVersion)
+        assertEquals("local-ghost", taskByServerId(300)?.localId)
     }
 
     @Test
     fun success_sameTitleButDifferentLocalId_insertsAsNewTask() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        coEvery { mockTaskDao.getTaskByServerId("42", 300L) } returns null
+        seedDelta(pendingDelta)
         stubSync(
             Response.success(
                 syncResponse(
@@ -358,18 +364,23 @@ class DeltaSyncWorkerTest {
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
         // local_id 不匹配时，即使标题相同也作为新任务插入，不再按标题错误合并
-        coVerify(exactly = 1) { mockTaskDao.insertTask(any()) }
-        coVerify(exactly = 0) { mockTaskDao.updateTask(any()) }
+        val inserted = taskByServerId(300)!!
+        assertFalse("local-1" == inserted.localId)
     }
 
     @Test
     fun success_persistsConflictsAndSyncMeta() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
+        seedDelta(pendingDelta)
         stubSync(
             Response.success(
                 syncResponse(
                     conflicts = listOf(
-                        Conflict(localId = "local-1", serverId = 100, reason = "version_conflict", options = listOf("keep_local", "keep_server"))
+                        com.todoapp.data.remote.Conflict(
+                            localId = "local-1",
+                            serverId = 100,
+                            reason = "version_conflict",
+                            options = listOf("keep_local", "keep_server")
+                        )
                     )
                 )
             )
@@ -377,23 +388,21 @@ class DeltaSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        val conflict = slot<com.todoapp.data.local.Conflict>()
-        coVerify(exactly = 1) { mockConflictDao.insertConflict(capture(conflict)) }
-        assertEquals("local-1", conflict.captured.localId)
-        assertEquals(100L, conflict.captured.serverId)
-        assertEquals("version_conflict", conflict.captured.reason)
-        assertEquals("keep_local,keep_server", conflict.captured.options)
+        val conflict = conflicts().single()
+        assertEquals("local-1", conflict.localId)
+        assertEquals(100L, conflict.serverId)
+        assertEquals("version_conflict", conflict.reason)
+        assertEquals("keep_local,keep_server", conflict.options)
 
-        val meta = slot<com.todoapp.data.local.SyncMeta>()
-        coVerify(exactly = 1) { mockSyncMetaDao.insertSyncMeta(capture(meta)) }
-        assertEquals("42", meta.captured.userId)
-        assertEquals("2026-11-20T01:00:00Z", meta.captured.lastSyncAt)
+        val meta = syncMeta()!!
+        assertEquals("42", meta.userId)
+        assertEquals("2026-11-20T01:00:00Z", meta.lastSyncAt)
     }
 
     @Test
     fun syncRequestPayload_isFlatServerFormat() {
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        val requestSlot = slot<com.todoapp.data.remote.SyncRequest>()
+        seedDelta(pendingDelta)
+        val requestSlot = slot<SyncRequest>()
         stubSync(Response.success(syncResponse()))
         every { RetrofitClient.getAccessToken(any()) } returns validJwt()
 
@@ -405,7 +414,7 @@ class DeltaSyncWorkerTest {
         assertEquals("insert", change.op)
         assertEquals(1, change.clientVersion)
         // insert 变更不应携带服务端 id（服务端 insert 只读 title/description/status/priority）
-        org.junit.Assert.assertFalse(change.payload.containsKey("id"))
+        assertFalse(change.payload.containsKey("id"))
         assertEquals("本地新建", change.payload["title"])
         assertEquals("high", change.payload["priority"])
         assertEquals("todo", change.payload["status"])
@@ -420,20 +429,20 @@ class DeltaSyncWorkerTest {
             payload = """{"localId":"local-1","title":"离线编辑","status":"todo","priority":"high"}""",
             clientVersion = 1
         )
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta, updateDelta)
-        // 本地任务存在但尚未同步（serverId 为空）→ update 应被延迟
-        coEvery {
-            mockTaskDao.getTaskByLocalId("local-1")
-        } returns Task(
-            id = 5,
-            localId = "local-1",
-            userId = "42",
-            title = "本地新建",
-            createdAt = "t",
-            updatedAt = "t",
-            lastModified = "t"
+        seedDelta(pendingDelta)
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                userId = "42",
+                title = "本地新建",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
         )
-        val requestSlot = slot<com.todoapp.data.remote.SyncRequest>()
+        val requestSlot = slot<SyncRequest>()
         stubSync(
             Response.success(
                 syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 100, op = "insert")))
@@ -446,8 +455,8 @@ class DeltaSyncWorkerTest {
         // 仅 insert 上传，update 延迟保留在队列中
         assertEquals(1, requestSlot.captured.changes.size)
         assertEquals("insert", requestSlot.captured.changes[0].op)
-        coVerify(exactly = 0) { mockDeltaDao.deleteDeltasByLocalIdAndOp("local-1", "update") }
-        coVerify(exactly = 0) { mockDeltaDao.deleteDelta(any()) }
+        assertEquals(0, deltaCount("local-1", "insert"))
+        assertEquals(1, deltaCount("local-1", "update"))
     }
 
     @Test
@@ -459,20 +468,20 @@ class DeltaSyncWorkerTest {
             payload = """{"localId":"local-1","title":"在线编辑","status":"done","priority":"high"}""",
             clientVersion = 2
         )
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(updateDelta)
-        coEvery {
-            mockTaskDao.getTaskByLocalId("local-1")
-        } returns Task(
-            id = 5,
-            localId = "local-1",
-            serverId = 250,
-            userId = "42",
-            title = "在线编辑",
-            createdAt = "t",
-            updatedAt = "t",
-            lastModified = "t"
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                serverId = 250,
+                userId = "42",
+                title = "在线编辑",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
         )
-        val requestSlot = slot<com.todoapp.data.remote.SyncRequest>()
+        val requestSlot = slot<SyncRequest>()
         stubSync(
             Response.success(
                 syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 250, op = "update")))
@@ -485,7 +494,7 @@ class DeltaSyncWorkerTest {
         val change = requestSlot.captured.changes.single()
         assertEquals("update", change.op)
         assertEquals(250L, change.payload["id"])
-        coVerify(exactly = 1) { mockDeltaDao.deleteDeltasByLocalIdAndOp("local-1", "update") }
+        assertEquals(0, deltaCount("local-1", "update"))
     }
 
     @Test
@@ -497,18 +506,18 @@ class DeltaSyncWorkerTest {
             payload = """{"localId":"local-1","title":"x"}""",
             clientVersion = 2
         )
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(updateDelta)
-        coEvery {
-            mockTaskDao.getTaskByLocalId("local-1")
-        } returns Task(
-            id = 5,
-            localId = "local-1",
-            serverId = 250,
-            userId = "42",
-            title = "x",
-            createdAt = "t",
-            updatedAt = "t",
-            lastModified = "t"
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                serverId = 250,
+                userId = "42",
+                title = "x",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
         )
         stubSync(
             Response.success(
@@ -518,36 +527,37 @@ class DeltaSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        coVerify(exactly = 1) { mockTaskDao.softDeleteTask(5L, any()) }
-        coVerify(exactly = 1) { mockDeltaDao.deleteDeltasByLocalIdAndOp("local-1", "update") }
+        assertTrue(taskByLocalId("local-1")?.isDeleted ?: false)
+        assertEquals(0, deltaCount("local-1", "update"))
     }
 
     @Test
     fun updateAckWithZeroServerId_keepsDeltaWhenTaskUnsynced() {
-        // 本地任务尚未同步却收到 update 的 server_id=0 回执：保留 delta，避免丢失离线编辑
+        // 本地任务尚未同步（serverId 为空）却收到 update 的 server_id=0 回执：保留 delta，避免丢失离线编辑。
+        // 真实库下任务 serverId 始终为空，故仅下发 update 回执（不下发 insert 回执，避免回填 serverId 改变判定）
         val updateDelta = pendingDelta.copy(
             id = 12,
             op = "update",
             payload = """{"localId":"local-1","title":"x"}""",
             clientVersion = 2
         )
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta, updateDelta)
-        coEvery {
-            mockTaskDao.getTaskByLocalId("local-1")
-        } returns Task(
-            id = 5,
-            localId = "local-1",
-            userId = "42",
-            title = "x",
-            createdAt = "t",
-            updatedAt = "t",
-            lastModified = "t"
+        seedDelta(pendingDelta)
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                userId = "42",
+                title = "x",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
         )
         stubSync(
             Response.success(
                 syncResponse(
                     clientChanges = listOf(
-                        ClientChange(localId = "local-1", serverId = 100, op = "insert"),
                         ClientChange(localId = "local-1", serverId = 0, op = "update")
                     )
                 )
@@ -556,31 +566,39 @@ class DeltaSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        coVerify(exactly = 0) { mockTaskDao.softDeleteTask(any(), any()) }
-        coVerify(exactly = 0) { mockDeltaDao.deleteDeltasByLocalIdAndOp("local-1", "update") }
+        assertFalse(taskByLocalId("local-1")?.isDeleted ?: false)
+        assertEquals(1, deltaCount("local-1", "update"))
     }
 
     @Test
     fun serverChanges_skippedWhenLocalMutationsPending() {
         // 本地仍有未确认的修改时，服务端回显（可能为创建时旧值）不得覆盖本地
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(pendingDelta)
-        coEvery {
-            mockTaskDao.getTaskByServerId("42", 200L)
-        } returns Task(
-            id = 5,
+        val pendingMutationDelta = pendingDelta.copy(
+            id = 13,
             localId = "local-2",
-            serverId = 200,
-            userId = "42",
-            serverVersion = 3,
-            title = "本地较新标题",
-            description = "本地描述",
-            status = "in_progress",
-            priority = "high",
-            createdAt = "t0",
-            updatedAt = "t1",
-            lastModified = "t1"
+            op = "update",
+            payload = """{"localId":"local-2","title":"本地较新标题"}""",
+            clientVersion = 2,
+            timestamp = "2026-11-20T00:00:01Z"
         )
-        coEvery { mockDeltaDao.countPendingMutations("local-2") } returns 1
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-2",
+                serverId = 200,
+                userId = "42",
+                serverVersion = 3,
+                title = "本地较新标题",
+                description = "本地描述",
+                status = "in_progress",
+                priority = "high",
+                createdAt = "t0",
+                updatedAt = "t1",
+                lastModified = "t1"
+            )
+        )
+        seedDelta(pendingDelta)
+        seedDelta(pendingMutationDelta)
         stubSync(
             Response.success(
                 syncResponse(
@@ -599,8 +617,11 @@ class DeltaSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        coVerify(exactly = 0) { mockTaskDao.updateTask(any()) }
-        coVerify(exactly = 0) { mockTaskDao.softDeleteTask(any(), any()) }
+        // 服务端旧值未覆盖本地
+        val task = taskByServerId(200)!!
+        assertEquals("本地较新标题", task.title)
+        assertEquals(3, task.serverVersion)
+        assertFalse(task.isDeleted)
     }
 
     @Test
@@ -608,15 +629,16 @@ class DeltaSyncWorkerTest {
         // 本地任务已不存在的滞留 delta：直接清理，不发起同步
         val updateDelta = pendingDelta.copy(
             id = 12,
+            localId = "missing",
             op = "update",
             payload = """{"localId":"missing","title":"x"}""",
             clientVersion = 2
         )
-        coEvery { mockDeltaDao.getAllDeltas() } returns listOf(updateDelta)
+        seedDelta(updateDelta)
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
-        coVerify(exactly = 1) { mockDeltaDao.deleteDelta(12L) }
+        assertTrue(allDeltas().none { it.id == 12L })
         coVerify(exactly = 0) { mockApi.sync(any()) }
     }
 }

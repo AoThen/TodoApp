@@ -31,8 +31,6 @@ data class Task(
     val updatedAt: String,
     val completedAt: String? = null,
     val isDeleted: Boolean = false,
-    val isArchived: Boolean = false,
-    val archivedAt: String? = null,
     val lastModified: String,
     // 手动排序值：越小越靠前；缺省 0（manual 模式下同值回退创建时间倒序）
     val sortOrder: Double = 0.0,
@@ -232,7 +230,7 @@ interface NotificationDao {
 
 @Database(
     entities = [Task::class, DeltaChange::class, SyncMeta::class, Conflict::class, Notification::class],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -249,6 +247,7 @@ abstract class AppDatabase : RoomDatabase() {
         private const val VERSION_3 = 3
         private const val VERSION_4 = 4
         private const val VERSION_5 = 5
+        private const val VERSION_6 = 6
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -290,6 +289,65 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Version 5 to 6: 移除已废弃的 isArchived / archivedAt 死字段。
+         *
+         * 归档状态以 status = "archived" 为唯一真相源（SyncPayloadConverter 已正常同步 status），
+         * 这两个布尔/时间字段自引入后无任何读写，为消除双重表达而移除。
+         *
+         * minSdk 26 内置 SQLite 不支持 ALTER TABLE DROP COLUMN，故采用表重建：
+         * 建新表（不含死列）→ 拷贝数据 → 删旧表 → 改名 → 重建索引。
+         * INSERT 显式列名、不引用死列，对"含/不含死列"的旧库均成立。
+         */
+        private val MIGRATION_5_6 = object : Migration(VERSION_5, VERSION_6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE `tasks_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `localId` TEXT NOT NULL,
+                        `serverId` INTEGER,
+                        `userId` TEXT NOT NULL,
+                        `serverVersion` INTEGER NOT NULL DEFAULT 0,
+                        `title` TEXT NOT NULL,
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `status` TEXT NOT NULL DEFAULT 'todo',
+                        `previousStatus` TEXT,
+                        `priority` TEXT NOT NULL DEFAULT 'medium',
+                        `dueAt` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `completedAt` TEXT,
+                        `isDeleted` INTEGER NOT NULL DEFAULT 0,
+                        `lastModified` TEXT NOT NULL,
+                        `sortOrder` REAL NOT NULL DEFAULT 0,
+                        `recurrenceType` TEXT NOT NULL DEFAULT '',
+                        `recurrenceSeriesId` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `tasks_new` (
+                        `id`, `localId`, `serverId`, `userId`, `serverVersion`, `title`, `description`,
+                        `status`, `previousStatus`, `priority`, `dueAt`, `createdAt`, `updatedAt`,
+                        `completedAt`, `isDeleted`, `lastModified`, `sortOrder`, `recurrenceType`, `recurrenceSeriesId`
+                    ) SELECT
+                        `id`, `localId`, `serverId`, `userId`, `serverVersion`, `title`, `description`,
+                        `status`, `previousStatus`, `priority`, `dueAt`, `createdAt`, `updatedAt`,
+                        `completedAt`, `isDeleted`, `lastModified`, `sortOrder`, `recurrenceType`, `recurrenceSeriesId`
+                    FROM `tasks`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `tasks`")
+                db.execSQL("ALTER TABLE `tasks_new` RENAME TO `tasks`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_userId ON tasks(userId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_status ON tasks(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_localId ON tasks(localId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_serverId ON tasks(serverId)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -297,7 +355,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -309,7 +367,7 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }
