@@ -73,11 +73,8 @@ func TestValidationResult_ToJSON(t *testing.T) {
 
 func TestRequiredField(t *testing.T) {
 	err := RequiredField("title", "标题", "")
-	if err == nil {
-		t.Error("empty value should return error")
-	}
-	if err.Field != "title" || err.Message != "标题不能为空" {
-		t.Errorf("unexpected error: %+v", err)
+	if err == nil || err.Field != "title" || err.Message != "标题不能为空" {
+		t.Fatalf("expected title/标题不能为空 error, got: %+v", err)
 	}
 	if err := RequiredField("title", "标题", "x"); err != nil {
 		t.Errorf("non-empty should return nil, got %+v", err)
@@ -92,14 +89,8 @@ func TestValidateMaxLength(t *testing.T) {
 
 	// 超长：中文按 rune 计数，每个汉字算 1 个字符
 	err := ValidateMaxLength("title", "标题", "中文测试", 3)
-	if err == nil {
-		t.Error("over limit should return error")
-	}
-	if err.Field != "title" {
-		t.Errorf("field = %q, want title", err.Field)
-	}
-	if err.Value != "中文测试" {
-		t.Errorf("value = %q, want 中文测试", err.Value)
+	if err == nil || err.Field != "title" || err.Value != "中文测试" {
+		t.Fatalf("expected title error with value, got: %+v", err)
 	}
 	if !strings.Contains(err.Message, "标题") || !strings.Contains(err.Message, "3") || !strings.Contains(err.Message, "个字符") {
 		t.Errorf("message should contain field name, max length and 个字符: %q", err.Message)
@@ -124,11 +115,8 @@ func TestValidateOneOf(t *testing.T) {
 	}
 
 	err := ValidateOneOf("status", "状态", "unknown", allowed)
-	if err == nil {
-		t.Error("out of range should return error")
-	}
-	if err.Field != "status" {
-		t.Errorf("field = %q, want status", err.Field)
+	if err == nil || err.Field != "status" {
+		t.Fatalf("expected status error, got: %+v", err)
 	}
 	if !strings.Contains(err.Message, "todo") || !strings.Contains(err.Message, "done") {
 		t.Errorf("message should list allowed values: %q", err.Message)
