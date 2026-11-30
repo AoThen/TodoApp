@@ -12,18 +12,18 @@
 }
 
 .admin-error {
-  color: #d32f2f;
+  color: var(--danger);
 }
 
 .admin-header {
   margin-bottom: 20px;
   padding-bottom: 10px;
-  border-bottom: 2px solid #eee;
+  border-bottom: 2px solid var(--border);
 }
 
 .admin-header h1 {
   margin: 0;
-  color: #333;
+  color: var(--text);
 }
 
 .admin-nav {
@@ -34,26 +34,26 @@
 
 .admin-nav button {
   padding: 10px 20px;
-  border: 1px solid #ddd;
-  background: #f5f5f5;
+  border: 1px solid var(--border);
+  background: var(--hover);
   cursor: pointer;
   border-radius: 4px;
   transition: all 0.2s;
 }
 
 .admin-nav button:hover {
-  background: #e0e0e0;
+  background: var(--hover-strong);
 }
 
 .admin-nav button.active {
-  background: #1976d2;
-  color: white;
-  border-color: #1976d2;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
 }
 
 .admin-content {
-  background: #fff;
-  border: 1px solid #ddd;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 4px;
   padding: 20px;
   min-height: 400px;
@@ -68,16 +68,16 @@
 .admin-table td {
   padding: 12px;
   text-align: left;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid var(--border);
 }
 
 .admin-table th {
-  background: #f5f5f5;
+  background: var(--hover);
   font-weight: 600;
 }
 
 .admin-table tr:hover {
-  background: #fafafa;
+  background: var(--surface);
 }
 
 .badge {
@@ -89,23 +89,23 @@
 }
 
 .badge-admin {
-  background: #e3f2fd;
-  color: #1976d2;
+  background: var(--info-bg);
+  color: var(--primary);
 }
 
 .badge-user {
-  background: #f5f5f5;
-  color: #666;
+  background: var(--hover);
+  color: var(--muted);
 }
 
 .badge-locked {
-  background: #ffebee;
-  color: #c62828;
+  background: var(--danger-bg);
+  color: var(--danger-text);
 }
 
 .badge-active {
-  background: #e8f5e9;
-  color: #2e7d32;
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 .btn {
@@ -118,23 +118,23 @@
 }
 
 .btn-primary {
-  background: #1976d2;
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .btn-danger {
-  background: #d32f2f;
-  color: white;
+  background: var(--danger);
+  color: var(--on-primary);
 }
 
 .btn-success {
-  background: #388e3c;
-  color: white;
+  background: var(--success);
+  color: var(--on-primary);
 }
 
 .btn-secondary {
-  background: #757575;
-  color: white;
+  background: var(--hover-strong);
+  color: var(--text);
 }
 
 .btn:disabled {
@@ -156,7 +156,7 @@
 }
 
 .modal {
-  background: white;
+  background: var(--surface);
   padding: 20px;
   border-radius: 8px;
   width: 400px;
@@ -182,7 +182,7 @@
 .form-group select {
   width: 100%;
   padding: 8px 12px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 14px;
 }
@@ -190,7 +190,7 @@
 .form-group input:focus,
 .form-group select:focus {
   outline: none;
-  border-color: #1976d2;
+  border-color: var(--primary);
 }
 
 .modal-actions {
@@ -210,7 +210,7 @@
 .filter-bar input,
 .filter-bar select {
   padding: 8px 12px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--border);
   border-radius: 4px;
 }
 
@@ -221,7 +221,7 @@
 }
 
 .config-item {
-  border: 1px solid #ddd;
+  border: 1px solid var(--border);
   padding: 15px;
   border-radius: 4px;
 }
@@ -232,14 +232,14 @@
 
 .config-item .value {
   font-family: monospace;
-  background: #f5f5f5;
+  background: var(--hover);
   padding: 5px;
   border-radius: 3px;
   word-break: break-all;
 }
 
 .config-item .description {
-  color: #666;
+  color: var(--muted);
   font-size: 14px;
   margin-top: 10px;
 }

@@ -27,6 +27,7 @@
   --danger-text: #c62828;
   --danger-soft: #dc3545;
   --info-bg: #f0f7ff;
+  --on-primary: #ffffff;
 }
 
 html[data-theme="dark"] {
@@ -49,6 +50,7 @@ html[data-theme="dark"] {
   --danger-bg: #3a1620;
   --danger-text: #f87171;
   --info-bg: #12233d;
+  --on-primary: #ffffff;
 }
 
 body {

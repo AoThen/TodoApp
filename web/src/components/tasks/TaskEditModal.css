@@ -139,7 +139,7 @@
 .task-edit-btn.primary {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
 }
 
 .task-edit-btn.primary:hover {
