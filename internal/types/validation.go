@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -70,7 +71,7 @@ func ValidateMaxLength(field, fieldName string, value string, maxLength int) *Va
 	if length > maxLength {
 		return &ValidationError{
 			Field:   field,
-			Message: fieldName + "不能超过" + string(rune(maxLength)) + "个字符",
+			Message: fieldName + "不能超过" + strconv.Itoa(maxLength) + "个字符",
 			Value:   value,
 		}
 	}
