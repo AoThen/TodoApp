@@ -51,9 +51,21 @@ class PersistentCookieJar(context: Context) : CookieJar {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            android.util.Log.e("PersistentCookieJar", "加密存储不可用，降级为普通存储", e)
+            android.util.Log.e("PersistentCookieJar", "加密存储不可用", e)
+            // 与 RetrofitClient.getEncryptedPrefs 保持同一 fail-closed 标准：
+            // 仅调试构建或 Robolectric 单测允许明文回退；release 拒绝把长效 refresh
+            // token 降级为明文落盘，宁可不可用也不降低安全性
+            if (!isPlaintextFallbackAllowed()) {
+                throw IllegalStateException("安全存储不可用，拒绝明文保存刷新令牌(fail-closed)", e)
+            }
+            android.util.Log.w("PersistentCookieJar", "安全存储不可用，回退明文(仅调试/测试)")
             appContext.getSharedPreferences(COOKIE_PREFS, Context.MODE_PRIVATE)
         }
+    }
+
+    // 是否允许安全存储不可用时回退明文：仅调试构建或单元测试(Robolectric)环境
+    private fun isPlaintextFallbackAllowed(): Boolean {
+        return com.todoapp.BuildConfig.DEBUG || android.os.Build.FINGERPRINT.contains("robolectric")
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
