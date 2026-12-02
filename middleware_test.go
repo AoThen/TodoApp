@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"todoapp/internal/auth"
 )
 
 // resetRateLimitState 清空包级限流状态，保证测试互不影响
@@ -239,6 +241,26 @@ func TestAuthMiddlewareRejects(t *testing.T) {
 	handler.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusUnauthorized {
 		t.Errorf("无效 token 应返回 401, got %d", rec3.Code)
+	}
+}
+
+// 回归：refresh token 长效（7 天），若可当访问凭证，登出后 7 天内全部接口仍开放
+func TestAuthMiddlewareRejectsRefreshToken(t *testing.T) {
+	handler := authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	refreshToken, err := auth.GenerateRefreshToken("u-refresh", time.Hour)
+	if err != nil {
+		t.Fatalf("生成 refresh token 失败: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+refreshToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("refresh token 不应作为访问凭证, 期望 401, got %d", rec.Code)
 	}
 }
 

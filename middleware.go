@@ -241,6 +241,13 @@ func authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// 访问接口仅接受 access token：refresh token 长效（7 天），若放行则登出后
+		// 客户端持有的 refresh token 仍可当访问凭证调用全部受保护接口
+		if claims.TokenType != "access" {
+			http.Error(w, "token type not allowed", http.StatusUnauthorized)
+			return
+		}
+
 		// 登出即失效：命中黑名单的访问令牌直接拒绝。
 		// 查询异常时放行（fail-open）并记录日志——令牌本身仍有较短有效期，避免数据库抖动导致全站不可用
 		blacklisted, err := db.IsTokenBlacklisted(token)
