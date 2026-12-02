@@ -178,7 +178,7 @@ describe('indexedDBService', () => {
     await indexedDBService.clearAllTasks();
     expect((await indexedDBService.getTasksByUser(uid))).toHaveLength(0);
 
-    await indexedDBService.enqueueDelta({ user_id: uid, local_id: 'd-1', op: 'update', payload: { status: 'done' } });
+    await indexedDBService.enqueueDelta({ local_id: 'd-1', op: 'update', payload: { status: 'done' }, client_version: 0 });
     expect(await indexedDBService.hasLocalData()).toBe(true);
     await indexedDBService.clearAllLocalData();
     expect(await indexedDBService.getPendingDeltas()).toHaveLength(0);
@@ -188,8 +188,8 @@ describe('indexedDBService', () => {
   it('clearAllLocalData 一次清空任务/增量/冲突/同步元数据', async () => {
     const uid = uniqueUser();
     await indexedDBService.addTask(makeTask(uid, '清A'));
-    await indexedDBService.enqueueDelta({ user_id: uid, local_id: 'd-2', op: 'update', payload: { status: 'todo' } });
-    await indexedDBService.addConflict({ local_id: 'd-2', server_id: 7, reason: 'x', options: ['a'] });
+    await indexedDBService.enqueueDelta({ local_id: 'd-2', op: 'update', payload: { status: 'todo' }, client_version: 0 });
+    await indexedDBService.addConflict({ local_id: 'd-2', server_id: 7, reason: 'x', options: ['a'], created_at: 't' });
     await indexedDBService.updateSyncMeta('current-user', { last_server_version: 42 });
 
     await indexedDBService.clearAllLocalData();
