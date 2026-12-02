@@ -262,6 +262,29 @@ class IndexedDBService {
     await this.db!.clear('conflicts');
   }
 
+  // 一次性清空全部本地数据（任务/增量/冲突/同步元数据），主动登出与账号切换确认后使用，
+  // 避免多账号切换时残留上一账号的离线数据被推入新账号
+  async clearAllLocalData(): Promise<void> {
+    if (!this.db) return;
+    await Promise.all([
+      this.db!.clear('tasks'),
+      this.db!.clear('delta_queue'),
+      this.db!.clear('conflicts'),
+      this.db!.clear('sync_meta'),
+    ]);
+  }
+
+  // 本地是否存在数据（账号切换检测：强制登出后残留数据归属上一账号）
+  async hasLocalData(): Promise<boolean> {
+    if (!this.db) return false;
+    const [tasks, deltas] = await Promise.all([
+      this.db!.count('tasks'),
+      this.db!.count('delta_queue'),
+    ]);
+    if (tasks > 0 || deltas > 0) return true;
+    return (await this.getSyncMeta('current-user')) !== undefined;
+  }
+
   // Utility operations
   async getAllData(): Promise<{
     tasks: Task[];

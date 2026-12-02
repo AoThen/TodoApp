@@ -59,8 +59,7 @@ class ApiService {
 
         // 刷新请求自身 401：refresh cookie 已失效，直接终止，避免刷新递归死锁
         if (error.response?.status === 401 && originalRequest.url?.includes('/auth/refresh')) {
-          this.clearTokens();
-          window.location.href = '/login';
+          this.forceLogout();
           throw new Error('Refresh token invalid');
         }
 
@@ -69,8 +68,7 @@ class ApiService {
           originalRequest._retryCount = (originalRequest._retryCount || 0) + 1;
 
           if (originalRequest._retryCount > 3) {
-            this.clearTokens();
-            window.location.href = '/login';
+            this.forceLogout();
             throw new Error('Token refresh failed after multiple attempts');
           }
 
@@ -95,8 +93,7 @@ class ApiService {
             this.refreshPromise = null;
             // 仅服务端明确拒绝(401/403)时登出;瞬态错误保留会话,避免弱网强制登出
             if (isAuthRejection(refreshError)) {
-              this.clearTokens();
-              window.location.href = '/login';
+              this.forceLogout();
             }
             throw refreshError;
           }
@@ -129,6 +126,14 @@ class ApiService {
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('token_expires_at');
     sessionStorage.clear();
+  }
+
+  // 强制登出（被动 401）：仅清凭据并跳转登录页，本地任务数据保留——
+  // 同一账号重新登录可无缝续传离线数据；数据归属由 user_email 标识，
+  // 切换其他账号登录时由 App 层检测并确认清理
+  private forceLogout(): void {
+    this.clearTokens();
+    window.location.href = '/login';
   }
 
   getClient(): AxiosInstance {

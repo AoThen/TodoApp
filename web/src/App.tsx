@@ -163,7 +163,22 @@ const AppContent: React.FC = () => {
 
   const handleLoginSuccess = async (token: string) => {
     setAuthToken(token);
-    await checkAdminStatus();
+    const usersResponse = await apiService.getCurrentUser().catch(() => null);
+    if (usersResponse) {
+      // 账号切换检测：强制登出（被动 401）保留本地数据，其归属标记为上一账号的
+      // user_email；切换到其他账号时残留数据会污染新账号，确认后清理
+      // （用户取消确认则自行承担风险；同一账号重新登录 localEmail 相等，数据无缝续传）
+      const localEmail = localStorage.getItem('user_email');
+      if (usersResponse.email !== localEmail && (await indexedDBService.hasLocalData())) {
+        if (window.confirm('检测到属于其他账号的本地数据，将清理后继续。是否继续？')) {
+          await indexedDBService.clearAllLocalData();
+        }
+      }
+      localStorage.setItem('user_email', usersResponse.email);
+      setIsAdmin(usersResponse.email.includes('admin') || usersResponse.email === 'admin@example.com');
+    } else {
+      setIsAdmin(false);
+    }
     await syncManager.sync();
   };
 
@@ -431,9 +446,9 @@ const AppContent: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    // 先停止自动同步并断开实时连接,避免登出清理过程中后台同步与本地库竞争
+    // 先停止自动同步，避免后台同步与登出清理竞争；实时连接暂保留，
+    // 用户取消登出时连接仍可用，无需重连
     syncManager.stopAutoSync();
-    websocketService.disconnect();
 
     // 登出前限时冲刷未同步的本地变更(超时/失败均不阻塞登出)
     let syncTimer = 0;
@@ -450,14 +465,23 @@ const AppContent: React.FC = () => {
       clearTimeout(syncTimer);
     }
 
+    // 冲刷未清空时仍有未同步增量，直接清理会静默丢数据：确认后再登出，
+    // 取消则恢复自动同步保持会话
+    const pending = await indexedDBService.getPendingDeltas();
+    if (pending.length > 0 && !window.confirm(`有 ${pending.length} 条本地变更尚未同步，登出后丢失。继续登出？`)) {
+      syncManager.startAutoSync(30000);
+      return;
+    }
+
+    websocketService.disconnect();
     await apiService.logout();
     clearDeviceKey();
     clearWebDeviceId();
 
-    // 清空本地全部任务/增量/冲突,避免下一个账号看到上一账号残留数据
-    await indexedDBService.clearAllTasks();
-    await indexedDBService.clearAllDeltas();
-    await indexedDBService.clearAllConflicts();
+    // 清空本地全部任务/增量/冲突/同步元数据，避免下一个账号看到上一账号残留数据
+    await indexedDBService.clearAllLocalData();
+    // user_email 是本地数据归属标记，主动登出清除本地数据后必须一并移除
+    localStorage.removeItem('user_email');
 
     setAuthToken(null);
     setTasks([]);

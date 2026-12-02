@@ -160,4 +160,43 @@ describe('indexedDBService', () => {
     const restored = await indexedDBService.getSyncMeta('current-user');
     expect(restored?.last_server_version).toBe(9);
   });
+
+  it('hasLocalData：有任务/增量/sync_meta 均判定为有，全空判定为无', async () => {
+    const uid = uniqueUser();
+    // 清场：前序用例可能残留任务/同步元数据
+    await indexedDBService.clearAllLocalData();
+    expect(await indexedDBService.hasLocalData()).toBe(false);
+
+    await indexedDBService.updateSyncMeta('current-user', { last_server_version: 1 });
+    expect(await indexedDBService.hasLocalData()).toBe(true);
+    await indexedDBService.clearAllLocalData();
+    expect(await indexedDBService.hasLocalData()).toBe(false);
+
+    const task = await indexedDBService.addTask(makeTask(uid, '数据A'));
+    expect(await indexedDBService.hasLocalData()).toBe(true);
+    await indexedDBService.deleteTask(task.local_id);
+    await indexedDBService.clearAllTasks();
+    expect((await indexedDBService.getTasksByUser(uid))).toHaveLength(0);
+
+    await indexedDBService.enqueueDelta({ user_id: uid, local_id: 'd-1', op: 'update', payload: { status: 'done' } });
+    expect(await indexedDBService.hasLocalData()).toBe(true);
+    await indexedDBService.clearAllLocalData();
+    expect(await indexedDBService.getPendingDeltas()).toHaveLength(0);
+    expect(await indexedDBService.hasLocalData()).toBe(false);
+  });
+
+  it('clearAllLocalData 一次清空任务/增量/冲突/同步元数据', async () => {
+    const uid = uniqueUser();
+    await indexedDBService.addTask(makeTask(uid, '清A'));
+    await indexedDBService.enqueueDelta({ user_id: uid, local_id: 'd-2', op: 'update', payload: { status: 'todo' } });
+    await indexedDBService.addConflict({ local_id: 'd-2', server_id: 7, reason: 'x', options: ['a'] });
+    await indexedDBService.updateSyncMeta('current-user', { last_server_version: 42 });
+
+    await indexedDBService.clearAllLocalData();
+
+    expect((await indexedDBService.getTasksByUser(uid))).toHaveLength(0);
+    expect(await indexedDBService.getPendingDeltas()).toHaveLength(0);
+    expect(await indexedDBService.getConflicts()).toHaveLength(0);
+    expect(await indexedDBService.getSyncMeta('current-user')).toBeUndefined();
+  });
 });

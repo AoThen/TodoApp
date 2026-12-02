@@ -30,7 +30,7 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button')).toBeInTheDocument();
   });
 
-  it('登录成功时调用 onSuccess 并记录邮箱', async () => {
+  it('登录成功时调用 onSuccess 且不提前写 user_email 归属标记', async () => {
     login.mockResolvedValue({ access_token: 'token-abc', expires_in: 900 });
     const onSuccess = vi.fn().mockResolvedValue(undefined);
     render(<LoginPage onSuccess={onSuccess} />);
@@ -39,7 +39,9 @@ describe('LoginPage', () => {
 
     expect(login).toHaveBeenCalledWith('admin@test.local', 'secret123');
     expect(onSuccess).toHaveBeenCalledWith('token-abc');
-    expect(localStorage.getItem('user_email')).toBe('admin@test.local');
+    // user_email 是本地数据归属标记，必须在账号切换检测完成后由 App 层以
+    // 服务端邮箱写入；LoginPage 提前写会覆盖旧标记使检测失效
+    expect(localStorage.getItem('user_email')).toBeNull();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

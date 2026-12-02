@@ -15,6 +15,8 @@ vi.mock('./services/indexedDB', () => ({
     clearAllTasks: vi.fn(async () => undefined),
     clearAllDeltas: vi.fn(async () => undefined),
     clearAllConflicts: vi.fn(async () => undefined),
+    clearAllLocalData: vi.fn(async () => undefined),
+    hasLocalData: vi.fn(async () => false),
   },
 }));
 
@@ -22,6 +24,7 @@ vi.mock('./services/api', () => ({
   apiService: {
     getTasks: vi.fn(async () => ({ tasks: [], pagination: { page: 1, pages: 1, total: 0 } })),
     getCurrentUser: vi.fn(async () => ({ email: 'user@test.local' })),
+    login: vi.fn(async () => ({ access_token: 'tok-login' })),
     logout: vi.fn(async () => undefined),
     batchDeleteTasks: vi.fn(async () => undefined),
     restoreTask: vi.fn(async () => undefined),
@@ -192,7 +195,106 @@ describe('App 登录守卫', () => {
       expect(screen.getByRole('button', { name: /login/i })).toBeInTheDocument();
     });
     expect(vi.mocked(syncManager.stopAutoSync)).toHaveBeenCalled();
-    expect(vi.mocked(indexedDBService.clearAllTasks)).toHaveBeenCalled();
-    expect(vi.mocked(indexedDBService.clearAllDeltas)).toHaveBeenCalled();
+    expect(vi.mocked(indexedDBService.clearAllLocalData)).toHaveBeenCalled();
+  });
+
+  it('登出前存在未同步增量且用户取消确认：保留本地数据并恢复自动同步', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    const { syncManager } = await import('./services/syncManager');
+    vi.mocked(apiService.getCurrentUser).mockResolvedValue({ email: 'u@t.local' } as never);
+    vi.mocked(apiService.logout).mockImplementation(async () => {
+      localStorage.removeItem('access_token');
+    });
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValueOnce([
+      { id: 1, local_id: 'l-pending', op: 'update', payload: { title: 'x' }, timestamp: 0 } as never,
+    ]);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    localStorage.setItem('access_token', 'token-out3');
+    localStorage.setItem('user_email', 'u@t.local');
+    render(<App />);
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '登出' }));
+
+    await waitFor(() => {
+      // 挂载已调用 1 次；取消登出恢复自动同步为第 2 次
+      expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(2);
+    });
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('尚未同步'));
+    expect(vi.mocked(apiService.logout)).not.toHaveBeenCalled();
+    expect(vi.mocked(indexedDBService.clearAllLocalData)).not.toHaveBeenCalled();
+    expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem('user_email')).toBe('u@t.local');
+    confirmSpy.mockRestore();
+  });
+  it('登出前存在未同步增量且用户确认：清理本地数据并移除归属标记', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.logout).mockImplementation(async () => {
+      localStorage.removeItem('access_token');
+    });
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValueOnce([
+      { id: 1, local_id: 'l-pending', op: 'update', payload: { title: 'x' }, timestamp: 0 } as never,
+    ]);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    localStorage.setItem('access_token', 'token-out4');
+    localStorage.setItem('user_email', 'u2@t.local');
+    render(<App />);
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '登出' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /login/i })).toBeInTheDocument();
+    });
+    expect(vi.mocked(indexedDBService.clearAllLocalData)).toHaveBeenCalled();
+    expect(localStorage.getItem('user_email')).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
+  it('切换到不同账号登录且本地有数据：确认后清理上一账号残留', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.getCurrentUser).mockResolvedValue({ email: 'new@t.local' } as never);
+    vi.mocked(indexedDBService.hasLocalData).mockResolvedValueOnce(true);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    localStorage.setItem('user_email', 'old@t.local');
+    render(<App />);
+
+    const emailInput = await screen.findByPlaceholderText('Email');
+    const pwdInput = await screen.findByPlaceholderText('Password');
+    fireEvent.change(emailInput, { target: { value: 'new@t.local' } });
+    fireEvent.change(pwdInput, { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /login/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(indexedDBService.clearAllLocalData)).toHaveBeenCalled();
+    });
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('其他账号'));
+    expect(localStorage.getItem('user_email')).toBe('new@t.local');
+    confirmSpy.mockRestore();
+  });
+
+  it('同一账号重新登录：本地数据无缝保留，不触发清理', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.getCurrentUser).mockResolvedValue({ email: 'same@t.local' } as never);
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    localStorage.setItem('user_email', 'same@t.local');
+    render(<App />);
+
+    await screen.findByRole('button', { name: /login/i });
+    fireEvent.change(screen.getByPlaceholderText('Email'), { target: { value: 'same@t.local' } });
+    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /login/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(apiService.getCurrentUser)).toHaveBeenCalled();
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(vi.mocked(indexedDBService.clearAllLocalData)).not.toHaveBeenCalled();
+    expect(localStorage.getItem('user_email')).toBe('same@t.local');
+    confirmSpy.mockRestore();
   });
 });

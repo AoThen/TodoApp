@@ -19,7 +19,8 @@ const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
     setError('');
     try {
       const { access_token } = await apiService.login(email, password);
-      localStorage.setItem('user_email', email);
+      // 不在这里写 user_email：它作为本地数据归属标记必须等登录成功、
+      // 账号切换检测完成后再由 App 层以服务端邮箱写入，否则会覆盖旧标记
       await onSuccess(access_token);
     } catch (err) {
       console.error('Login failed:', err);
