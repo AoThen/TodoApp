@@ -454,10 +454,14 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				if c.CV != oldVer {
 					log.Printf("删除冲突检测: client_version=%d, server_version=%d", c.CV, oldVer)
 
-					if isDeleted {
-						// 服务器已删除，忽略客户端删除
-						continue
-					} else {
+				if isDeleted {
+					// 服务器已删除，忽略客户端删除；回执 server_id=0 供客户端清理滞留 delta，
+					// 否则该 delta 每次同步都会重发
+					clientChanges = append(clientChanges, map[string]interface{}{
+						"local_id": c.LocalID, "server_id": int64(0), "op": op,
+					})
+					continue
+				} else {
 						// 冲突：客户端想删除但服务器有更新
 						// 策略：软删除，记录冲突
 						deleteErr := db.SoftDeleteTaskWithVersion(tx, userID, id, newVer)

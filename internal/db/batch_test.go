@@ -96,3 +96,31 @@ func TestBatchDeleteTasksAliasMatches(t *testing.T) {
 		t.Errorf("别名调用应删除 1 条, got %d", deleted)
 	}
 }
+
+// TestBatchDeleteBumpsServerVersion 回归：批量软删与单条删除一致，必须递增 server_version
+func TestBatchDeleteBumpsServerVersion(t *testing.T) {
+	setupTestDB(t)
+	uid := int(createTestUser(t, "bump-batch@test.com", "user"))
+	id1 := createTaskForBatch(t, uid, "bv-1", "批量版本1")
+	id2 := createTaskForBatch(t, uid, "bv-2", "批量版本2")
+
+	versionOf := func(taskID int64) int64 {
+		t.Helper()
+		var v int64
+		if err := DB.QueryRow("SELECT server_version FROM tasks WHERE id=?", taskID).Scan(&v); err != nil {
+			t.Fatalf("读取 server_version 失败: %v", err)
+		}
+		return v
+	}
+	before1, before2 := versionOf(id1), versionOf(id2)
+
+	if _, err := BatchDeleteTasksOptimized(uid, []int64{id1, id2}); err != nil {
+		t.Fatalf("批量删除失败: %v", err)
+	}
+	if got := versionOf(id1); got != before1+1 {
+		t.Errorf("批量软删应递增 server_version: %d -> %d", before1, got)
+	}
+	if got := versionOf(id2); got != before2+1 {
+		t.Errorf("批量软删应递增 server_version: %d -> %d", before2, got)
+	}
+}

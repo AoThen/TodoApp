@@ -912,7 +912,9 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 		}
 	}
 
-	query += "updated_at = ?, last_modified = ? WHERE id = ? AND user_id = ?"
+	// REST 写路径必须递增 server_version：其他设备 delta sync 依赖版本号做冲突判定，
+	// 不变递则会命中"CV==oldVer 正常更新"分支静默覆盖，且服务端不记冲突
+	query += "server_version = server_version + 1, updated_at = ?, last_modified = ? WHERE id = ? AND user_id = ?"
 	args = append(args, now, now, taskID, userID)
 
 	result, err := DB.Exec(query, args...)
@@ -944,9 +946,10 @@ func DeleteTask(taskID int64, userID int) error {
 		}
 	}()
 
+	// 软删同步递增 server_version，保证跨设备 sync 的版本冲突判定不断裂
 	result, err := tx.Exec(`
 		UPDATE tasks
-		SET is_deleted = 1, updated_at = ?, last_modified = ?
+		SET is_deleted = 1, server_version = server_version + 1, updated_at = ?, last_modified = ?
 		WHERE id = ? AND user_id = ? AND is_deleted = 0
 	`, now, now, taskID, userID)
 	if err != nil {

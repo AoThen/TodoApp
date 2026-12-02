@@ -87,7 +87,8 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		deleteArgs = append(deleteArgs, t.id)
 	}
 
-	deleteQuery := fmt.Sprintf("UPDATE tasks SET is_deleted=1, updated_at=?, last_modified=? WHERE id IN (%s)",
+	// 批量软删同步递增 server_version，与单条删除保持一致的跨设备版本冲突判定
+	deleteQuery := fmt.Sprintf("UPDATE tasks SET is_deleted=1, server_version=server_version+1, updated_at=?, last_modified=? WHERE id IN (%s)",
 		strings.Join(deletePlaceholders, ","))
 	updateArgs := make([]interface{}, 0, len(deleteArgs)+2)
 	updateArgs = append(updateArgs, now, now)
@@ -106,7 +107,8 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		taskMap := map[string]interface{}{
 			"id":             t.id,
 			"local_id":       t.localID,
-			"server_version": t.serverVersion,
+			// 软删已使任务行 server_version 自增；trash 记录"删除后版本"，与单删路径语义一致
+			"server_version": t.serverVersion + 1,
 			"title":          t.title,
 			"description":    t.description,
 			"status":         t.status,

@@ -228,3 +228,78 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 		t.Errorf("其他用户不应搜到用户任务, got %d", total)
 	}
 }
+
+// TestWritePathsBumpServerVersion 回归：REST 更新/软删必须递增 server_version，
+// 否则其他设备的 delta sync 命中"CV==oldVer 正常更新"分支静默覆盖且不记冲突
+func TestWritePathsBumpServerVersion(t *testing.T) {
+	setupTestDB(t)
+
+	uid := int(createTestUser(t, "bump@test.com", "user"))
+	taskID, err := CreateTask(uid, "bump-1", "版本测试")
+	if err != nil {
+		t.Fatalf("创建任务失败: %v", err)
+	}
+
+	versionOf := func() int64 {
+		t.Helper()
+		task, gerr := GetTaskByID(taskID, uid)
+		if gerr != nil {
+			t.Fatalf("获取任务失败: %v", gerr)
+		}
+		v, ok := task["server_version"].(int64)
+		if !ok {
+			t.Fatalf("server_version 类型异常: %T", task["server_version"])
+		}
+		return v
+	}
+
+	before := versionOf()
+
+	if err := UpdateTaskFull(taskID, uid, "版本测试-改", "", "done", "low", "", false, nil); err != nil {
+		t.Fatalf("UpdateTaskFull 失败: %v", err)
+	}
+	if got := versionOf(); got != before+1 {
+		t.Errorf("UpdateTaskFull 应递增 server_version: %d -> %d", before, got)
+	}
+
+	afterUpdate := versionOf()
+	if err := DeleteTask(taskID, uid); err != nil {
+		t.Fatalf("DeleteTask 失败: %v", err)
+	}
+	if got := versionOf(); got != afterUpdate+1 {
+		t.Errorf("DeleteTask 软删应递增 server_version: %d -> %d", afterUpdate, got)
+	}
+}
+
+// TestUpdateTaskFullEmptyBumpsVersion 边界：全部字段跳过（只更新时间戳）时
+// server_version 仍须自增，避免"空 PATCH 不改版本"导致跨设备冲突判定失效
+func TestUpdateTaskFullEmptyBumpsVersion(t *testing.T) {
+	setupTestDB(t)
+
+	uid := int(createTestUser(t, "bump-empty@test.com", "user"))
+	taskID, err := CreateTask(uid, "bump-empty", "空字段测试")
+	if err != nil {
+		t.Fatalf("创建任务失败: %v", err)
+	}
+
+	versionOf := func() int64 {
+		task, gerr := GetTaskByID(taskID, uid)
+		if gerr != nil {
+			t.Fatalf("获取任务失败: %v", gerr)
+		}
+		v, ok := task["server_version"].(int64)
+		if !ok {
+			t.Fatalf("server_version 类型异常: %T", task["server_version"])
+		}
+		return v
+	}
+
+	before := versionOf()
+	// 全空字段调用：dynamic SET 只剩 server_version/updated_at/last_modified
+	if err := UpdateTaskFull(taskID, uid, "", "", "", "", "", false, nil); err != nil {
+		t.Fatalf("全空字段 UpdateTaskFull 失败: %v", err)
+	}
+	if got := versionOf(); got != before+1 {
+		t.Errorf("全空字段更新仍应递增 server_version: %d -> %d", before, got)
+	}
+}
