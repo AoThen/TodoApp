@@ -15,6 +15,7 @@ vi.mock('./services/indexedDB', () => ({
     clearAllTasks: vi.fn(async () => undefined),
     clearAllDeltas: vi.fn(async () => undefined),
     clearAllConflicts: vi.fn(async () => undefined),
+    clearDeltasByLocalIds: vi.fn(async () => undefined),
     clearAllLocalData: vi.fn(async () => undefined),
     hasLocalData: vi.fn(async () => false),
   },

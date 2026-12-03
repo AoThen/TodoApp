@@ -116,6 +116,20 @@ describe('indexedDBService', () => {
     expect(await indexedDBService.getPendingDeltas()).toHaveLength(0);
   });
 
+  it('clearDeltasByLocalIds 只清理指定任务的增量，保留其他任务', async () => {
+    await indexedDBService.enqueueDelta({ local_id: 'a-1', op: 'update', payload: {}, client_version: 1 });
+    await indexedDBService.enqueueDelta({ local_id: 'b-1', op: 'update', payload: {}, client_version: 1 });
+    await indexedDBService.enqueueDelta({ local_id: 'c-1', op: 'update', payload: {}, client_version: 1 });
+
+    await indexedDBService.clearDeltasByLocalIds(['a-1', 'c-1']);
+
+    const pending = await indexedDBService.getPendingDeltas();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].local_id).toBe('b-1');
+
+    await indexedDBService.clearAllDeltas();
+  });
+
   it('updateDelta 合并指定增量的 payload', async () => {
     const id = await indexedDBService.enqueueDelta({ local_id: 'l1', op: 'insert', payload: { local_id: 't1', title: '原标题', status: 'todo' }, client_version: 0 });
 

@@ -216,6 +216,18 @@ class IndexedDBService {
     await this.db!.clear('delta_queue');
   }
 
+  /** 清理队列中属于指定任务的待同步增量：批量删除等已通过服务端直接删除的任务，
+    *  避免残留增量在下次同步时与已删除任务冲突 */
+  async clearDeltasByLocalIds(localIds: string[]): Promise<void> {
+    const pending = await this.db!.getAll('delta_queue');
+    const targets = new Set(localIds);
+    await Promise.all(
+      pending
+        .filter(d => typeof d.local_id === 'string' && targets.has(d.local_id))
+        .map(d => (d.id != null ? this.db!.delete('delta_queue', d.id) : undefined))
+    );
+  }
+
   // 清空本地全部任务(登出时使用,避免下一个账号看到上一账号残留数据)
   async clearAllTasks(): Promise<void> {
     await this.db!.clear('tasks');

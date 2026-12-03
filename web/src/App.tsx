@@ -388,6 +388,13 @@ const AppContent: React.FC = () => {
 
       // 从IndexedDB和state中移除任务
       await Promise.all(tasksToDelete.map(t => indexedDBService.deleteTask(t.local_id)));
+      // 清理这些任务的待同步增量，避免残留 delta 在下次同步时与已删除任务冲突。
+      // 清理失败不影响删除主流程（服务端删除与本地软删除已生效），仅记录日志
+      try {
+        await indexedDBService.clearDeltasByLocalIds(tasksToDelete.map(t => t.local_id));
+      } catch (err) {
+        console.error('清理待同步增量失败:', err);
+      }
       setTasks(prev => prev.filter(t => !selectedTasksArr.includes(t.local_id)));
 
       // 设置可撤销的taskIds
