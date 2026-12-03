@@ -37,6 +37,12 @@ class SyncManager {
       return;
     }
 
+    // 未持有访问令牌时不发起同步：登录页或被动登出后保留的本地数据若强行上报，
+    // 会触发 401 强制登出跳转，形成整页刷新循环
+    if (!localStorage.getItem('access_token')) {
+      return;
+    }
+
     this.syncInProgress = true;
     try {
       const pendingDeltas = await indexedDBService.getPendingDeltas();

@@ -179,6 +179,8 @@ const AppContent: React.FC = () => {
     } else {
       setIsAdmin(false);
     }
+    // 登出会停止后台同步；同页重新登录后必须重启，否则离线数据不再自动上报
+    syncManager.startAutoSync(30000);
     await syncManager.sync();
   };
 

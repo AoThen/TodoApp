@@ -253,6 +253,35 @@ describe('App 登录守卫', () => {
     confirmSpy.mockRestore();
   });
 
+  it('登出后同一页面重新登录：恢复后台自动同步', async () => {
+    const { apiService } = await import('./services/api');
+    const { syncManager } = await import('./services/syncManager');
+    vi.mocked(apiService.logout).mockImplementation(async () => {
+      localStorage.removeItem('access_token');
+    });
+    localStorage.setItem('access_token', 'token-relogin');
+    render(<App />);
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+    // 挂载时已启动一次后台同步
+    expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(1);
+
+    // 登出（无未同步增量，直接完成清理）
+    fireEvent.click(screen.getByRole('button', { name: '登出' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /login/i })).toBeInTheDocument();
+    });
+    expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(1);
+
+    // 同页重新登录
+    fireEvent.change(screen.getByPlaceholderText('Email'), { target: { value: 'user@test.local' } });
+    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /login/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('切换到不同账号登录且本地有数据：确认后清理上一账号残留', async () => {
     const { apiService } = await import('./services/api');
     const { indexedDBService } = await import('./services/indexedDB');

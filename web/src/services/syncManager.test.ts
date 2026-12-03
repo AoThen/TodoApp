@@ -31,6 +31,7 @@ function makeDelta(id: number, localId: string) {
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('access_token', 'test-token');
     mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_sync_at: '2026-01-01T00:00:00Z' });
     mockedDb.getPendingDeltas.mockResolvedValue([]);
     mockedDb.getSyncMeta.mockResolvedValue(undefined);
@@ -39,11 +40,21 @@ describe('syncManager', () => {
 
   afterEach(() => {
     syncManager.stopAutoSync();
+    localStorage.removeItem('access_token');
   });
 
   it('无待同步增量时不调用服务端', async () => {
     await syncManager.sync();
     expect(mockedSync).not.toHaveBeenCalled();
+  });
+
+  it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {
+    localStorage.removeItem('access_token');
+    // 仅示意"存在待同步数据"；守卫在读取增量前即返回，真正的判别断言是下方不调用服务端
+    mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'l1')]);
+    await syncManager.sync();
+    expect(mockedSync).not.toHaveBeenCalled();
+    expect(mockedDb.clearDelta).not.toHaveBeenCalled();
   });
 
   it('正常同步：推送增量、清除已确认队列、更新同步位点', async () => {
