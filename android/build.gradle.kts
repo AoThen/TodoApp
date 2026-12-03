@@ -136,6 +136,9 @@ afterEvaluate {
                     "release 构建需要通过 -PSERVER_URL=https://your-host/api/v1/ 指定正式服务端地址"
                 )
             }
+            if (!serverUrl.startsWith("https://")) {
+                throw GradleException("release 构建的 SERVER_URL 必须为 https 地址: $serverUrl")
+            }
             val signing = android.signingConfigs.getByName("release")
             val hasReleaseSigning = signing.storeFile != null &&
                 signing.storePassword != null &&

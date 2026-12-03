@@ -43,15 +43,13 @@ object AppConfig {
     }
 
     fun setBaseUrl(context: Context, url: String) {
-        baseUrl = if (url.endsWith("/")) {
-            if (!url.endsWith("/api/v1/")) {
-                url + "api/v1/"
-            } else {
-                url
-            }
-        } else {
-            url + "/api/v1/"
+        var normalized = url.trim()
+        // 去掉末尾的 /api/v1 或 /api/v1/ 后缀，避免重复拼接成 /api/v1/api/v1/
+        normalized = normalized.removeSuffix("/api/v1/").removeSuffix("/api/v1")
+        if (normalized.endsWith("/")) {
+            normalized = normalized.dropLast(1)
         }
+        baseUrl = "$normalized/api/v1/"
 
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
