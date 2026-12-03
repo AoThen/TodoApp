@@ -99,6 +99,12 @@ func main() {
 	}
 	log.Printf("环境: %s, WebSocket强制加密: %v", environment, enforceWSEncryption)
 
+	// 生产环境必须配置 WebSocket Origin 白名单：缺失时浏览器客户端会被来源校验
+	// 拒绝，实时通道静默失效。启动即失败，避免带病上线
+	if environment == "production" && strings.TrimSpace(os.Getenv("WS_ALLOWED_ORIGINS")) == "" {
+		log.Fatal("错误: 生产环境必须配置 WS_ALLOWED_ORIGINS（前端域名白名单，逗号分隔）")
+	}
+
 	// Initialize database with connection pool
 	dbPath := os.Getenv("DATABASE_URL")
 	if dbPath == "" {
