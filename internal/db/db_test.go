@@ -1,8 +1,10 @@
 package db
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 注意：db 测试使用内存 SQLite（:memory:），不依赖外部环境变量。
@@ -10,6 +12,9 @@ import (
 // setupTestDB 使用临时内存数据库初始化
 func setupTestDB(t *testing.T) {
 	t.Helper()
+	// 显式固定为开发环境，避免外部 ENVIRONMENT=production 泄漏时
+	// 触发首启管理员缺失的 fail-fast，导致测试误挂
+	t.Setenv("ENVIRONMENT", "development")
 	if err := InitDB(":memory:"); err != nil {
 		t.Fatalf("初始化测试数据库失败: %v", err)
 	}
@@ -301,5 +306,38 @@ func TestUpdateTaskFullEmptyBumpsVersion(t *testing.T) {
 	}
 	if got := versionOf(); got != before+1 {
 		t.Errorf("全空字段更新仍应递增 server_version: %d -> %d", before, got)
+	}
+}
+
+// TestRecordFailedLoginDoesNotExtendActiveLock 锁定期间不得延长锁定时间（防锁定 DoS），
+// 锁定过期后才重新武装
+func TestRecordFailedLoginDoesNotExtendActiveLock(t *testing.T) {
+	setupTestDB(t)
+	uid := createTestUser(t, "lock-dod@test.com", "user")
+
+	readLockUntil := func() string {
+		var v sql.NullString
+		if err := DB.QueryRow("SELECT locked_until FROM users WHERE id=?", uid).Scan(&v); err != nil {
+			t.Fatalf("读取 locked_until 失败: %v", err)
+		}
+		return v.String
+	}
+
+	// 场景1：账户已处于活跃锁定（locked_until 为未来时间）：失败尝试不得延长
+	_, _ = DB.Exec("UPDATE users SET failed_attempts = 5, locked_until = '2099-01-01 00:00:00' WHERE id=?", uid)
+	if err := RecordFailedLogin("lock-dod@test.com", 5, 30*time.Minute); err != nil {
+		t.Fatalf("RecordFailedLogin 失败: %v", err)
+	}
+	if got := readLockUntil(); !strings.Contains(got, "2099") {
+		t.Errorf("活跃锁定不应被延长, locked_until = %q", got)
+	}
+
+	// 场景2：锁定已过期（locked_until 为过去时间）：失败尝试应重新武装锁定
+	_, _ = DB.Exec("UPDATE users SET failed_attempts = 5, locked_until = '2000-01-01 00:00:00' WHERE id=?", uid)
+	if err := RecordFailedLogin("lock-dod@test.com", 5, 30*time.Minute); err != nil {
+		t.Fatalf("RecordFailedLogin 失败: %v", err)
+	}
+	if got := readLockUntil(); strings.Contains(got, "2000") || got == "" {
+		t.Errorf("锁定过期后应重新武装, locked_until = %q", got)
 	}
 }

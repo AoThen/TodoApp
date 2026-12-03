@@ -45,6 +45,21 @@ func loginAllowed(ip string) bool {
 	}
 	loginAttempts[ip] = validAttempts
 
+	// 清理已过期 IP 的残留条目，防止内存随源 IP 数量无限增长
+	for k, attempts := range loginAttempts {
+		var valid []time.Time
+		for _, t := range attempts {
+			if now.Sub(t) < loginAttemptWindow {
+				valid = append(valid, t)
+			}
+		}
+		if len(valid) == 0 {
+			delete(loginAttempts, k)
+		} else {
+			loginAttempts[k] = valid
+		}
+	}
+
 	return len(validAttempts) < maxLoginAttempts
 }
 

@@ -138,6 +138,13 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 账户被锁定时拒绝换发令牌，避免锁定期间继续获得访问凭证
+	// 刷新令牌 claims 不含邮箱，按用户 ID 校验锁定状态
+	if locked, lockedUntil, lerr := db.IsAccountLockedByUserID(claims.UserID); lerr == nil && locked {
+		response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
+		return
+	}
+
 	// 原子认领刷新令牌：校验 + 撤销一步完成，防止并发重放同一令牌多次换发
 	claimed, err := db.ConsumeRefreshToken(claims.UserID, c.Value)
 	if err != nil || !claimed {

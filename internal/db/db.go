@@ -259,6 +259,11 @@ func seedIfEmpty() {
 		adminPassword := os.Getenv("INITIAL_ADMIN_PASSWORD")
 
 		if adminEmail == "" || adminPassword == "" {
+			if os.Getenv("ENVIRONMENT") == "production" {
+				// 生产环境首次初始化必须有管理员账户，否则系统无法登录使用。
+				// 启动即失败，避免带病上线；开发/测试环境保持原行为继续运行。
+				log.Fatal("错误: 生产环境首次初始化必须设置 INITIAL_ADMIN_EMAIL 和 INITIAL_ADMIN_PASSWORD")
+			}
 			log.Println("seed: INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD environment variables are required when initializing the database for the first time")
 			return
 		}
@@ -439,8 +444,24 @@ func IsAccountLocked(email string) (bool, time.Time, error) {
 	return false, time.Time{}, nil
 }
 
+// IsAccountLockedByUserID 按用户 ID 检查账户是否被锁定
+// 刷新令牌的 claims 不含邮箱，刷新换发路径需按用户 ID 校验锁定状态
+func IsAccountLockedByUserID(userID string) (bool, time.Time, error) {
+	var lockedUntil sql.NullTime
+	err := DB.QueryRow("SELECT locked_until FROM users WHERE id = ?", userID).Scan(&lockedUntil)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if lockedUntil.Valid && lockedUntil.Time.After(time.Now()) {
+		return true, lockedUntil.Time, nil
+	}
+	return false, time.Time{}, nil
+}
+
 // RecordFailedLogin 记录失败的登录尝试
 // maxAttempts：允许的最大失败次数（达到即锁定）；lockout：锁定时长
+// 锁定期间不再延长 locked_until：否则持续的失败尝试会把锁定无限推后，
+// 合法用户与受害者都无法在原定时长后解锁（锁定 DoS）。锁定过期后才重新武装。
 func RecordFailedLogin(email string, maxAttempts int, lockout time.Duration) error {
 	lockoutModifier := fmt.Sprintf("+%d seconds", int(lockout.Seconds()))
 	_, err := DB.Exec(`
@@ -448,6 +469,7 @@ func RecordFailedLogin(email string, maxAttempts int, lockout time.Duration) err
 		SET failed_attempts = COALESCE(failed_attempts, 0) + 1,
 		    locked_until = CASE
 		        WHEN COALESCE(failed_attempts, 0) + 1 >= ?
+		            AND (locked_until IS NULL OR datetime(locked_until) <= datetime('now'))
 		        THEN datetime('now', ?)
 		        ELSE locked_until
 		    END

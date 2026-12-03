@@ -80,6 +80,27 @@ func TestLoginAllowedWindowExpiry(t *testing.T) {
 	}
 }
 
+func TestLoginAllowedPrunesExpiredIPEntries(t *testing.T) {
+	resetRateLimitState()
+	expiredIP := "expired.example"
+	// 注入一个已过期的 IP 条目
+	attemptsMutex.Lock()
+	loginAttempts[expiredIP] = []time.Time{time.Now().Add(-2 * loginAttemptWindow)}
+	attemptsMutex.Unlock()
+
+	// 当前 IP 无尝试记录应放行，并顺带清理过期 IP 的残留条目
+	if !loginAllowed("current.example") {
+		t.Error("无尝试记录的 IP 应放行")
+	}
+	attemptsMutex.RLock()
+	_, exists := loginAttempts[expiredIP]
+	attemptsMutex.RUnlock()
+	if exists {
+		t.Error("过期 IP 的残留条目应被清理")
+	}
+	resetRateLimitState()
+}
+
 func TestLoginRateLimitIsolationByIP(t *testing.T) {
 	resetRateLimitState()
 	for i := 0; i < maxLoginAttempts; i++ {

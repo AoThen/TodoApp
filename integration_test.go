@@ -423,6 +423,49 @@ func TestRefreshTokenRotation(t *testing.T) {
 	}
 }
 
+// 回归：账户被锁定后，即使持有有效 refresh 令牌也不得换发访问令牌
+func TestRefreshTokenRejectedWhenAccountLocked(t *testing.T) {
+	cleanTables(t)
+	resetRateLimitState()
+	if _, err := db.CreateUser("refreshlock@test.local", testPassword, "user"); err != nil {
+		t.Fatalf("创建用户失败: %v", err)
+	}
+	// 登录拿 refresh cookie
+	body, _ := json.Marshal(map[string]string{"email": "refreshlock@test.local", "password": testPassword})
+	resp, err := http.Post(testTS.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refreshCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "refresh_token" {
+			refreshCookie = c
+		}
+	}
+	resp.Body.Close()
+	if refreshCookie == nil {
+		t.Fatal("登录应返回 refresh_token cookie")
+	}
+
+	// 触发账户锁定
+	for i := 0; i < 5; i++ {
+		_ = db.RecordFailedLogin("refreshlock@test.local", 5, 30*time.Minute)
+	}
+
+	// 锁定后刷新应被拒绝 423
+	req, _ := http.NewRequest(http.MethodPost, testTS.URL+"/api/v1/auth/refresh", nil)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(refreshCookie)
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusLocked {
+		t.Errorf("锁定账户刷新应 423, got %d", resp2.StatusCode)
+	}
+}
+
 func TestLogout(t *testing.T) {
 	cleanTables(t)
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/auth/logout", userTok, nil)
