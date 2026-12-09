@@ -93,8 +93,21 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # 缓存 Robolectric 运行时工件（android-all jar，约 50MB+）：
+      # setup-gradle 仅缓存 ~/.gradle，而 Robolectric 运行时存于 ~/.robolectric，
+      # 不缓存则每个 commit 都要重新下载，网络偶发中断会整批单测失败
+      - name: Cache Robolectric runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('android/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon \
+          || { echo '首次运行失败（多为运行时下载网络抖动），重试一次'; sleep 10; ./gradlew testDebugUnitTest --no-daemon; }
 
       - name: Android lint
         run: ./gradlew lint --no-daemon
