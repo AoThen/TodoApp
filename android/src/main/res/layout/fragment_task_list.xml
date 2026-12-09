@@ -171,6 +171,31 @@
 
     </LinearLayout>
 
+    <!-- 冲突横幅：有未解决冲突时显示，点击进入冲突解决页（无冲突时 GONE，约束自动塌陷） -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/layoutConflictBanner"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginTop="4dp"
+        android:visibility="gone"
+        app:cardBackgroundColor="@color/warning_container"
+        app:cardCornerRadius="10dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/layoutSyncStatus">
+
+        <TextView
+            android:id="@+id/tvConflictBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="12dp"
+            android:textColor="@color/warning"
+            android:textSize="13sp"
+            tools:text="发现 2 个同步冲突，点击查看" />
+    </com.google.android.material.card.MaterialCardView>
+
     <!-- Task List -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerViewTasks"
@@ -182,7 +207,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/layoutSyncStatus"
+        app:layout_constraintTop_toBottomOf="@id/layoutConflictBanner"
         tools:listitem="@layout/item_task" />
 
     <!-- Empty State -->
@@ -197,7 +222,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/layoutSyncStatus">
+        app:layout_constraintTop_toBottomOf="@id/layoutConflictBanner">
 
         <ImageView
             android:layout_width="80dp"

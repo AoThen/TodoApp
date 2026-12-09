@@ -22,11 +22,13 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.todoapp.R
 import com.todoapp.config.AppConfig
+import com.todoapp.data.local.ConflictDao
 import com.todoapp.data.local.Task
 import com.todoapp.data.sync.DeltaSyncWorker
 import com.todoapp.databinding.FragmentTaskListBinding
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 import java.util.Locale
 
 @AndroidEntryPoint
@@ -34,7 +36,10 @@ class TaskListFragment : Fragment() {
 
     private var _binding: FragmentTaskListBinding? = null
     private val binding get() = _binding!!
-    
+
+    @Inject
+    lateinit var conflictDao: ConflictDao
+
     private val viewModel: TaskListViewModel by viewModels()
     private lateinit var taskAdapter: TaskAdapter
 
@@ -61,6 +66,29 @@ class TaskListFragment : Fragment() {
             WorkManager.getInstance(requireContext()).cancelUniqueWork(DeltaSyncWorker.WORK_NAME)
         } else {
             DeltaSyncWorker.schedule(requireContext())
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 每次回到任务列表刷新冲突横幅（解决冲突返回后需更新计数）
+        refreshConflictBanner()
+    }
+
+    /** 冲突横幅：有未解决冲突时显示，点击进入冲突解决页 */
+    private fun refreshConflictBanner() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val count = try {
+                conflictDao.countConflicts()
+            } catch (e: Exception) {
+                0
+            }
+            if (count > 0) {
+                binding.tvConflictBanner.text = getString(R.string.conflict_banner, count)
+                binding.layoutConflictBanner.visibility = View.VISIBLE
+            } else {
+                binding.layoutConflictBanner.visibility = View.GONE
+            }
         }
     }
 
@@ -173,6 +201,11 @@ class TaskListFragment : Fragment() {
                 return@setOnClickListener
             }
             viewModel.triggerManualSync()
+        }
+
+        // 冲突横幅：进入冲突解决页
+        binding.layoutConflictBanner.setOnClickListener {
+            findNavController().navigate(R.id.action_taskListFragment_to_conflictsFragment)
         }
     }
 

@@ -2,6 +2,7 @@ package com.todoapp.di
 
 import android.content.Context
 import com.todoapp.data.local.AppDatabase
+import com.todoapp.data.local.ConflictDao
 import com.todoapp.data.local.DeltaQueueDao
 import com.todoapp.data.local.NotificationDao
 import com.todoapp.data.local.SyncMetaDao
@@ -41,7 +42,12 @@ object DatabaseModule {
         return database.syncMetaDao()
     }
 
-    
+    @Provides
+    @Singleton
+    fun provideConflictDao(database: AppDatabase): ConflictDao {
+        return database.conflictDao()
+    }
+
 
     @Provides
     @Singleton

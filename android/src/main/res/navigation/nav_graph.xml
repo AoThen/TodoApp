@@ -56,6 +56,10 @@
                 android:name="isEdit"
                 android:defaultValue="false" />
         </action>
+
+        <action
+            android:id="@+id/action_taskListFragment_to_conflictsFragment"
+            app:destination="@id/conflictsFragment" />
     </fragment>
 
     <!-- Notification Fragment -->
@@ -77,6 +81,13 @@
             app:popUpTo="@id/taskListFragment"
             app:popUpToInclusive="true" />
     </fragment>
+
+    <!-- Conflicts Fragment -->
+    <fragment
+        android:id="@+id/conflictsFragment"
+        android:name="com.todoapp.ui.conflicts.ConflictsFragment"
+        android:label="@string/conflicts_title"
+        tools:layout="@layout/fragment_conflicts" />
 
     <!-- Calendar Fragment -->
     <fragment

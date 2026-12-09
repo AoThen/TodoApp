@@ -100,6 +100,17 @@
     <string name="sync_success">同步成功</string>
     <string name="sync_failed">同步失败: %1$s</string>
     <string name="sync_conflicts_found">发现冲突</string>
+    <string name="conflicts_title">冲突解决</string>
+    <string name="conflicts_empty">没有待解决的冲突</string>
+    <string name="conflict_keep_local">保留本地</string>
+    <string name="conflict_use_server">使用服务器</string>
+    <string name="conflict_kept_local">已保留本地版本</string>
+    <string name="conflict_used_server">已使用服务器版本</string>
+    <string name="conflict_reason_merge">双方编辑冲突（智能合并）</string>
+    <string name="conflict_reason_delete">删除与修改冲突</string>
+    <string name="conflict_banner">发现 %1$d 个同步冲突，点击查看</string>
+    <string name="conflict_reason_prefix">原因：</string>
+    <string name="conflict_local_id_prefix">本地标识：</string>
     <string name="sync_update_failed">更新任务失败: %1$s</string>
     <string name="sync_delete_failed">删除任务失败: %1$s</string>
     
