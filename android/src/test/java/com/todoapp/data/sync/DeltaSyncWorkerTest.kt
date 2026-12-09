@@ -702,8 +702,9 @@ class DeltaSyncWorkerTest {
     }
 
     @Test
-    fun staleDeltaForMissingTask_clearedWithoutApiCall() {
-        // 本地任务已不存在的滞留 delta：直接清理，不发起同步
+    fun staleDeltaForMissingTask_clearedAndStillPulls() {
+        // 本地任务已不存在的滞留 update delta：先就地清理，再带游标拉取其他设备变更
+        // （滞留-only 也不再跳过——Android 不是纯被动设备，仍需拉取），故网络层必须有桩
         val updateDelta = pendingDelta.copy(
             id = 12,
             localId = "missing",
@@ -712,10 +713,11 @@ class DeltaSyncWorkerTest {
             clientVersion = 2
         )
         seedDelta(updateDelta)
+        stubSync(Response.success(syncResponse()))
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
         assertTrue(allDeltas().none { it.id == 12L })
-        coVerify(exactly = 0) { mockApi.sync(any()) }
+        coVerify(exactly = 1) { mockApi.sync(match { it.changes.isEmpty() && it.lastCursor == 0L }) }
     }
 }
