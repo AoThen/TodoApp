@@ -1,5 +1,6 @@
 import { indexedDBService, Task, DeltaChange, Conflict } from './indexedDB';
 import { apiService } from './api';
+import { ensureDeviceKey } from './deviceKey';
 import { safeStorage } from '../utils/safeStorage';
 import { makeUniqueId } from '../utils/uniqueId';
 
@@ -45,8 +46,18 @@ class SyncManager {
       return;
     }
 
+    // 重入保护须在任何 await 之前建立，否则并发调用会在密钥领取窗口内双双进入
     this.syncInProgress = true;
     try {
+      // 加密同步依赖每设备密钥：已配置则立即返回；在线缺失时完成一次性配对领取。
+      // 离线时领取会失败——捕获后继续，加密接口本轮 fail-closed，delta 保留待下轮重试，
+      // 避免"刚装应用即离线"的设备永远因缺密钥而无法补同步
+      try {
+        await ensureDeviceKey();
+      } catch {
+        // 密钥不可用（离线或存储不可用）：本轮加密同步将失败，delta 保留
+      }
+
       const pendingDeltas = await indexedDBService.getPendingDeltas();
 
       // 即使没有本地待发变更，也要携带游标拉取其他设备产生的服务端变更，

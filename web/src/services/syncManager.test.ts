@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { apiService } from './api';
 import { indexedDBService } from './indexedDB';
+import { ensureDeviceKey } from './deviceKey';
 import { syncManager } from './syncManager';
 
 vi.mock('./api', () => ({
   apiService: { sync: vi.fn() },
+}));
+
+vi.mock('./deviceKey', () => ({
+  ensureDeviceKey: vi.fn(async () => true),
 }));
 
 vi.mock('./indexedDB', () => ({
@@ -23,6 +28,7 @@ vi.mock('./indexedDB', () => ({
 
 const mockedSync = vi.mocked(apiService.sync);
 const mockedDb = vi.mocked(indexedDBService);
+const mockedEnsureDeviceKey = vi.mocked(ensureDeviceKey);
 
 function makeDelta(id: number, localId: string) {
   return { id, local_id: localId, op: 'update' as const, payload: {}, client_version: 1, timestamp: new Date().toISOString() };
@@ -61,6 +67,20 @@ describe('syncManager', () => {
     await syncManager.sync();
     expect(mockedSync).not.toHaveBeenCalled();
     expect(mockedDb.clearDelta).not.toHaveBeenCalled();
+  });
+
+  it('同步前确保设备密钥已配置（加密同步前置）', async () => {
+    await syncManager.sync();
+    expect(mockedEnsureDeviceKey).toHaveBeenCalledTimes(1);
+    expect(mockedSync).toHaveBeenCalled();
+  });
+
+  it('设备密钥不可用（离线/存储失败）时仍继续同步，delta 保留待下轮重试', async () => {
+    mockedEnsureDeviceKey.mockRejectedValueOnce(new Error('offline'));
+    mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'local-a')]);
+    await expect(syncManager.sync()).resolves.toBeUndefined();
+    expect(mockedEnsureDeviceKey).toHaveBeenCalledTimes(1);
+    expect(mockedSync).toHaveBeenCalled();
   });
 
   it('正常同步：推送增量、清除已确认队列、更新同步位点', async () => {
