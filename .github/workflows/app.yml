@@ -148,11 +148,23 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           RELEASE_SERVER_URL: ${{ vars.RELEASE_SERVER_URL }}
         run: |
-          ./gradlew assembleRelease --no-daemon \
-            -PSERVER_URL="$RELEASE_SERVER_URL" \
-            -PVERSION_CODE=${{ github.run_number }} \
-            -PVERSION_NAME=1.0.${{ github.run_number }} \
-            -PrequireReleaseSigning=true
+          # Maven Central 对 GitHub runner 偶发 429 限流，瞬时故障重试 3 次后仍失败才判失败
+          attempt=1
+          max_attempts=3
+          while [ "$attempt" -le "$max_attempts" ]; do
+            if ./gradlew assembleRelease --no-daemon \
+              -PSERVER_URL="$RELEASE_SERVER_URL" \
+              -PVERSION_CODE=${{ github.run_number }} \
+              -PVERSION_NAME=1.0.${{ github.run_number }} \
+              -PrequireReleaseSigning=true; then
+              exit 0
+            fi
+            echo "::warning::Release 构建第 $attempt/$max_attempts 次失败（可能是 Maven 429 等瞬时网络故障），30s 后重试"
+            sleep 30
+            attempt=$((attempt + 1))
+          done
+          echo "::error::Release 构建在 $max_attempts 次尝试后仍失败"
+          exit 1
 
       - name: Verify APK signature
         run: |
