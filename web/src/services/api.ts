@@ -2,10 +2,23 @@ import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { Task, DeltaChange } from './indexedDB';
 
 import { safeStorage } from '../utils/safeStorage';
+import { encrypt, decryptRaw, isEncryptionConfigured } from '../utils/crypto';
 // 默认同源相对路径：Go 静态托管 / Vite dev 代理 / Nginx 反代下均指向当前站点，
 // 避免把 localhost 烧进生产构建；分离部署时显式设置 VITE_API_URL 覆盖
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 const REQUEST_TIMEOUT = 30000;
+
+// 网页设备编号（与 deviceKey.ts 的 getOrCreateWebDeviceId 同键；不能直接导入——
+// deviceKey.ts 依赖本模块的 apiService，会产生循环依赖，故直接读存储键）
+const DEVICE_ID_STORAGE_KEY = 'todoapp_web_device_id';
+
+// 与服务端 EncryptionMiddleware.ShouldEncrypt 及 Android CryptoInterceptor 语义严格对齐：
+// 仅 /sync 与 /tasks 的非 GET 请求加密；auth、devices（配对）、admin、export、GET 查询一律明文
+function shouldEncryptRequest(url: string | undefined, method: string | undefined): boolean {
+  const path = url || '';
+  const isTarget = path.endsWith('/sync') || path.includes('/tasks');
+  return isTarget && (method || 'GET').toUpperCase() !== 'GET';
+}
 
 // 服务端明确拒绝令牌(401/403/423)时才应登出;网络中断/超时/5xx 属瞬态错误,
 // 不应据此清令牌,否则弱网下会被强制退出登录
@@ -30,19 +43,58 @@ class ApiService {
     });
 
     this.client.interceptors.request.use(
-      (config) => {
+      async (config) => {
         const token = this.getAccessToken();
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
         config.headers['X-Request-ID'] = this.generateRequestId();
+
+        // 统一携带设备标识，服务端据此选择该设备密钥（与 Android CryptoInterceptor 对齐）
+        let deviceId = '';
+        try {
+          deviceId = localStorage.getItem(DEVICE_ID_STORAGE_KEY) || '';
+        } catch {
+          // 隐私模式下 localStorage 不可用：跳过设备头，不影响明文请求
+        }
+        if (deviceId) {
+          config.headers['X-Device-ID'] = deviceId;
+        }
+
+        const method = (config.method || 'get').toUpperCase();
+        const hasBody = config.data !== undefined && config.data !== null && config.data !== '';
+        // 已加密请求（如 401 刷新重试复用原 config）幂等：不重复加密
+        const alreadyEncrypted =
+          typeof config.data === 'string' && config.headers['X-Encrypted'] === 'true';
+
+        if (shouldEncryptRequest(config.url, method) && hasBody && !alreadyEncrypted) {
+          if (!isEncryptionConfigured()) {
+            // fail-closed：需要加密的接口缺密钥时直接失败，绝不降级明文（与 Android 一致）
+            throw new Error('设备未配对或密钥不可用');
+          }
+          // 请求体 base64(nonce||ciphertext)，服务端 Decrypt 中间件按同格式解包
+          config.data = await encrypt(JSON.stringify(config.data));
+          config.headers['Content-Type'] = 'application/octet-stream';
+          config.headers['X-Encrypted'] = 'true';
+          // 请求加密响应为原始字节 nonce||ciphertext，强制 arraybuffer 避免文本化损坏
+          config.headers['X-Accept-Encrypted'] = 'true';
+          config.responseType = 'arraybuffer';
+        }
+
         return config;
       },
       (error) => Promise.reject(error)
     );
 
     this.client.interceptors.response.use(
-      (response) => {
+      async (response) => {
+        // 加密响应：原始字节 nonce(12B)||GCM 密文 → 解回 JSON，再进入统一解包
+        if (
+          response.headers?.['x-encrypted'] === 'true' &&
+          response.data instanceof ArrayBuffer
+        ) {
+          response.data = JSON.parse(await decryptRaw(new Uint8Array(response.data)));
+        }
         // 后端统一返回 {success, data} 包裹结构；此处解包，使调用方直接拿到业务数据
         const body = response.data;
         if (
@@ -260,7 +312,7 @@ class ApiService {
   }
 
   // Sync operations
-  async sync(lastSyncAt: string, changes: DeltaChange[]): Promise<{
+  async sync(lastCursor: number, changes: DeltaChange[]): Promise<{
     server_changes: Array<{
       id: number;
       server_version: number;
@@ -277,7 +329,8 @@ class ApiService {
       /** insert 回执携带任务当前版本号（幂等重发时可能 >1），客户端回写本地版本必须用它 */
       server_version?: number;
     }>;
-    last_sync_at: string;
+    /** 服务端变更序列水位：下一轮同步原样回传（0 = 尚无基线，拉全量历史） */
+    last_cursor: number;
     conflicts: Array<{
       local_id: string;
       server_id: number;
@@ -293,7 +346,7 @@ class ApiService {
     }>;
   }> {
     const response = await this.client.post('/sync', {
-      last_sync_at: lastSyncAt,
+      last_cursor: lastCursor,
       changes,
     });
     return response.data;

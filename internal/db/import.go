@@ -82,9 +82,21 @@ func BatchInsertTasks(userID int, tasks []map[string]interface{}) (insertedIDs [
 			dueAtArg = dueAt
 		}
 
+		// 完成时间服务端推导：导入即 done 的任务记导入时间，客户端/源文件携带值忽略。
+		// RFC3339 字符串存储，与 delta/REST 同步路径格式一致
+		var completedAt interface{}
+		if status == "done" {
+			completedAt = now.Format(time.RFC3339)
+		}
+
+		importSeq, seqErr := AllocChangeSeq(tx, userID)
+		if seqErr != nil {
+			return nil, skipped, seqErr
+		}
+
 		result, execErr := tx.Exec(
-			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, sortOrder, recurrenceType, recurrenceSeriesID,
+			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, completedAt, sortOrder, recurrenceType, recurrenceSeriesID, importSeq,
 		)
 		if execErr != nil {
 			// 单行失败(如 local_id 冲突)跳过并计数,不中断整批

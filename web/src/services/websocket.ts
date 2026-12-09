@@ -53,10 +53,9 @@ class WebSocketService {
     const isSecure = window.location.protocol === 'https:';
     const wsProtocol = isSecure ? 'wss://' : 'ws://';
     const serverHost = import.meta.env.VITE_WS_HOST || window.location.host;
-    // token 走 query 参数：gorilla Upgrader 未配置子协议协商，
-    // 携带自定义 Sec-WebSocket-Protocol 会被直接拒绝（401）
-    const deviceParam = this.deviceId ? `&device_id=${encodeURIComponent(this.deviceId)}` : '';
-    const wsUrl = `${wsProtocol}${serverHost}/ws?token=${encodeURIComponent(token)}&encryption=${enableEncryption}${deviceParam}`;
+    // URL 零凭证：token/设备/加密协商全部随首条明文握手消息送达（不进 URL 与自定义头，
+    // 避免落入访问日志/代理；浏览器 WebSocket API 本身无法设置 Authorization 头）
+    const wsUrl = `${wsProtocol}${serverHost}/ws`;
 
     try {
       this.ws = new WebSocket(wsUrl);
@@ -96,6 +95,9 @@ class WebSocketService {
     const handshake = {
       type: 'handshake',
       encryption: this.encryptionEnabled,
+      // URL 零凭证方案：令牌与设备标识随首条明文握手送达，服务端据此鉴权并解析设备密钥
+      token: this.token,
+      device_id: this.deviceId || undefined,
       timestamp: new Date().toISOString()
     };
 

@@ -5,13 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
-// syncChanges 构造 sync 请求体。
-func syncChanges(t *testing.T, token string, lastSyncAt string, changes []map[string]interface{}) (*http.Response, map[string]interface{}) {
+// syncChanges 构造 sync 请求体。lastCursor 为 0 表示尚无基线（拉全量历史）。
+func syncChanges(t *testing.T, token string, lastCursor int64, changes []map[string]interface{}) (*http.Response, map[string]interface{}) {
 	t.Helper()
-	body := map[string]interface{}{"last_sync_at": lastSyncAt, "changes": changes}
+	body := map[string]interface{}{"last_cursor": lastCursor, "changes": changes}
 	return doJSON(t, http.MethodPost, "/api/v1/sync", token, body)
 }
 
@@ -23,29 +22,27 @@ func insertChange(localID, title string) map[string]interface{} {
 	}
 }
 
-func TestSyncIncrementalByLastSyncAt(t *testing.T) {
+// TestSyncIncrementalByCursor 验证 per-user 单调序列游标：
+// 游标 0 = 全量历史；旧游标重放 = 幂等重复下发（客户端按 server_id 回放无副作用）
+func TestSyncIncrementalByCursor(t *testing.T) {
 	cleanTables(t)
 	// 第一轮：插入 A，记录服务端游标
-	resp, out := syncChanges(t, userTok, "", []map[string]interface{}{insertChange("local-inc-a", "增量A")})
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-inc-a", "增量A")})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("首次 sync 应 200, got %d %v", resp.StatusCode, out)
 	}
-	cursor, _ := out["last_sync_at"].(string)
-	if cursor == "" {
-		t.Fatalf("sync 应返回 last_sync_at 游标: %v", out)
+	cursor, _ := out["last_cursor"].(float64)
+	if cursor < 1 {
+		t.Fatalf("sync 应返回递增的 last_cursor 游标: %v", out)
 	}
 
-	// SQLite 时间戳为秒级精度，等待 1s 保证 updated_at 推进，避免增量断言抖动
-	time.Sleep(1100 * time.Millisecond)
-
 	// 第二轮：插入 B
-	if resp, out = syncChanges(t, userTok, "", []map[string]interface{}{insertChange("local-inc-b", "增量B")}); resp.StatusCode != http.StatusOK {
+	if resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-inc-b", "增量B")}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("第二次 sync 应 200, got %d %v", resp.StatusCode, out)
 	}
 
-	// 用旧游标拉增量：B 必须返回；A 与游标同一秒内提交，按 >= 语义可能重复下发
-	// （秒级精度边界，客户端按 server_id 幂等回放，重复无害）
-	resp, out = syncChanges(t, userTok, cursor, nil)
+	// 用第一轮游标拉增量：A（幂等重放）与 B 都应下发
+	resp, out = syncChanges(t, userTok, int64(cursor), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("增量 sync 应 200, got %d %v", resp.StatusCode, out)
 	}
@@ -63,11 +60,34 @@ func TestSyncIncrementalByLastSyncAt(t *testing.T) {
 	if !foundB {
 		t.Errorf("增量变更应包含 增量B, got %v", serverChanges)
 	}
+	// 响应游标单调不回退
+	if newCursor, _ := out["last_cursor"].(float64); newCursor < cursor {
+		t.Errorf("last_cursor 应单调不减: old=%v new=%v", cursor, newCursor)
+	}
+}
+
+// TestSyncCursorIsolatesUsers 验证变更序列按用户隔离：用户 B 的增量拉取看不到 A 的任务
+func TestSyncCursorIsolatesUsers(t *testing.T) {
+	cleanTables(t)
+	// A 建任务并把游标推进到 1
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-isolate-a", "A 的任务")})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	cursor, _ := out["last_cursor"].(float64)
+
+	// B 使用 A 的游标数值：序列按用户隔离，B 自身无任何变更，拉取结果应为空
+	if resp, out = syncChanges(t, user2Tok, int64(cursor), nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("用户 B 增量 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	if serverChanges, _ := out["server_changes"].([]interface{}); len(serverChanges) != 0 {
+		t.Errorf("用户 B 不应看到 A 的任务: %v", out["server_changes"])
+	}
 }
 
 func TestSyncDeleteOp(t *testing.T) {
 	cleanTables(t)
-	resp, out := syncChanges(t, userTok, "", []map[string]interface{}{insertChange("local-del", "待删除")})
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-del", "待删除")})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("insert sync 应 200, got %d %v", resp.StatusCode, out)
 	}
@@ -93,7 +113,7 @@ func TestSyncDeleteOp(t *testing.T) {
 		"payload":        map[string]interface{}{"id": serverID},
 		"client_version": 1,
 	}
-	resp, out = syncChanges(t, userTok, "", []map[string]interface{}{delChange})
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{delChange})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete sync 应 200, got %d %v", resp.StatusCode, out)
 	}
@@ -112,7 +132,7 @@ func TestSyncBatchChanges(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		changes = append(changes, insertChange(fmt.Sprintf("local-batch-%d", i), fmt.Sprintf("批量任务%d", i)))
 	}
-	resp, out := syncChanges(t, userTok, "", changes)
+	resp, out := syncChanges(t, userTok, 0, changes)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("批量 sync 应 200, got %d %v", resp.StatusCode, out)
 	}
@@ -139,7 +159,7 @@ func TestSyncPoisonDeltaSkipped(t *testing.T) {
 		},
 		insertChange("local-poison-c", "毒丸后"),
 	}
-	resp, out := syncChanges(t, userTok, "", changes)
+	resp, out := syncChanges(t, userTok, 0, changes)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("含毒丸 delta 的同步应 200 并跳过坏数据, got %d: %v", resp.StatusCode, out)
 	}
@@ -161,7 +181,92 @@ func TestSyncPoisonDeltaSkipped(t *testing.T) {
 	}
 }
 
-// TestSyncInvalidValuesRejected 验证携带非法枚举/超长标题/坏日期的 delta 被单条拒绝回执，
+// TestSyncCompletedAtDerived 验证完成时间由服务端按状态迁移推导（唯一事实源）：
+// todo→done 记时间、done→todo 清除、客户端携带的 completed_at 一律忽略、拉取结果随游标下发
+func TestSyncCompletedAtDerived(t *testing.T) {
+	cleanTables(t)
+	// 创建任务（todo）
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-comp", "完成时间任务")})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("首次 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	serverChanges, _ := out["server_changes"].([]interface{})
+	if len(serverChanges) != 1 {
+		t.Fatalf("应返回 1 条 server_change: %v", out)
+	}
+	// 创建即 todo：完成时间应为空
+	if ca, _ := serverChanges[0].(map[string]interface{})["completed_at"].(string); ca != "" {
+		t.Errorf("todo 任务创建时完成时间应为空, got %q", ca)
+	}
+
+	// 取任务 ID
+	id := int64(serverChanges[0].(map[string]interface{})["id"].(float64))
+
+	// todo → done：服务端记完成时间；客户端伪造的 completed_at 被忽略
+	updateChange := map[string]interface{}{
+		"local_id": "local-comp", "op": "update",
+		"payload": map[string]interface{}{
+			"id": id, "status": "done",
+			"completed_at": "2000-01-01T00:00:00Z", // 伪造值：必须被忽略
+		},
+		"client_version": 1,
+	}
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{updateChange})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("更新 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	serverChanges, _ = out["server_changes"].([]interface{})
+	if len(serverChanges) != 1 {
+		t.Fatalf("应返回 1 条 server_change: %v", out)
+	}
+	echo, _ := serverChanges[0].(map[string]interface{})
+	completedAt, _ := echo["completed_at"].(string)
+	if completedAt == "" || completedAt == "2000-01-01T00:00:00Z" {
+		t.Errorf("done 应记服务端时间而非客户端伪造值, got %q", completedAt)
+	}
+
+	// 增量拉取：完成时间随游标下发
+	cursor, _ := out["last_cursor"].(float64)
+	resp, out = syncChanges(t, userTok, int64(cursor), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("拉取 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	if len(out["server_changes"].([]interface{})) != 0 {
+		t.Errorf("游标已推进后不应再拉取到变更, got %v", out["server_changes"])
+	}
+
+	// done → todo：清除完成时间
+	clearChange := map[string]interface{}{
+		"local_id": "local-comp", "op": "update",
+		"payload": map[string]interface{}{"id": id, "status": "todo"},
+		"client_version": 2,
+	}
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{clearChange})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("清除 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	serverChanges, _ = out["server_changes"].([]interface{})
+	if len(serverChanges) != 1 {
+		t.Fatalf("应返回 1 条 server_change: %v", out)
+	}
+	echo, _ = serverChanges[0].(map[string]interface{})
+	if ca, _ := echo["completed_at"].(string); ca != "" {
+		t.Errorf("取消完成后完成时间应清除, got %q", ca)
+	}
+
+	// 拉取结果同样携带清除后的空完成时间
+	resp, out = syncChanges(t, userTok, int64(cursor), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("拉取 sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	pulled, _ := out["server_changes"].([]interface{})
+	if len(pulled) != 1 {
+		t.Fatalf("游标之前的清除变更应被拉取, got %v", out["server_changes"])
+	}
+	if ca, _ := pulled[0].(map[string]interface{})["completed_at"].(string); ca != "" {
+		t.Errorf("拉取结果完成时间应为空, got %q", ca)
+	}
+}
 // 不阻塞同批正常变更（PATCH 严格 400 由 TestTaskPatchInvalidFields 覆盖）
 func TestSyncInvalidValuesRejected(t *testing.T) {
 	cleanTables(t)
@@ -193,7 +298,7 @@ func TestSyncInvalidValuesRejected(t *testing.T) {
 		},
 		insertChange("local-inv-ok", "正常任务"),
 	}
-	resp, out := syncChanges(t, userTok, "", changes)
+	resp, out := syncChanges(t, userTok, 0, changes)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("含非法 delta 的同步仍应 200（不阻塞整批）, got %d %v", resp.StatusCode, out)
 	}
@@ -229,7 +334,7 @@ func TestSyncInvalidValuesRejected(t *testing.T) {
 
 	// 更新路径同样拒绝非法枚举值
 	serverID := clientChanges[5].(map[string]interface{})["server_id"].(float64)
-	updResp, updOut := syncChanges(t, userTok, "", []map[string]interface{}{
+	updResp, updOut := syncChanges(t, userTok, 0, []map[string]interface{}{
 		{
 			"local_id": "local-inv-upd", "op": "update",
 			"payload":        map[string]interface{}{"id": serverID, "status": "ARCHIVED!"},
@@ -281,7 +386,7 @@ func TestTaskPatchInvalidFields(t *testing.T) {
 // TestSyncConflictCarriesOptionsAndFields 验证冲突回执携带解决选项与字段级明细
 func TestSyncConflictCarriesOptionsAndFields(t *testing.T) {
 	cleanTables(t)
-	resp, out := syncChanges(t, userTok, "", []map[string]interface{}{insertChange("local-cf", "冲突标题")})
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("local-cf", "冲突标题")})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("insert sync 应 200, got %d: %v", resp.StatusCode, out)
 	}
@@ -298,7 +403,7 @@ func TestSyncConflictCarriesOptionsAndFields(t *testing.T) {
 		"payload":        map[string]interface{}{"id": serverID, "title": "客户端标题"},
 		"client_version": 0,
 	}
-	resp, out = syncChanges(t, userTok, "", []map[string]interface{}{upd})
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{upd})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("冲突更新应 200, got %d: %v", resp.StatusCode, out)
 	}

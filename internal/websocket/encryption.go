@@ -17,10 +17,14 @@ type WebSocketEncryptor struct {
 	clientID string
 }
 
-// HandshakeReq 握手请求
+// HandshakeReq 握手请求。token/device_id 为 URL 零凭证方案下的首条消息鉴权字段：
+// 浏览器 WebSocket API 无法设置自定义头，令牌不再走 query/子协议/Authorization，
+// 统一随首条明文握手消息送达
 type HandshakeReq struct {
 	Type        string `json:"type"`
 	Encryption  bool   `json:"encryption"`
+	Token       string `json:"token"`
+	DeviceID    string `json:"device_id"`
 	ClientNonce string `json:"client_nonce,omitempty"`
 }
 

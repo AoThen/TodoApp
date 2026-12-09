@@ -183,26 +183,27 @@ class TaskRepositoryTest {
     fun syncMeta_upsertsPerUser() = runBlocking {
         assertNull((repository.getSyncMeta("42") as Result.Success).data)
 
-        repository.updateSyncMeta("42", "2026-11-20T00:00:00Z")
+        repository.updateSyncMeta("42", 1)
         val meta = (repository.getSyncMeta("42") as Result.Success).data
         assertNotNull(meta)
-        assertEquals("2026-11-20T00:00:00Z", meta!!.lastSyncAt)
+        assertEquals(1L, meta!!.lastCursor)
 
-        repository.updateSyncMeta("42", "2026-11-20T12:00:00Z")
+        repository.updateSyncMeta("42", 2)
         val updated = (repository.getSyncMeta("42") as Result.Success).data
-        assertEquals("2026-11-20T12:00:00Z", updated!!.lastSyncAt)
+        assertEquals(2L, updated!!.lastCursor)
     }
 
     @Test
     fun syncMeta_preservesServerVersionOnTimestampUpdate() = runBlocking {
         db.syncMetaDao().insertSyncMeta(
-            com.todoapp.data.local.SyncMeta(userId = "42", lastSyncAt = "t0", lastServerVersion = 9)
+            com.todoapp.data.local.SyncMeta(userId = "42", lastCursor = 5, lastServerVersion = 9)
         )
 
-        repository.updateSyncMeta("42", "2026-11-20T12:00:00Z")
+        repository.updateSyncMeta("42", 7)
 
         val meta = (repository.getSyncMeta("42") as Result.Success).data
         assertEquals(9, meta!!.lastServerVersion)
+        assertEquals(7L, meta.lastCursor)
     }
 
     @Test

@@ -128,11 +128,11 @@ class DeltaSyncWorkerTest {
         serverChanges: List<ServerChange> = emptyList(),
         clientChanges: List<ClientChange> = emptyList(),
         conflicts: List<com.todoapp.data.remote.Conflict> = emptyList(),
-        lastSyncAt: String = "2026-11-20T01:00:00Z"
+        lastCursor: Long = 2
     ) = SyncResponse(
         serverChanges = serverChanges,
         clientChanges = clientChanges,
-        lastSyncAt = lastSyncAt,
+        lastCursor = lastCursor,
         conflicts = conflicts
     )
 
@@ -142,6 +142,8 @@ class DeltaSyncWorkerTest {
         every { RetrofitClient.getAccessToken(any()) } returns jwt(
             """{"user_id":"42","token_type":"access","exp":${System.currentTimeMillis() / 1000 - 100}}"""
         )
+        // 空队列现在也带游标拉取服务端变更，需要网络层桩
+        stubSync(Response.success(syncResponse()))
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
     }
@@ -179,9 +181,13 @@ class DeltaSyncWorkerTest {
     }
 
     @Test
-    fun noPendingDeltas_succeedsWithoutApiCall() {
+    fun noPendingDeltas_stillPullsServerChanges() {
+        // 空队列不再跳过：带游标（无同步元数据时为 0）拉取其他设备的变更，
+        // 否则 Android 变成纯被动设备（只看不改时永远收不到新任务）
+        stubSync(Response.success(syncResponse()))
+
         assertEquals(ListenableWorker.Result.success(), runWorker())
-        coVerify(exactly = 0) { mockApi.sync(any()) }
+        coVerify(exactly = 1) { mockApi.sync(match { it.changes.isEmpty() && it.lastCursor == 0L }) }
     }
 
     @Test
@@ -396,7 +402,7 @@ class DeltaSyncWorkerTest {
 
         val meta = syncMeta()!!
         assertEquals("42", meta.userId)
-        assertEquals("2026-11-20T01:00:00Z", meta.lastSyncAt)
+        assertEquals(2L, meta.lastCursor)
     }
 
     @Test

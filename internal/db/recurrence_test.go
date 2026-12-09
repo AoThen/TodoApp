@@ -272,7 +272,7 @@ func TestUpdateTaskWithVersionExtraFields(t *testing.T) {
 	}
 
 	// extra 携带 sort_order 与 recurrence_type：应更新（oldVer=0 不启用乐观锁，本测试只关注 extra 语义）
-	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, 2,
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, nil, 2,
 		&TaskExtraFields{SortOrder: f64Ptr(42.5), RecurrenceType: strPtr(RecurrenceWeekly)}, 0); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestUpdateTaskWithVersionExtraFields(t *testing.T) {
 	}
 
 	// extra 为空指针字段：不更新（保持原值）
-	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, 3,
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, nil, 3,
 		&TaskExtraFields{}, 0); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
@@ -311,12 +311,12 @@ func TestUpdateTaskWithVersionCAS(t *testing.T) {
 	taskID, _ := CreateTask(userID, "local-cas", "CAS 任务")
 
 	// 第一次更新：oldVer=1 匹配（CreateTask 写入 server_version=1）
-	if err := UpdateTaskWithVersion(DB, userID, taskID, "第一版", "", "todo", "high", nil, 2, nil, 1); err != nil {
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "第一版", "", "todo", "high", nil, nil, 2, nil, 1); err != nil {
 		t.Fatalf("oldVer 匹配时应更新成功: %v", err)
 	}
 
 	// 第二次更新故意带过期 oldVer=1（实际已升到 2）：应返回 ErrConflict 且不修改数据
-	err := UpdateTaskWithVersion(DB, userID, taskID, "第二版", "", "done", "high", nil, 3, nil, 1)
+	err := UpdateTaskWithVersion(DB, userID, taskID, "第二版", "", "done", "high", nil, nil, 3, nil, 1)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("oldVer 过期应返回 ErrConflict, got %v", err)
 	}
@@ -331,7 +331,7 @@ func TestUpdateTaskWithVersionCAS(t *testing.T) {
 	}
 
 	// oldVer=0 表示不启用乐观锁（内部调用方不感知版本的场景）
-	if err := UpdateTaskWithVersion(DB, userID, taskID, "珂通匹配", "", "todo", "low", nil, 9, nil, 0); err != nil {
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "珂通匹配", "", "todo", "low", nil, nil, 9, nil, 0); err != nil {
 		t.Fatalf("oldVer=0 应无条件更新: %v", err)
 	}
 }
@@ -367,11 +367,23 @@ func TestGetTasksChangedSinceIncludesNewFields(t *testing.T) {
 	userID := int(createTestUser(t, "changed@test.com", "user"))
 
 	taskID := createRecurringTask(t, userID, "local-changed", "增量字段任务", RecurrenceWeekly, "2030-01-01T00:00:00Z")
-	if _, err := DB.Exec("UPDATE tasks SET sort_order = 7.5 WHERE id = ?", taskID); err != nil {
+	// 变更序列：该"变更"必须在事务内分配序列并写入行，增量拉取才可见
+	tx, err := DB.Begin()
+	if err != nil {
+		t.Fatalf("开启事务失败: %v", err)
+	}
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		t.Fatalf("分配变更序列失败: %v", err)
+	}
+	if _, err := tx.Exec("UPDATE tasks SET sort_order = 7.5, change_seq = ? WHERE id = ?", seq, taskID); err != nil {
 		t.Fatalf("设置 sort_order 失败: %v", err)
 	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("提交事务失败: %v", err)
+	}
 
-	changed, err := GetTasksChangedSince(userID, time.Now().UTC().Add(-time.Hour))
+	changed, err := GetTasksChangedSinceSeq(DB, userID, 0)
 	if err != nil {
 		t.Fatalf("增量查询失败: %v", err)
 	}

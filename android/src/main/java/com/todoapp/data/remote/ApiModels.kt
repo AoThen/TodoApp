@@ -24,6 +24,9 @@ interface ApiService {
     @POST("tasks")
     suspend fun createTask(@Body task: CreateTaskRequest): Response<TaskResponse>
 
+    @GET("tasks/{id}")
+    suspend fun getTask(@Path("id") id: Long): Response<TaskEnvelope>
+
     @PATCH("tasks/{id}")
     suspend fun updateTask(
         @Path("id") id: Long,
@@ -88,6 +91,12 @@ data class TaskResponse(
     @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null
 )
 
+/** GET /tasks/{id} 响应：{success, data:{...task}} 信封，data 为 TaskResponse（404/410 时 data 为 null） */
+data class TaskEnvelope(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("data") val data: TaskResponse? = null
+)
+
 /** GET /tasks 响应：{success, data:{tasks, pagination}} */
 data class TasksPageResponse(
     @SerializedName("success") val success: Boolean = false,
@@ -126,7 +135,8 @@ data class UpdateTaskRequest(
 )
 
 data class SyncRequest(
-    @SerializedName("last_sync_at") val lastSyncAt: String,
+    // per-user 单调变更序列游标（0 = 尚无基线，服务端拉全量历史）
+    @SerializedName("last_cursor") val lastCursor: Long,
     @SerializedName("changes") val changes: List<DeltaChangeRequest>
 )
 
@@ -140,7 +150,8 @@ data class DeltaChangeRequest(
 data class SyncResponse(
     @SerializedName("server_changes") val serverChanges: List<ServerChange>,
     @SerializedName("client_changes") val clientChanges: List<ClientChange>,
-    @SerializedName("last_sync_at") val lastSyncAt: String,
+    // 服务端变更序列水位：下一轮同步原样回传
+    @SerializedName("last_cursor") val lastCursor: Long,
     @SerializedName("conflicts") val conflicts: List<Conflict>
 )
 
@@ -176,6 +187,9 @@ data class Conflict(
     @SerializedName("local_id") val localId: String,
     @SerializedName("server_id") val serverId: Long,
     @SerializedName("reason") val reason: String,
+    // 冲突裁决时的服务端版本（intelligent_merge 为合并后版本）：
+    // "保留本地"重放 delta 时作 client_version，避免 CV 与 oldVer 失配反复产生虚假冲突
+    @SerializedName("server_version") val serverVersion: Int? = null,
     // 服务端冲突响应可能不下发 options，需可空避免 Gson 填 null 触发 NPE
     @SerializedName("options") val options: List<String>? = null
 )

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -78,74 +77,81 @@ func readWSMessage(t *testing.T, conn *gorillawebsocket.Conn) wsclient.Message {
 	return msg
 }
 
-func TestWSAuthChannels(t *testing.T) {
+// dialAndAuth 建连并以首条明文握手消息完成鉴权（URL 零凭证），返回已就绪连接。
+// 建连本身无需任何凭证；鉴权发生在首条握手消息，成功后服务端回执一条握手消息。
+func dialAndAuth(t *testing.T, token string) *gorillawebsocket.Conn {
+	t.Helper()
+	conn, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint(), nil)
+	if err != nil {
+		t.Fatalf("WS 建连失败: %v", err)
+	}
+	hs, _ := json.Marshal(map[string]interface{}{"type": "handshake", "token": token})
+	if err := conn.WriteMessage(gorillawebsocket.TextMessage, hs); err != nil {
+		_ = conn.Close()
+		t.Fatalf("发送握手失败: %v", err)
+	}
+	// 读取服务端握手回执（鉴权失败时连接会被服务端关闭，ReadMessage 报错）
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, resp, err := conn.ReadMessage()
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("等待握手回执失败（鉴权未通过?）: %v", err)
+	}
+	var ack wsclient.Message
+	if err := json.Unmarshal(resp, &ack); err != nil || ack.Type != "handshake" {
+		_ = conn.Close()
+		t.Fatalf("握手回执异常: %s", string(resp))
+	}
+	return conn
+}
+
+// assertAuthRejected 建连后以指定 token 发握手，断言服务端拒绝鉴权并关闭连接
+func assertAuthRejected(t *testing.T, token string) {
+	t.Helper()
+	conn, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint(), nil)
+	if err != nil {
+		t.Fatalf("WS 建连应成功（鉴权在首条消息阶段）: %v", err)
+	}
+	defer conn.Close()
+	hs, _ := json.Marshal(map[string]interface{}{"type": "handshake", "token": token})
+	if err := conn.WriteMessage(gorillawebsocket.TextMessage, hs); err != nil {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err = conn.ReadMessage()
+	if err == nil {
+		t.Fatalf("token=%q 的握手不应通过鉴权", token)
+	}
+}
+
+func TestWSHandshakeAuth(t *testing.T) {
 	cleanTables(t)
 	uid := int64(userIDByEmail(t, "user@test.local"))
 
-	// 1) Sec-WebSocket-Protocol 子协议通道（todoapp.<token>）
-	dialer := &gorillawebsocket.Dialer{Subprotocols: []string{"todoapp." + userTok}}
-	conn1, resp, err := dialer.Dial(wsEndpoint(), nil)
-	if err != nil {
-		t.Fatalf("subprotocol 通道握手失败: %v (resp=%v)", err, resp)
-	}
+	// 首条握手消息通道：token 随握手送达（URL/子协议/自定义头均不再携带凭证）
+	conn1 := dialAndAuth(t, userTok)
 	defer conn1.Close()
 	waitConnected(t, uid, true)
 
-	// 2) query 参数通道（向后兼容）
-	conn2, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token="+url.QueryEscape(userTok), nil)
-	if err != nil {
-		t.Fatalf("query 通道握手失败: %v", err)
-	}
+	conn2 := dialAndAuth(t, userTok)
 	defer conn2.Close()
-
-	// 3) Authorization header 通道
-	header := http.Header{}
-	header.Set("Authorization", "Bearer "+userTok)
-	conn3, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint(), header)
-	if err != nil {
-		t.Fatalf("header 通道握手失败: %v", err)
-	}
-	defer conn3.Close()
-
-	waitClientCount(t, uid, 3)
+	waitClientCount(t, uid, 2)
 
 	// 连接全部关闭后用户离线
 	conn1.Close()
 	conn2.Close()
-	conn3.Close()
 	waitConnected(t, uid, false)
 }
 
 func TestWSRejectsUnauthenticated(t *testing.T) {
 	cleanTables(t)
 
-	// 无 token → 401
-	_, resp, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint(), nil)
-	if err == nil {
-		t.Fatal("无 token 不应握手成功")
-	}
-	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("无 token 应返回 401, got %v", resp)
-	}
-
-	// 无效 token → 401
-	_, resp, err = gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token=invalid-token", nil)
-	if err == nil {
-		t.Fatal("无效 token 不应握手成功")
-	}
-	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("无效 token 应返回 401, got %v", resp)
-	}
+	// 无效 token → 服务端在握手阶段拒绝并关闭连接
+	assertAuthRejected(t, "invalid-token")
 
 	// refresh token 不能用于 WebSocket（必须是 access 类型）
 	_, refresh := loginTokens(t, "user@test.local")
-	_, resp, err = gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token="+url.QueryEscape(refresh), nil)
-	if err == nil {
-		t.Fatal("refresh token 不应握手成功")
-	}
-	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("refresh token 应返回 401, got %v", resp)
-	}
+	assertAuthRejected(t, refresh)
 
 	// 确认无残留 WebSocket 连接
 	deadline := time.Now().Add(3 * time.Second)
@@ -164,10 +170,7 @@ func TestWSNotificationDelivery(t *testing.T) {
 	cleanTables(t)
 	uid := int64(userIDByEmail(t, "user@test.local"))
 
-	conn, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token="+url.QueryEscape(userTok), nil)
-	if err != nil {
-		t.Fatalf("握手失败: %v", err)
-	}
+	conn := dialAndAuth(t, userTok)
 	defer conn.Close()
 	waitConnected(t, uid, true)
 
@@ -198,15 +201,9 @@ func TestWSMultiConnectionFanout(t *testing.T) {
 	cleanTables(t)
 	uid := int64(userIDByEmail(t, "user@test.local"))
 
-	conn1, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token="+url.QueryEscape(userTok), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn1 := dialAndAuth(t, userTok)
 	defer conn1.Close()
-	conn2, _, err := gorillawebsocket.DefaultDialer.Dial(wsEndpoint()+"?token="+url.QueryEscape(userTok), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn2 := dialAndAuth(t, userTok)
 	defer conn2.Close()
 	waitClientCount(t, uid, 2)
 
@@ -216,7 +213,7 @@ func TestWSMultiConnectionFanout(t *testing.T) {
 	}
 	for i, conn := range []*gorillawebsocket.Conn{conn1, conn2} {
 		if got := readWSMessage(t, conn); got.Data["title"] != "多端推送" {
-			t.Fatalf("连接 %d 未收到广播: %v", i+1, got)
+			t.Fatalf("连接 %d 未收到广播: %v", i+1, got.Data)
 		}
 	}
 
@@ -227,6 +224,6 @@ func TestWSMultiConnectionFanout(t *testing.T) {
 		t.Fatalf("剩余连接广播失败: %v", err)
 	}
 	if got := readWSMessage(t, conn2); got.Data["title"] != "多端推送" {
-		t.Fatalf("剩余连接未收到广播: %v", got)
+		t.Fatalf("剩余连接未收到广播: %v", got.Data)
 	}
 }

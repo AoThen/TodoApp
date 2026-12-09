@@ -2,23 +2,28 @@ package websocket
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 
+	"todoapp/internal/auth"
 	"todoapp/internal/crypto"
 	"todoapp/internal/db"
 )
 
 const (
-	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 1024 * 1024 // 1MB
+	writeWait        = 10 * time.Second
+	pongWait         = 60 * time.Second
+	pingPeriod       = (pongWait * 9) / 10
+	maxMessageSize   = 1024 * 1024 // 1MB
+	handshakeTimeout = 10 * time.Second // 首条握手鉴权超时：未按时认证即断开，防未鉴权连接滞留
 )
 
 // wsAllowedOrigins WebSocket Origin 白名单（仅在服务启动前通过 SetAllowedOrigins 配置一次）
@@ -79,28 +84,128 @@ type Message struct {
 
 // Client WebSocket客户端连接
 type Client struct {
-	hub       *Hub
-	conn      *gorillawebsocket.Conn
+	hub     *Hub
+	conn    *gorillawebsocket.Conn
+	send    chan []byte
+	encryptor *WebSocketEncryptor
+
+	// 首条消息鉴权（URL 零凭证）：token/device_id/encryption 随首条 handshake 消息送达，
+	// 认证成功后填充身份并注册到 hub。encryptor/token/authed 会在 ReadPump 与
+	// WritePump/PongHandler 间并发读写，统一由 stateMu 保护
+	stateMu   sync.RWMutex
 	userID    int64
 	email     string
 	deviceID  string
 	token     string
-	send      chan []byte
-	encryptor *WebSocketEncryptor
+	authed    bool
+
+	// resolveDeviceKey 由处理器注入：按 (用户, 设备) 解析该设备密钥管理器（fail-closed）
+	resolveDeviceKey func(userID int, deviceID string) (*crypto.CryptoManager, error)
+
+	// enforceEncryption 为 true（生产环境）时，握手声明 encryption=false 直接拒绝
+	enforceEncryption bool
 }
 
-// NewClient 创建新客户端（cm 为该连接所属设备的密钥管理器）
-func NewClient(hub *Hub, conn *gorillawebsocket.Conn, userID int64, email, deviceID, token string, encryptionEnabled bool, cm *crypto.CryptoManager) *Client {
+// NewClient 创建未鉴权客户端：加密通道暂为明文就绪态，authenticate 成功后切换。
+// userID/email/deviceID/token 均在首条 handshake 鉴权成功后填充，连接建立时未知。
+func NewClient(hub *Hub, conn *gorillawebsocket.Conn) *Client {
 	return &Client{
 		hub:       hub,
 		conn:      conn,
-		userID:    userID,
-		email:     email,
-		deviceID:  deviceID,
-		token:     token,
 		send:      make(chan []byte, 256),
-		encryptor: NewWebSocketEncryptor(encryptionEnabled, email, cm),
+		encryptor: NewWebSocketEncryptor(false, "", nil),
 	}
+}
+
+// SetDeviceKeyResolver 注入设备密钥解析器（连接启动前调用）
+func (c *Client) SetDeviceKeyResolver(fn func(userID int, deviceID string) (*crypto.CryptoManager, error)) {
+	c.resolveDeviceKey = fn
+}
+
+// SetEnforceEncryption 生产环境强制加密：握手声明 encryption=false 时拒绝（连接启动前调用）
+func (c *Client) SetEnforceEncryption(enforce bool) {
+	c.enforceEncryption = enforce
+}
+
+// authenticate 依据首条握手消息完成令牌鉴权与设备密钥解析，成功后注册到 hub。
+// 返回错误时调用方应关闭连接；成功则后续消息走正常处理路径。
+func (c *Client) authenticate(req HandshakeReq) error {
+	if req.Token == "" {
+		return errors.New("握手缺少令牌")
+	}
+	claims, err := auth.ValidateToken(req.Token)
+	if err != nil || claims.TokenType != "access" {
+		return errors.New("无效的令牌")
+	}
+	// 登出/吊销的令牌在握手阶段即拒绝，不留长连接
+	if blacklisted, blErr := db.IsTokenBlacklisted(req.Token); blErr != nil {
+		return blErr
+	} else if blacklisted {
+		return errors.New("令牌已失效")
+	}
+	userID, err := strconv.Atoi(claims.UserID)
+	if err != nil {
+		return errors.New("无效的用户ID")
+	}
+
+	var cm *crypto.CryptoManager
+	if c.enforceEncryption && !req.Encryption {
+		return errors.New("生产环境必须启用加密WebSocket连接")
+	}
+	if req.Encryption {
+		if req.DeviceID == "" {
+			return errors.New("缺少设备标识")
+		}
+		if c.resolveDeviceKey == nil {
+			return errors.New("设备密钥解析不可用")
+		}
+		if cm, err = c.resolveDeviceKey(userID, req.DeviceID); err != nil {
+			return err
+		}
+	}
+
+	// 切换到已鉴权态（WritePump/PongHandler 可能并发读取加密通道与令牌）
+	c.stateMu.Lock()
+	c.userID = int64(userID)
+	c.email = claims.Email
+	c.deviceID = req.DeviceID
+	c.token = req.Token
+	c.encryptor = NewWebSocketEncryptor(req.Encryption, claims.Email, cm)
+	c.authed = true
+	c.stateMu.Unlock()
+
+	// 注册在鉴权成功之后：未鉴权连接不进广播表，CloseDevice/IsUserConnected 也看不到它。
+	// userID/deviceID 在此写后不再变更，经 hub 注册通道的 happens-before 对 hub 安全
+	c.hub.Register(c)
+	return nil
+}
+
+// getToken 返回当前令牌（心跳复验用；鉴权前为空跳过复验）
+func (c *Client) getToken() string {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.token
+}
+
+// isAuthed 返回是否已完成首条握手鉴权（Pong 续命门控用）
+func (c *Client) isAuthed() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.authed
+}
+
+// getEmail 返回所属用户邮箱（并发读保护）
+func (c *Client) getEmail() string {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.email
+}
+
+// getEncryptor 返回当前加密通道（WritePump 发送前调用）
+func (c *Client) getEncryptor() *WebSocketEncryptor {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.encryptor
 }
 
 // ReadPump 读取消息循环
@@ -111,14 +216,22 @@ func (c *Client) ReadPump() {
 	}()
 
 	c.conn.SetReadLimit(maxMessageSize)
-	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	// 握手鉴权超时：首条消息必须在 handshakeTimeout 内完成，随后放宽到心跳周期
+	_ = c.conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	c.conn.SetPongHandler(func(string) error {
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		// 未鉴权连接收到 Pong 不得放宽到心跳周期，否则攻击者可用 Pong 帧无限续命、
+		// 架空握手超时（预鉴权 DoS）：未鉴权时维持握手窗口
+		authenticated := c.isAuthed()
+		extend := handshakeTimeout
+		if authenticated {
+			extend = pongWait
+		}
+		_ = c.conn.SetReadDeadline(time.Now().Add(extend))
 		// 周期性复验令牌:登出/拉黑后命中的长连接应立即断开
 		// (每收到一次 pong 触发一次,pongWait*0.9≈54s)
-		if c.token != "" {
-			if revoked, err := db.IsTokenBlacklisted(c.token); err == nil && revoked {
-				log.Printf("websocket 令牌已失效,主动断开: user=%s", c.email)
+		if token := c.getToken(); token != "" {
+			if revoked, err := db.IsTokenBlacklisted(token); err == nil && revoked {
+				log.Printf("websocket 令牌已失效,主动断开: user=%s", c.getEmail())
 				_ = c.conn.Close()
 			}
 		}
@@ -128,7 +241,7 @@ func (c *Client) ReadPump() {
 	for {
 		messageType, message, err := c.conn.ReadMessage()
 		if err != nil {
-			// 读取失败（含意外关闭）仅记录，不中断流程
+			// 读取失败（含意外关闭、握手超时）仅记录，不中断流程
 			log.Printf("websocket 读取错误: %v", err)
 			break
 		}
@@ -157,8 +270,9 @@ func (c *Client) WritePump() {
 				return
 			}
 
-			// 加密后发送
-			encrypted, err := c.encryptor.EncryptMessage(message)
+			// 加密后发送（鉴权前为明文就绪态，authenticate 后切换为设备密钥加密）
+			encryptor := c.getEncryptor()
+			encrypted, err := encryptor.EncryptMessage(message)
 			if err != nil {
 				// Log error
 				continue
@@ -176,9 +290,9 @@ func (c *Client) WritePump() {
 
 // handleMessage 处理接收到的消息
 func (c *Client) handleMessage(messageType int, data []byte) error {
-	// 如果是二进制消息，先解密
+	// 二进制帧：鉴权后为设备密钥加密；鉴权前加密通道未就绪，按明文解析（非握手即报错）
 	if messageType == gorillawebsocket.BinaryMessage {
-		decrypted, err := c.encryptor.DecryptMessage(data)
+		decrypted, err := c.getEncryptor().DecryptMessage(data)
 		if err != nil {
 			return err
 		}
@@ -191,7 +305,31 @@ func (c *Client) handleMessage(messageType int, data []byte) error {
 		return err
 	}
 
-	// 处理握手
+	c.stateMu.RLock()
+	authed := c.authed
+	c.stateMu.RUnlock()
+
+	if !authed {
+		// 未鉴权：只接受握手消息（携带 token/device_id/encryption），其余消息忽略
+		if msg.Type != "handshake" {
+			return errors.New("需先完成握手鉴权")
+		}
+		var req HandshakeReq
+		if err := json.Unmarshal(data, &req); err != nil {
+			return err
+		}
+		if err := c.authenticate(req); err != nil {
+			log.Printf("websocket 鉴权失败: %v", err)
+			_ = c.conn.Close()
+			return err
+		}
+		// 鉴权成功：读超时从握手窗口放宽到心跳周期（conn 为 nil 的单测环境跳过）
+		if c.conn != nil {
+			_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		}
+	}
+
+	// 处理握手（首次握手在鉴权成功后执行；客户端重试握手时重复协商无害）
 	if msg.Type == "handshake" {
 		return c.handleHandshake(data)
 	}
@@ -211,14 +349,15 @@ func (c *Client) handleMessage(messageType int, data []byte) error {
 	return nil
 }
 
-// handleHandshake 处理握手
+// handleHandshake 处理握手（加密协商）
 func (c *Client) handleHandshake(data []byte) error {
-	if err := c.encryptor.ProcessHandshake(data); err != nil {
+	encryptor := c.getEncryptor()
+	if err := encryptor.ProcessHandshake(data); err != nil {
 		return err
 	}
 
 	// 发送握手响应
-	resp, err := c.encryptor.CreateHandshakeResponse()
+	resp, err := encryptor.CreateHandshakeResponse()
 	if err != nil {
 		return err
 	}

@@ -49,12 +49,13 @@ class SyncManager {
     try {
       const pendingDeltas = await indexedDBService.getPendingDeltas();
 
-      // 即使没有本地待发变更，也要带着 last_sync_at 拉取其他设备产生的服务端变更，
+      // 即使没有本地待发变更，也要携带游标拉取其他设备产生的服务端变更，
       // 避免被动设备（只看不改）永远收不到同步过来的新任务
       const syncMeta = await indexedDBService.getSyncMeta('current-user');
-      const lastSyncAt = syncMeta?.last_sync_at || new Date(0).toISOString();
+      // 变更序列游标：per-user 单调递增水位，0 表示尚无基线（服务端拉全量历史）
+      const lastCursor = syncMeta?.last_cursor ?? 0;
 
-      const response = await apiService.sync(lastSyncAt, pendingDeltas);
+      const response = await apiService.sync(lastCursor, pendingDeltas);
 
       for (const serverChange of response.server_changes) {
         // 按服务器 ID 匹配本地任务并回写同步元数据（版本号等）。
@@ -122,7 +123,7 @@ class SyncManager {
       }
 
       await indexedDBService.updateSyncMeta('current-user', {
-        last_sync_at: response.last_sync_at,
+        last_cursor: response.last_cursor,
         last_server_version: 0,
       });
 

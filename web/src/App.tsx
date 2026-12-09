@@ -277,15 +277,17 @@ const AppContent: React.FC = () => {
   const handleToggleStatus = async (task: Task) => {
     const newStatus = task.status === 'done' ? 'todo' : 'done';
     const now = new Date().toISOString();
-    
+    // 完成时间以服务端为唯一事实源：本地乐观更新按同语义（done→记录，取消→清除）
+    const completedAt = newStatus === 'done' ? now : undefined;
+
     await indexedDBService.updateTask(task.local_id, {
       status: newStatus,
-      completed_at: newStatus === 'done' ? now : undefined,
+      completed_at: completedAt,
     });
 
     setTasks(prev => prev.map(t => 
       t.local_id === task.local_id 
-        ? { ...t, status: newStatus, completed_at: newStatus === 'done' ? now : t.completed_at }
+        ? { ...t, status: newStatus, completed_at: completedAt }
         : t
     ));
 

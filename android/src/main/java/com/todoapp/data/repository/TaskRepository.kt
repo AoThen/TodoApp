@@ -9,6 +9,7 @@ import com.todoapp.data.local.SyncMetaDao
 import com.todoapp.data.local.Task
 import com.todoapp.data.local.TaskDao
 import com.todoapp.data.remote.RetrofitClient
+import com.todoapp.data.remote.TaskResponse
 import com.todoapp.utils.DateTimeUtils
 import com.todoapp.utils.JwtUtils
 import com.todoapp.utils.Result
@@ -133,6 +134,59 @@ class TaskRepository(
         }
     }
 
+    /**
+     * 保留本地版本：把本地任务当前字段作为一次 update delta 重新入队，等待下一轮同步上传。
+     * @param clientVersion 冲突裁决时的服务端版本（"保留本地"重放用作 CV，避免与 oldVer 失配反复冲突）；
+     *                      传 0 时回退为本地 task.serverVersion
+     */
+    suspend fun requeueLocalEdit(localId: String, clientVersion: Int): Result<Unit> {
+        return Result.runCatching {
+            val task = taskDao.getTaskByLocalId(localId)
+                ?: throw NoSuchElementException("本地任务不存在: $localId")
+            val effectiveCv = if (clientVersion > 0) clientVersion else task.serverVersion
+            enqueueUpdateDelta(task, effectiveCv)
+        }
+    }
+
+    /**
+     * 使用服务器版本：以服务端最新内容全量覆盖本地字段（可空字段 null = 清除），
+     * 并清掉该任务滞留的 update/delete delta，避免陈旧本地增量再次上传把服务器版本冲掉。
+     */
+    suspend fun applyServerTask(localId: String, server: TaskResponse): Result<Unit> {
+        return Result.runCatching {
+            val task = taskDao.getTaskByLocalId(localId)
+                ?: throw NoSuchElementException("本地任务不存在: $localId")
+            val now = DateTimeUtils.getCurrentTimestamp()
+            val updated = task.copy(
+                title = server.title,
+                description = server.description ?: "",
+                status = server.status,
+                priority = server.priority ?: "medium",
+                dueAt = server.dueAt,
+                completedAt = server.completedAt,
+                sortOrder = server.sortOrder ?: 0.0,
+                recurrenceType = server.recurrenceType ?: "",
+                recurrenceSeriesId = server.recurrenceSeriesId ?: "",
+                updatedAt = server.updatedAt ?: now,
+                lastModified = server.updatedAt ?: now
+            )
+            taskDao.updateTask(updated)
+            // 仅清 update/delete 滞留 delta，insert 必须保留（任务可能尚未被服务端确认）
+            deltaQueueDao.deleteMutationsByLocalId(localId)
+        }
+    }
+
+    /** 冲突任务被服务端删除（404/410）时：本地软删并清滞留 delta，与其他设备删除语义一致 */
+    suspend fun softDeleteTaskForConflict(localId: String): Result<Unit> {
+        return Result.runCatching {
+            val task = taskDao.getTaskByLocalId(localId)
+                ?: return@runCatching Unit
+            val now = DateTimeUtils.getCurrentTimestamp()
+            taskDao.updateTask(task.copy(isDeleted = true, updatedAt = now, lastModified = now))
+            deltaQueueDao.deleteMutationsByLocalId(localId)
+        }
+    }
+
     suspend fun createTask(
         title: String,
         description: String = "",
@@ -209,14 +263,14 @@ class TaskRepository(
         }
     }
 
-    suspend fun updateSyncMeta(userId: String, lastSyncAt: String): Result<Unit> {
+    suspend fun updateSyncMeta(userId: String, lastCursor: Long): Result<Unit> {
         return Result.runCatching {
-            // 保留已有的 lastServerVersion，避免仅更新时间戳时把版本号重置为 0
+            // 保留已有的 lastServerVersion，避免仅更新游标时把版本号重置为 0
             val previous = syncMetaDao.getSyncMeta(userId)
             syncMetaDao.insertSyncMeta(
                 SyncMeta(
                     userId = userId,
-                    lastSyncAt = lastSyncAt,
+                    lastCursor = lastCursor,
                     lastServerVersion = previous?.lastServerVersion ?: 0
                 )
             )
@@ -242,6 +296,23 @@ class TaskRepository(
             deltaQueueDao.deleteDeltasByLocalId(task.localId)
         } else {
             // 未同步任务：insert 必须保留（服务端尚未见过该任务），仅合并旧的 update/delete
+            deltaQueueDao.deleteMutationsByLocalId(task.localId)
+        }
+        deltaQueueDao.insertDelta(delta)
+    }
+
+    /** 冲突"保留本地"重放：以指定 clientVersion 入队一次 update delta（CV 取自冲突记录的服务端版本） */
+    private suspend fun enqueueUpdateDelta(task: Task, clientVersion: Int) {
+        val delta = DeltaChange(
+            localId = task.localId,
+            op = "update",
+            payload = Gson().toJson(task),
+            clientVersion = clientVersion,
+            timestamp = DateTimeUtils.getCurrentTimestamp()
+        )
+        if (task.serverId != null) {
+            deltaQueueDao.deleteDeltasByLocalId(task.localId)
+        } else {
             deltaQueueDao.deleteMutationsByLocalId(task.localId)
         }
         deltaQueueDao.insertDelta(delta)

@@ -389,33 +389,6 @@ func TestAdminMiddleware(t *testing.T) {
 	}
 }
 
-func TestWebSocketEncryptionMiddleware(t *testing.T) {
-	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/ws?encryption=true", nil)
-	rec := httptest.NewRecorder()
-	webSocketEncryptionMiddleware(true)(inner).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("强制加密下带 encryption=true 应放行, got %d", rec.Code)
-	}
-
-	req2 := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	rec2 := httptest.NewRecorder()
-	webSocketEncryptionMiddleware(true)(inner).ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusForbidden {
-		t.Errorf("强制加密下未加密应 403, got %d", rec2.Code)
-	}
-
-	req3 := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	rec3 := httptest.NewRecorder()
-	webSocketEncryptionMiddleware(false)(inner).ServeHTTP(rec3, req3)
-	if rec3.Code != http.StatusOK {
-		t.Errorf("非强制下未加密应放行, got %d", rec3.Code)
-	}
-}
-
 func TestContextHelpers(t *testing.T) {
 	ctx := context.Background()
 	if got := getUserIDFromContext(ctx); got != "" {

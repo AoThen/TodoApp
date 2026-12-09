@@ -87,11 +87,16 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		deleteArgs = append(deleteArgs, t.id)
 	}
 
-	// 批量软删同步递增 server_version，与单条删除保持一致的跨设备版本冲突判定
-	deleteQuery := fmt.Sprintf("UPDATE tasks SET is_deleted=1, server_version=server_version+1, updated_at=?, last_modified=? WHERE id IN (%s)",
+	// 批量软删同步递增 server_version，与单条删除保持一致的跨设备版本冲突判定；
+	// 整批视为一次逻辑变更：共享同一变更序列号，客户端按"已见最大序列"推进不受影响
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	deleteQuery := fmt.Sprintf("UPDATE tasks SET is_deleted=1, server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id IN (%s)",
 		strings.Join(deletePlaceholders, ","))
-	updateArgs := make([]interface{}, 0, len(deleteArgs)+2)
-	updateArgs = append(updateArgs, now, now)
+	updateArgs := make([]interface{}, 0, len(deleteArgs)+3)
+	updateArgs = append(updateArgs, now, now, seq)
 	updateArgs = append(updateArgs, deleteArgs...)
 
 	_, err = tx.Exec(deleteQuery, updateArgs...)

@@ -109,6 +109,27 @@ export function isEncryptionConfigured(): boolean {
   return !!getStoredKey();
 }
 
+// 服务端加密响应为原始字节 nonce(12B) || GCM 密文（非 base64），
+// 与请求侧 base64 格式不对称，故单独提供 raw 字节解密入口
+export async function decryptRaw(raw: Uint8Array, keyHex?: string): Promise<string> {
+  const key = keyHex || getStoredKey();
+  if (!key) {
+    throw new Error('Encryption key not configured');
+  }
+
+  const cryptoKey = await getKeyFromHex(key);
+  const iv = raw.slice(0, 12);
+  const ciphertext = raw.slice(12);
+
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    cryptoKey,
+    ciphertext
+  );
+
+  return new TextDecoder().decode(decrypted);
+}
+
 // ---------------- ECDH 每设备密钥领取 ----------------
 
 export interface ClientEphemeralKey {

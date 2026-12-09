@@ -201,7 +201,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			// 现改为幂等回执既有任务，重发不再产生新行。
 			// 空 local_id 不做匹配（历史数据存在空串 local_id，误判会把多条数据合并）
 			if checkErr == nil && existingID > 0 && c.LocalID != "" {
-				existVer, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
+				existVer, _, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
 				if verErr != nil {
 					existVer = 0
 				}
@@ -215,10 +215,20 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				})
 				continue
 			} else {
-				// 正常插入
+				// 正常插入：变更序列与插入同事务分配，供其他设备增量拉取
+				insertSeq, seqErr := db.AllocChangeSeq(tx, userID)
+				if seqErr != nil {
+					syncFail("分配变更序列失败", seqErr)
+					return
+				}
+				// 完成时间服务端推导：创建即 done 记当前时间，客户端携带的 completed_at 忽略
+				var insertCompletedAt string
+				if status == "done" {
+					insertCompletedAt = now.Format(time.RFC3339)
+				}
 				res, insertErr := tx.Exec(
-					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					userID, c.LocalID, 1, title, description, status, priority, dueAtArg, now, now, now, sortOrderVal, recurrenceType, recurrenceSeriesID,
+					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					userID, c.LocalID, 1, title, description, status, priority, dueAtArg, now, now, now, insertCompletedAt, sortOrderVal, recurrenceType, recurrenceSeriesID, insertSeq,
 				)
 
 				if insertErr == nil {
@@ -226,7 +236,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 						serverChanges = append(serverChanges, map[string]interface{}{
 							"id": serverID, "server_version": 1, "title": title, "updated_at": now.Format(time.RFC3339),
 							"description": description, "status": status, "priority": priority, "is_deleted": false,
-							"due_at": dueAtArg, "sort_order": sortOrderVal,
+							"due_at": dueAtArg, "completed_at": insertCompletedAt, "sort_order": sortOrderVal,
 							"recurrence_type": recurrenceType, "recurrence_series_id": recurrenceSeriesID,
 						})
 clientChanges = append(clientChanges, map[string]interface{}{
@@ -268,7 +278,7 @@ clientChanges = append(clientChanges, map[string]interface{}{
 				}
 
 				// ✅ 获取服务器当前版本和数据（校验任务归属，防止越权修改他人任务）
-				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, _, queryErr := db.GetTaskForSync(tx, userID, id)
+				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, _, serverCompletedAt, queryErr := db.GetTaskForSync(tx, userID, id)
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {
@@ -325,7 +335,14 @@ clientChanges = append(clientChanges, map[string]interface{}{
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
-					updateErr := db.UpdateTaskWithVersion(tx, userID, id, mergedTitle, mergedDesc, mergedStatus, priority, clientDueAt, newVer, extra, oldVer)
+					// 完成时间服务端推导：按合并前后状态迁移计算，客户端携带值忽略
+					derivedCompletedAt := db.DeriveCompletedAt(serverStatus, mergedStatus, true, now)
+					mergeCompletedAt := serverCompletedAt
+					if derivedCompletedAt != nil {
+						mergeCompletedAt = *derivedCompletedAt
+					}
+
+					updateErr := db.UpdateTaskWithVersion(tx, userID, id, mergedTitle, mergedDesc, mergedStatus, priority, clientDueAt, derivedCompletedAt, newVer, extra, oldVer)
 					if updateErr != nil {
 						if errors.Is(updateErr, db.ErrConflict) {
 							// 抢锁竞争：读取旧版本之后其他请求已修改该任务。
@@ -353,6 +370,7 @@ clientChanges = append(clientChanges, map[string]interface{}{
 						serverChanges = append(serverChanges, map[string]interface{}{
 							"id": id, "server_version": newVer, "title": mergedTitle, "description": mergedDesc,
 							"status": mergedStatus, "priority": priority, "updated_at": now.Format(time.RFC3339), "is_deleted": false,
+							"completed_at": mergeCompletedAt,
 						})
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
@@ -411,7 +429,14 @@ clientChanges = append(clientChanges, map[string]interface{}{
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
-					updateErr := db.UpdateTaskWithVersion(tx, userID, id, title, description, status, priority, clientDueAt, newVer, extra, oldVer)
+					// 完成时间服务端推导：按更新前后状态迁移计算，客户端携带值忽略
+					derivedCompletedAt := db.DeriveCompletedAt(serverStatus, status, true, now)
+					normalCompletedAt := serverCompletedAt
+					if derivedCompletedAt != nil {
+						normalCompletedAt = *derivedCompletedAt
+					}
+
+					updateErr := db.UpdateTaskWithVersion(tx, userID, id, title, description, status, priority, clientDueAt, derivedCompletedAt, newVer, extra, oldVer)
 					if updateErr != nil {
 						if errors.Is(updateErr, db.ErrConflict) {
 							log.Printf("更新遭遇并发版本冲突: local_id=%s id=%v oldVer=%d", c.LocalID, idVal, oldVer)
@@ -437,6 +462,7 @@ clientChanges = append(clientChanges, map[string]interface{}{
 						serverChanges = append(serverChanges, map[string]interface{}{
 							"id": id, "server_version": newVer, "title": title, "updated_at": now.Format(time.RFC3339),
 							"description": description, "status": status, "priority": priority, "is_deleted": false,
+							"completed_at": normalCompletedAt,
 						})
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
@@ -456,7 +482,7 @@ clientChanges = append(clientChanges, map[string]interface{}{
 			if idVal, ok := c.Payload["id"].(float64); ok {
 				id := int64(idVal)
 
-				oldVer, _, _, _, _, isDeleted, queryErr := db.GetTaskForSync(tx, userID, id)
+				oldVer, _, _, _, _, isDeleted, _, queryErr := db.GetTaskForSync(tx, userID, id)
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {
@@ -537,6 +563,36 @@ clientChanges = append(clientChanges, map[string]interface{}{
 		}
 	}
 
+	// ✅ 增量拉取 + 水位：在提交前、事务内完成。
+	// 拉取条件：change_seq 大于 last_cursor（游标 0 = 首次同步拉全量历史，客户端按 server_id 幂等回放）。
+	// 本请求刚写入的任务（insert/update/软删 echo）与拉取结果按 ID 去重，避免冗余下发。
+	// 必须在事务内读：与并发同用户同步提交经 SQLite 写锁串行化，其序列必大于本事务水位，
+	// 下一轮拉取必然送达；若提交后做两次独立读，并发提交会插入其间隙，水位跳过未送达变更。
+	echoed := make(map[int64]struct{}, len(serverChanges))
+	for _, sc := range serverChanges {
+		if id, ok := sc["id"].(int64); ok {
+			echoed[id] = struct{}{}
+		}
+	}
+	if changed, qErr := db.GetTasksChangedSinceSeq(tx, userID, s.LastCursor); qErr != nil {
+		log.Printf("增量拉取失败: %v", qErr)
+	} else {
+		for _, ch := range changed {
+			if id, ok := ch["id"].(int64); ok {
+				if _, dup := echoed[id]; dup {
+					continue
+				}
+			}
+			serverChanges = append(serverChanges, ch)
+		}
+	}
+
+	// 响应游标 = 本事务分配到的真实水位（提交前读）；其后的任何变更都会在下一轮拉取中送达
+	nextCursor := s.LastCursor
+	if maxSeq, seqErr := db.GetMaxChangeSeq(tx, userID); seqErr == nil && maxSeq > nextCursor {
+		nextCursor = maxSeq
+	}
+
 	// ✅ 显式提交事务
 	if err = tx.Commit(); err != nil {
 		log.Printf("事务提交失败: %v", err)
@@ -557,24 +613,10 @@ clientChanges = append(clientChanges, map[string]interface{}{
 		_, _ = sendNotificationToUser(userID, "sync_success", "同步完成", fmt.Sprintf("成功同步 %d 个任务", len(clientChanges)), "normal", wsHub)
 	}
 
-	// ✅ 增量拉取：携带 last_sync_at 游标时，返回该时间及之后服务端变更的任务（含软删除，供对端同步删除）
-	if s.LastSyncAt != "" {
-		if since, parseErr := time.Parse(time.RFC3339, s.LastSyncAt); parseErr == nil {
-			changed, qErr := db.GetTasksChangedSince(userID, since)
-			if qErr != nil {
-				log.Printf("增量拉取失败: %v", qErr)
-			} else {
-				serverChanges = append(serverChanges, changed...)
-			}
-		} else {
-			log.Printf("last_sync_at 游标解析失败，跳过增量拉取: %v", parseErr)
-		}
-	}
-
 	resp := map[string]interface{}{
 		"server_changes": serverChanges,
 		"client_changes": clientChanges,
-		"last_sync_at":   now.Format(time.RFC3339),
+		"last_cursor":    nextCursor,
 		"conflicts":      conflicts, // ✅ 返回实际冲突
 	}
 	w.Header().Set("Content-Type", "application/json")

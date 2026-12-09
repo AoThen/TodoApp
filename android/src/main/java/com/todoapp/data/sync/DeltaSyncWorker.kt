@@ -68,15 +68,15 @@ class DeltaSyncWorker(
                 }
             }
 
+            // 空队列不跳过：也需带游标拉取其他设备产生的服务端变更，
+            // 否则 Android 变成纯被动设备（只看不改时永远收不到新任务）
             val pendingDeltas = database.deltaQueueDao().getAllDeltas()
-            if (pendingDeltas.isEmpty()) {
-                return@withContext Result.success()
-            }
 
             // Get current user ID from secure storage
             val userId = getCurrentUserId()
             val syncMeta = database.syncMetaDao().getSyncMeta(userId)
-            val lastSyncAt = syncMeta?.lastSyncAt ?: ""
+            // 变更序列游标：0 = 尚无基线（服务端拉全量历史）
+            val lastCursor = syncMeta?.lastCursor ?: 0L
 
             // 组装上传批次：
             // 1) insert 尚未被服务端确认（本地 serverId 为空）的任务，其 update/delete 本轮延迟发送，
@@ -131,18 +131,17 @@ class DeltaSyncWorker(
             }
 
             if (changes.isEmpty()) {
-                // 没有可上传的变更（全部为滞留项）：在事务内清理滞留 delta 后返回。
-                // 清理必须在确认无需上传之后，不能放在网络请求之前——
-                // 否则请求失败重试时这些 delta 已被删除，数据无法恢复
+                // 没有可上传的变更（全部为滞留项或空队列）：先清理滞留 delta 再带游标拉取服务端变更。
+                // 滞留项按定义不可上传（本地任务已删 / insert 重发 / 未知 op），清理后重试幂等，
+                // 不会丢数据；清理放在网络请求之前，避免每轮同步都重复重放无效 delta
                 if (staleDeltas.isNotEmpty()) {
                     database.withTransaction {
                         staleDeltas.forEach { database.deltaQueueDao().deleteDelta(it.id) }
                     }
                 }
-                return@withContext Result.success()
             }
 
-            val request = SyncRequest(lastSyncAt, changes)
+            val request = SyncRequest(lastCursor, changes)
             val response = apiService.sync(request)
 
             val syncBody = response.body()
@@ -217,8 +216,8 @@ class DeltaSyncWorker(
                                 status = serverChange.status ?: existing.status,
                                 priority = serverChange.priority ?: existing.priority,
                                 dueAt = serverChange.dueAt ?: existing.dueAt,
-                                // 服务端对 NULL completed_at 下发空串：空串不覆盖本地完成时间
-                                completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() } ?: existing.completedAt,
+                                // completed_at 以服务端为唯一事实源：null/空串 = 已清除，一律覆盖本地
+                                completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
                                 updatedAt = serverChange.updatedAt,
                                 isDeleted = false,
                                 sortOrder = serverChange.sortOrder ?: existing.sortOrder,
@@ -242,7 +241,7 @@ class DeltaSyncWorker(
                                     status = serverChange.status ?: ghost.status,
                                     priority = serverChange.priority ?: ghost.priority,
                                     dueAt = serverChange.dueAt ?: ghost.dueAt,
-                                    completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() } ?: ghost.completedAt,
+                                    completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
                                     updatedAt = serverChange.updatedAt,
                                     lastModified = serverChange.updatedAt,
                                     sortOrder = serverChange.sortOrder ?: ghost.sortOrder,
@@ -262,6 +261,7 @@ class DeltaSyncWorker(
                                     status = serverChange.status ?: "todo",
                                     priority = serverChange.priority ?: "medium",
                                     dueAt = serverChange.dueAt,
+                                    completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
                                     createdAt = timestamp,
                                     updatedAt = timestamp,
                                     lastModified = timestamp,
@@ -281,19 +281,20 @@ class DeltaSyncWorker(
                             serverId = conflict.serverId,
                             reason = conflict.reason,
                             options = conflict.options?.joinToString(",") ?: "",
+                            serverVersion = conflict.serverVersion ?: 0,
                             createdAt = java.time.Instant.now().toString()
                         )
                     )
                 }
 
-                // 记录服务端最新版本号，供增量拉取与冲突判定使用
+                // 记录服务端变更序列水位与最新版本号，供下一轮增量拉取使用
                 val maxServerVersion = syncResponse.serverChanges
                     .maxOfOrNull { it.serverVersion }
                     ?: syncMeta?.lastServerVersion ?: 0
                 database.syncMetaDao().insertSyncMeta(
                     SyncMeta(
                         userId = userId,
-                        lastSyncAt = syncResponse.lastSyncAt,
+                        lastCursor = syncResponse.lastCursor,
                         lastServerVersion = maxServerVersion
                     )
                 )

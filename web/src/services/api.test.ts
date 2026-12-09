@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { apiService } from './api';
+import * as cryptoUtils from '../utils/crypto';
 
 vi.mock('axios', () => {
   const client: any = vi.fn();
@@ -19,6 +20,12 @@ vi.mock('axios', () => {
     },
   };
 });
+
+vi.mock('../utils/crypto', () => ({
+  encrypt: vi.fn(),
+  decryptRaw: vi.fn(),
+  isEncryptionConfigured: vi.fn(() => true),
+}));
 
 const getClient = (): any => (axios as any).__client;
 
@@ -182,11 +189,11 @@ describe('apiService', () => {
   });
 
   it('sync：提交增量变更并返回同步结果', async () => {
-    getClient().post.mockResolvedValueOnce({ data: { server_changes: [], client_changes: [], last_sync_at: 'x' } });
+    getClient().post.mockResolvedValueOnce({ data: { server_changes: [], client_changes: [], last_cursor: 7 } });
 
-    await apiService.sync('2026-01-01', []);
+    await apiService.sync(7, []);
 
-    expect(getClient().post).toHaveBeenCalledWith('/sync', { last_sync_at: '2026-01-01', changes: [] });
+    expect(getClient().post).toHaveBeenCalledWith('/sync', { last_cursor: 7, changes: [] });
   });
 
   it('exportTasks：以 blob 响应类型请求导出', async () => {
@@ -237,20 +244,20 @@ describe('apiService', () => {
     expect(getClient().delete).toHaveBeenCalledWith('/devices/d1');
   });
 
-  it('请求拦截器：注入 Authorization 与 X-Request-ID', () => {
+  it('请求拦截器：注入 Authorization 与 X-Request-ID', async () => {
     localStorage.setItem('access_token', 'tok-1');
     const config: any = { headers: {} };
 
-    const result = requestFulfilled()(config);
+    const result = await requestFulfilled()(config);
 
     expect(result.headers.Authorization).toBe('Bearer tok-1');
     expect(result.headers['X-Request-ID']).toBeTruthy();
   });
 
-  it('请求拦截器：无令牌时仅注入请求 ID', () => {
+  it('请求拦截器：无令牌时仅注入请求 ID', async () => {
     const config: any = { headers: {} };
 
-    const result = requestFulfilled()(config);
+    const result = await requestFulfilled()(config);
 
     expect(result.headers.Authorization).toBeUndefined();
     expect(result.headers['X-Request-ID']).toBeTruthy();
@@ -262,20 +269,20 @@ describe('apiService', () => {
     await expect(requestRejected()(err)).rejects.toBe(err);
   });
 
-  it('响应拦截器：解包 {success, data} 包裹结构', () => {
+  it('响应拦截器：解包 {success, data} 包裹结构', async () => {
     const response = { data: { success: true, data: { id: 1 } } };
 
-    const result = responseFulfilled()(response);
+    const result = await responseFulfilled()(response);
 
     expect(result.data).toEqual({ id: 1 });
   });
 
-  it('响应拦截器：数组与普通对象不解包', () => {
+  it('响应拦截器：数组与普通对象不解包', async () => {
     const arrayResponse = { data: [1, 2, 3] };
     const plainResponse = { data: { id: 1 } };
 
-    expect(responseFulfilled()(arrayResponse).data).toEqual([1, 2, 3]);
-    expect(responseFulfilled()(plainResponse).data).toEqual({ id: 1 });
+    expect((await responseFulfilled()(arrayResponse)).data).toEqual([1, 2, 3]);
+    expect((await responseFulfilled()(plainResponse)).data).toEqual({ id: 1 });
   });
 
   it('401 刷新请求自身失败：清理令牌、跳转登录并抛错', async () => {
@@ -378,5 +385,89 @@ describe('apiService', () => {
 
     await expect(responseRejected()(error)).rejects.toBe(error);
     consoleSpy.mockRestore();
+  });
+});
+
+describe('apiService HTTP 加密拦截器', () => {
+  beforeEach(() => {
+    vi.mocked(cryptoUtils.encrypt).mockReset();
+    vi.mocked(cryptoUtils.decryptRaw).mockReset();
+    vi.mocked(cryptoUtils.isEncryptionConfigured).mockReset().mockReturnValue(true);
+  });
+
+  function makeConfig(url: string, method: string, data?: unknown): any {
+    return { url, method, data, headers: {} };
+  }
+
+  it('POST /sync 有密钥时加密请求体并附加设备头', async () => {
+    vi.mocked(cryptoUtils.encrypt).mockResolvedValue('ENC-B64');
+    localStorage.setItem('todoapp_web_device_id', 'web-dev-1');
+    localStorage.setItem('access_token', 'at-1');
+
+    const config = makeConfig('/sync', 'post', { last_cursor: 3, changes: [] });
+    const out = await requestFulfilled()(config);
+
+    expect(cryptoUtils.encrypt).toHaveBeenCalledWith(JSON.stringify({ last_cursor: 3, changes: [] }));
+    expect(out.data).toBe('ENC-B64');
+    expect(out.headers['X-Encrypted']).toBe('true');
+    expect(out.headers['X-Accept-Encrypted']).toBe('true');
+    expect(out.headers['Content-Type']).toBe('application/octet-stream');
+    expect(out.headers['X-Device-ID']).toBe('web-dev-1');
+    expect(out.responseType).toBe('arraybuffer');
+  });
+
+  it('POST /sync 缺少设备密钥时 fail-closed 拒绝明文', async () => {
+    vi.mocked(cryptoUtils.isEncryptionConfigured).mockReturnValue(false);
+
+    const config = makeConfig('/sync', 'post', { last_cursor: 0, changes: [] });
+    await expect(requestFulfilled()(config)).rejects.toThrow('设备未配对或密钥不可用');
+    expect(cryptoUtils.encrypt).not.toHaveBeenCalled();
+  });
+
+  it('GET /tasks 与 POST /import 不加密（非加密路径）', async () => {
+    const getCfg = makeConfig('/tasks?page=1', 'get');
+    await requestFulfilled()(getCfg);
+    expect(cryptoUtils.encrypt).not.toHaveBeenCalled();
+    expect(getCfg.headers['X-Encrypted']).toBeUndefined();
+
+    const importCfg = makeConfig('/import', 'post', { items: [] });
+    await requestFulfilled()(importCfg);
+    expect(cryptoUtils.encrypt).not.toHaveBeenCalled();
+    expect(importCfg.headers['X-Encrypted']).toBeUndefined();
+  });
+
+  it('已加密请求（刷新重试复用 config）幂等不二次加密', async () => {
+    vi.mocked(cryptoUtils.encrypt).mockResolvedValue('ENC-B64');
+    const config = {
+      url: '/sync',
+      method: 'post',
+      data: 'ENC-B64',
+      headers: { 'X-Encrypted': 'true' },
+    };
+    await requestFulfilled()(config);
+    expect(cryptoUtils.encrypt).not.toHaveBeenCalled();
+    expect(config.data).toBe('ENC-B64');
+  });
+
+  it('加密响应（原始字节）解密后走统一解包', async () => {
+    vi.mocked(cryptoUtils.decryptRaw).mockResolvedValue(JSON.stringify({ success: true, data: { tasks: [1] } }));
+    const buffer = new Uint8Array([0, 1, 2, 3]).buffer;
+
+    const out = await responseFulfilled()({
+      data: buffer,
+      headers: { 'x-encrypted': 'true' },
+    });
+
+    expect(cryptoUtils.decryptRaw).toHaveBeenCalled();
+    expect(out.data).toEqual({ tasks: [1] });
+  });
+
+  it('明文响应不受加密拦截影响', async () => {
+    const out = await responseFulfilled()({
+      data: { success: true, data: { ok: 1 } },
+      headers: {},
+    });
+    expect(cryptoUtils.decryptRaw).not.toHaveBeenCalled();
+    expect(out.data).toEqual({ ok: 1 });
   });
 });

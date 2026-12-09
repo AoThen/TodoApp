@@ -169,11 +169,11 @@ describe('indexedDBService', () => {
   });
 
   it('syncMeta 合并更新且保留未覆盖字段', async () => {
-    await indexedDBService.updateSyncMeta('current-user', { last_sync_at: 't1', last_server_version: 5 });
-    await indexedDBService.updateSyncMeta('current-user', { last_sync_at: 't2' });
+    await indexedDBService.updateSyncMeta('current-user', { last_cursor: 1, last_server_version: 5 });
+    await indexedDBService.updateSyncMeta('current-user', { last_cursor: 2 });
 
     const meta = await indexedDBService.getSyncMeta('current-user');
-    expect(meta?.last_sync_at).toBe('t2');
+    expect(meta?.last_cursor).toBe(2);
     expect(meta?.last_server_version).toBe(5); // 未覆盖字段保留
   });
 
@@ -195,7 +195,7 @@ describe('indexedDBService', () => {
   it('getAllData 与 importData 往返', async () => {
     const uid = uniqueUser();
     const task = await indexedDBService.addTask(makeTask(uid, '备份任务'));
-    await indexedDBService.updateSyncMeta('current-user', { last_sync_at: 'backup-t', last_server_version: 9 });
+    await indexedDBService.updateSyncMeta('current-user', { last_cursor: 99, last_server_version: 9 });
 
     const backup = await indexedDBService.getAllData();
     expect(backup.tasks.some(t => t.local_id === task.local_id)).toBe(true);

@@ -342,28 +342,6 @@ func adminMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// webSocketEncryptionMiddleware 验证WebSocket加密设置
-
-func webSocketEncryptionMiddleware(enforceEncryption bool) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			encryptionEnabled := r.URL.Query().Get("encryption") == "true"
-
-			if enforceEncryption && !encryptionEnabled {
-				log.Printf("拒绝非加密WebSocket连接（生产环境强制加密）: %s", r.RemoteAddr)
-				response.ErrorResponse(w, "生产环境必须启用加密WebSocket连接", http.StatusForbidden)
-				return
-			}
-
-			if !encryptionEnabled {
-				log.Printf("警告：WebSocket连接未加密（%s）", r.RemoteAddr)
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
 func getUserIDFromContext(ctx context.Context) string {
 	if id, ok := ctx.Value(ctxKeyUserID).(string); ok {
 		return id

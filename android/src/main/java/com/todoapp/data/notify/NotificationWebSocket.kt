@@ -29,6 +29,10 @@ class NotificationWebSocket(
     private var reconnectAttempts: Int = 0
     private val maxReconnectAttempts: Int = com.todoapp.config.SyncConfig.MAX_RECONNECT_ATTEMPTS
     private var reconnectJob: Job? = null
+    // 当前连接的访问令牌：URL 零凭证方案下随首条握手消息送达，故按连接持有。
+    // connect() 在控制器/主线程写入，OkHttp 监听线程的 sendHandshake 读取，需内存可见性
+    @Volatile
+    private var currentToken: String = ""
     // Store external scope reference to check if we should manage its lifecycle
     private val managedScope: Boolean = externalScope == null
     // Use external scope if provided, otherwise create a managed scope
@@ -77,14 +81,12 @@ class NotificationWebSocket(
         ready = false
 
         val serverAddress = getServerAddress()
-        val encryptionParam = if (encryptionEnabled) "&encryption=true" else ""
-        val deviceId = getDeviceId(context)
-        val deviceParam = if (deviceId.isNotEmpty()) "&device_id=$deviceId" else ""
         // 与服务端协议保持一致：https 用 wss，http 用 ws
         val wsProtocol = if (com.todoapp.data.remote.RetrofitClient.getBaseUrl().startsWith("https")) "wss://" else "ws://"
         // 每次建连读取最新令牌：断线期间可能已刷新或重新登录，固定使用构造时的 token 会持续 401
-        val token = com.todoapp.data.remote.RetrofitClient.getAccessToken(context).ifEmpty { initialToken }
-        val url = "$wsProtocol$serverAddress/ws?token=$token$encryptionParam$deviceParam"
+        currentToken = com.todoapp.data.remote.RetrofitClient.getAccessToken(context).ifEmpty { initialToken }
+        // URL 零凭证：token/加密协商/设备标识随首条明文握手消息送达，不进入 URL 与自定义头
+        val url = "$wsProtocol$serverAddress/ws"
         val request = Request.Builder()
             .url(url)
             .build()
@@ -126,6 +128,9 @@ class NotificationWebSocket(
         val handshake = JSONObject().apply {
             put("type", "handshake")
             put("encryption", encryptionEnabled)
+            // URL 零凭证方案：令牌与设备标识随首条明文握手送达，服务端据此鉴权并解析设备密钥
+            put("token", currentToken)
+            put("device_id", getDeviceId(context))
             // 与服务端 Message.Timestamp(string) 对齐，必须是字符串
             put("timestamp", System.currentTimeMillis().toString())
         }

@@ -8,7 +8,11 @@ import (
 )
 
 func newTestClient(h *Hub, userID int64) *Client {
-	return NewClient(h, nil, userID, "user@test.local", "", "", false, nil)
+	c := NewClient(h, nil)
+	// hub 单测只关心注册/广播逻辑：直接置位身份（生产路径由首条握手鉴权填充）
+	c.userID = userID
+	c.email = "user@test.local"
+	return c
 }
 
 func waitHubCount(t *testing.T, h *Hub, want int) {

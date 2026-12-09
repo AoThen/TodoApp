@@ -102,9 +102,13 @@ func EnsureRecurrenceSeriesID(q DBTX, userID int, taskID int64) (string, error) 
 		return series, nil
 	}
 	series = newUUID()
+	seq, err := AllocChangeSeq(q, userID)
+	if err != nil {
+		return "", err
+	}
 	if _, err := q.Exec(
-		"UPDATE tasks SET recurrence_series_id = ? WHERE id = ? AND user_id = ?",
-		series, taskID, userID,
+		"UPDATE tasks SET recurrence_series_id = ?, change_seq = ? WHERE id = ? AND user_id = ?",
+		series, seq, taskID, userID,
 	); err != nil {
 		return "", err
 	}
@@ -172,9 +176,13 @@ func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 	// 系列缺失（如历史数据/导入数据）时补齐并回写当前任务，保证后续链条一致
 	if series == "" {
 		series = newUUID()
+		seriesSeq, seqErr := AllocChangeSeq(tx, userID)
+		if seqErr != nil {
+			return seqErr
+		}
 		if _, err := tx.Exec(
-			"UPDATE tasks SET recurrence_series_id = ? WHERE id = ? AND user_id = ?",
-			series, taskID, userID,
+			"UPDATE tasks SET recurrence_series_id = ?, change_seq = ? WHERE id = ? AND user_id = ?",
+			series, seriesSeq, taskID, userID,
 		); err != nil {
 			return err
 		}
@@ -196,11 +204,15 @@ func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 	now := time.Now().UTC()
 	nextDue := next.Format("2006-01-02T00:00:00Z")
 	// 新任务 sort_order=0 置顶（manual 模式下与"新任务在最前"的既有习惯一致）
+	insertSeq, seqErr := AllocChangeSeq(tx, userID)
+	if seqErr != nil {
+		return seqErr
+	}
 	if _, err := tx.Exec(`
 		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority,
-			due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id)
-		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, ?, ?, ?, 0, ?, ?)
-	`, userID, nextLocalID, title, description, priority, nextDue, now, now, now, rule, series); err != nil {
+			due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id, change_seq)
+		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, ?, ?, ?, 0, ?, ?, ?)
+	`, userID, nextLocalID, title, description, priority, nextDue, now, now, now, rule, series, insertSeq); err != nil {
 		return err
 	}
 	return nil

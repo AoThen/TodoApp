@@ -55,7 +55,9 @@ data class DeltaChange(
 data class SyncMeta(
     @PrimaryKey
     val userId: String,
-    val lastSyncAt: String? = null,
+    // 服务端 per-user 单调变更序列水位（同步响应 last_cursor 原样回传）；
+    // 0 = 尚无基线，服务端拉全量历史
+    val lastCursor: Long = 0,
     val lastServerVersion: Int = 0
 )
 
@@ -67,6 +69,8 @@ data class Conflict(
     val serverId: Long,
     val reason: String,
     val options: String,
+    // 冲突裁决时的服务端版本（"保留本地"重放 delta 作 client_version，避免 CV 失配反复冲突）
+    val serverVersion: Int = 0,
     val createdAt: String
 )
 
@@ -166,15 +170,16 @@ interface SyncMetaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSyncMeta(meta: SyncMeta)
-
-    @Query("UPDATE sync_meta SET lastSyncAt = :lastSyncAt WHERE userId = :userId")
-    suspend fun updateLastSyncAt(userId: String, lastSyncAt: String)
 }
 
 @Dao
 interface ConflictDao {
     @Query("SELECT * FROM conflicts")
     suspend fun getAllConflicts(): List<Conflict>
+
+    /** 待解决冲突总数（任务列表顶部横幅显隐依据） */
+    @Query("SELECT COUNT(*) FROM conflicts")
+    suspend fun countConflicts(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConflict(conflict: Conflict): Long
@@ -230,7 +235,7 @@ interface NotificationDao {
 
 @Database(
     entities = [Task::class, DeltaChange::class, SyncMeta::class, Conflict::class, Notification::class],
-    version = 6,
+    version = 8,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -248,6 +253,8 @@ abstract class AppDatabase : RoomDatabase() {
         private const val VERSION_4 = 4
         private const val VERSION_5 = 5
         private const val VERSION_6 = 6
+        private const val VERSION_7 = 7
+        private const val VERSION_8 = 8
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -348,6 +355,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Version 6 to 7: sync_meta 改用服务端变更序列水位 lastCursor。
+         *
+         * 增量拉取游标从"秒级时间戳字符串"换成 per-user 单调序列号（Long），
+         * 旧 lastSyncAt 列不再被实体映射（留作死列，minSdk 26 不支持 DROP COLUMN）。
+         */
+        private val MIGRATION_6_7 = object : Migration(VERSION_6, VERSION_7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sync_meta ADD COLUMN lastCursor INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * Version 7 to 8: conflicts 增加裁决时服务端版本列 serverVersion。
+         * "保留本地"重放 delta 时以其作 client_version，避免 CV 与服务端 oldVer 失配反复产生虚假冲突。
+         */
+        private val MIGRATION_7_8 = object : Migration(VERSION_7, VERSION_8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conflicts ADD COLUMN serverVersion INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -355,7 +384,10 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                        MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                    )
                     .build()
                     .also { INSTANCE = it }
             }
@@ -367,7 +399,10 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                )
                 .build()
         }
     }

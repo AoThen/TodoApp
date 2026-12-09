@@ -659,7 +659,7 @@ func TestBatchDeleteTasks(t *testing.T) {
 func TestSyncInsertDelta(t *testing.T) {
 	cleanTables(t)
 	syncBody := map[string]interface{}{
-		"last_sync_at": "",
+		"last_cursor": 0,
 		"changes": []map[string]interface{}{
 			{
 				"local_id": "local-abc",
@@ -675,7 +675,7 @@ func TestSyncInsertDelta(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("sync 应 200, got %d %v", resp.StatusCode, out)
 	}
-	// sync 响应为顶层结构（server_changes/client_changes/last_sync_at/conflicts），非 {success,data} 包裹
+	// sync 响应为顶层结构（server_changes/client_changes/last_cursor/conflicts），非 {success,data} 包裹
 	serverChanges, _ := out["server_changes"].([]interface{})
 	clientChanges, _ := out["client_changes"].([]interface{})
 	if len(serverChanges) != 1 || len(clientChanges) != 1 {
@@ -703,9 +703,9 @@ func TestSyncDuplicateInsertIdempotent(t *testing.T) {
 		"client_version": 0,
 	}
 	_, _ = doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{change}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{change}})
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{change}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{change}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("重复插入 sync 应 200, got %d", resp.StatusCode)
 	}
@@ -734,7 +734,7 @@ func TestSyncUpdateConflictIntelligentMerge(t *testing.T) {
 	cleanTables(t)
 	// 先通过 sync 建任务（server_version=1）
 	doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{
 			{"local_id": "local-merge", "op": "insert",
 				"payload":        map[string]interface{}{"title": "服务器标题", "description": "服务器描述", "status": "in_progress", "priority": "medium"},
 				"client_version": 0},
@@ -750,7 +750,7 @@ func TestSyncUpdateConflictIntelligentMerge(t *testing.T) {
 
 	// 用过期的 client_version 推送更新 → 冲突合并
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{
 			{"local_id": "local-merge", "op": "update",
 				"payload":        map[string]interface{}{"id": serverID, "title": "客户端标题", "description": "客户端描述", "status": "done"},
 				"client_version": int(serverVersion - 1)},
@@ -777,7 +777,7 @@ func TestSyncUpdateConflictIntelligentMerge(t *testing.T) {
 func TestSyncUpdateNoConflict(t *testing.T) {
 	cleanTables(t)
 	doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{
 			{"local_id": "local-ok", "op": "insert",
 				"payload":        map[string]interface{}{"title": "原标题", "status": "todo", "priority": "low"},
 				"client_version": 0},
@@ -793,7 +793,7 @@ func TestSyncUpdateNoConflict(t *testing.T) {
 
 	// 带正确 client_version 的更新 → 无冲突
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{
 			{"local_id": "local-ok", "op": "update",
 				"payload":        map[string]interface{}{"id": serverID, "title": "新标题", "status": "done"},
 				"client_version": serverVersion},
@@ -829,7 +829,7 @@ func TestSyncIDORProtection(t *testing.T) {
 		"client_version": 0,
 	}
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{insertChange}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{insertChange}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("用户A sync 应 200, got %d %v", resp.StatusCode, out)
 	}
@@ -847,7 +847,7 @@ func TestSyncIDORProtection(t *testing.T) {
 		"client_version": 1,
 	}
 	resp, out = doJSON(t, http.MethodPost, "/api/v1/sync", adminTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{updateByB}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{updateByB}})
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("B 更新 A 的任务应被跳过并返回 200, got %d", resp.StatusCode)
 	}
@@ -866,7 +866,7 @@ func TestSyncIDORProtection(t *testing.T) {
 		"client_version": 1,
 	}
 	resp, _ = doJSON(t, http.MethodPost, "/api/v1/sync", adminTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{deleteByB}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{deleteByB}})
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("B 删除 A 的任务应被跳过并返回 200, got %d", resp.StatusCode)
 	}
@@ -888,7 +888,7 @@ func TestSyncSkipsMissingTaskDelta(t *testing.T) {
 		"client_version": 0,
 	}
 	_, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
-		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{insertChange}})
+		map[string]interface{}{"last_cursor": 0, "changes": []map[string]interface{}{insertChange}})
 	serverChanges, _ := out["server_changes"].([]interface{})
 	if len(serverChanges) != 1 {
 		t.Fatalf("应返回 1 条 server_change: %v", out)
@@ -898,7 +898,7 @@ func TestSyncSkipsMissingTaskDelta(t *testing.T) {
 	// 同一批次：一个合法更新 + 一个更新不存在的任务（毒丸 delta）→
 	// 毒丸被跳过并回执 server_id=0，合法更新照常生效，不再整体 500 回滚
 	batch := map[string]interface{}{
-		"last_sync_at": "",
+		"last_cursor": 0,
 		"changes": []map[string]interface{}{
 			{
 				"local_id": "rb-good", "op": "update",

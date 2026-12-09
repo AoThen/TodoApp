@@ -42,15 +42,31 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 	// 4. 恢复任务（递增 server_version，使其他设备能识别为一次服务端变更：
 	// 否则它们用旧 client_version 同步时会命中"正常更新"分支静默覆盖，且不记冲突）
 	// WHERE 限定 user_id 与 is_deleted=1：防止越权改他人任务，并保证只影响仍处于删除态的行
+	// 变更序列与恢复同事务分配，成功后其他设备的增量拉取即可见本次恢复
 	now := time.Now().UTC()
 	title := taskJSONValue(taskData["title"])
 	description := taskJSONValue(taskData["description"])
 	status := taskJSONValue(taskData["status"])
 	priority := taskJSONValue(taskData["priority"])
 
-	res, err := DB.Exec(
-		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, server_version=server_version+1, updated_at=?, last_modified=? WHERE id=? AND user_id=? AND is_deleted=1",
-		title, description, status, priority, now, now, taskID, userID,
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return err
+	}
+	res, err := tx.Exec(
+		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id=? AND user_id=? AND is_deleted=1",
+		title, description, status, priority, now, now, seq, taskID, userID,
 	)
 	if err != nil {
 		return err
@@ -61,8 +77,14 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 	}
 
 	// 5. 标记为已恢复
-	_, err = DB.Exec("UPDATE deleted_tasks SET is_restorable=0 WHERE task_id=? AND user_id=?", taskID, userID)
-	return err
+	if _, err = tx.Exec("UPDATE deleted_tasks SET is_restorable=0 WHERE task_id=? AND user_id=?", taskID, userID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // CleanupOldDeletedTasks 清理旧删除记录（超过30天）

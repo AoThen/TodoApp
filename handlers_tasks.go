@@ -298,7 +298,8 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 }
 
 type syncReq struct {
-	LastSyncAt string `json:"last_sync_at"`
+	// 增量拉取游标：per-user 单调变更序列号（0 表示尚无基线，拉全量历史）
+	LastCursor int64  `json:"last_cursor"`
 	Changes    []struct {
 		LocalID string                 `json:"local_id"`
 		Op      string                 `json:"op"`

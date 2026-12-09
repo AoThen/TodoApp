@@ -119,6 +119,7 @@ func InitDB(dataSourceName string) error {
             completed_at DATETIME,
             is_deleted BOOLEAN DEFAULT 0,
             last_modified DATETIME,
+            change_seq INTEGER NOT NULL DEFAULT 0,
             sort_order REAL DEFAULT 0,
             recurrence_type TEXT DEFAULT '',
             recurrence_series_id TEXT DEFAULT '',
@@ -136,6 +137,7 @@ func InitDB(dataSourceName string) error {
             user_id INTEGER PRIMARY KEY,
             last_sync_at DATETIME,
             last_server_version INTEGER,
+            last_change_seq INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(user_id) REFERENCES users(id)
         );`,
 		`CREATE TABLE IF NOT EXISTS conflicts (
@@ -177,6 +179,7 @@ func InitDB(dataSourceName string) error {
 		`CREATE INDEX IF NOT EXISTS idx_tasks_last_modified ON tasks(last_modified);`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_is_deleted ON tasks(is_deleted);`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_local_id ON tasks(local_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_user_change_seq ON tasks(user_id, change_seq);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_token_blacklist_expires_at ON token_blacklist(expires_at);`,
@@ -240,6 +243,14 @@ func InitDB(dataSourceName string) error {
 	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 tasks.recurrence_series_id 失败: %w", err)
 	}
+	// 存量库迁移：tasks 表补充变更序列列（同步增量拉取的单调游标，新库建表语句已包含）
+	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("迁移 tasks.change_seq 失败: %w", err)
+	}
+	// 存量库迁移：sync_meta 表补充每用户变更序列水位（同步响应 last_cursor 的来源）
+	if _, err := DB.Exec("ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("迁移 sync_meta.last_change_seq 失败: %w", err)
+	}
 	// 初始化任务全文索引（FTS5 不可用时自动退回 LIKE）
 	InitFTS()
 	// Seed default data if empty
@@ -287,8 +298,16 @@ func seedIfEmpty() {
 			return
 		}
 		userID, _ := res.LastInsertId()
-		// sample task
-		_, _ = DB.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", userID, "sample-1", 0, "Sample Task", "todo", now, now, now)
+		// sample task（分配变更序列，保证首设备拉取游标 0 时可见）
+		if seedTx, seedErr := DB.Begin(); seedErr == nil {
+			if seedSeq, seqErr := AllocChangeSeq(seedTx, int(userID)); seqErr == nil {
+				_, _ = seedTx.Exec(
+					"INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					userID, "sample-1", 0, "Sample Task", "todo", now, now, now, seedSeq,
+				)
+			}
+			_ = seedTx.Commit()
+		}
 
 		// Initialize default system config
 		initSystemConfig(now)
@@ -369,23 +388,48 @@ func ConsumeRefreshToken(userID string, token string) (bool, error) {
 	return rows == 1, nil
 }
 
-// GetTasksChangedSince 返回用户在指定游标之后发生变更的任务（含软删除），用于增量同步拉取。
-// 变更时间取 COALESCE(last_modified, updated_at)，按秒级精度比较。
-// 使用 >=：与游标同秒内提交的任务也会随下次增量下发；客户端按 server_id
-// 幂等回放 server_changes，重复下发无副作用，可彻底消除 <1s 的漏拉窗口。
-func GetTasksChangedSince(userID int, since time.Time) ([]map[string]interface{}, error) {
-	sinceStr := since.UTC().Format("2006-01-02 15:04:05")
+// AllocChangeSeq 在事务内为该用户分配下一个变更序列号（per-user 单调递增），
+// 作为同步增量拉取的游标：所有任务写点都在同一事务内分配并写入行的 change_seq。
+// 序列号只增不减；冲突分支留下的个别空洞无害——客户端游标是"已见最大序列"，
+// 空洞只是跳过缺失编号，不会漏变更。
+func AllocChangeSeq(q DBTX, userID int) (int64, error) {
+	// 新行 last_change_seq=1；已存在则 +1（ON CONFLICT 仅覆盖冲突路径）
+	_, err := q.Exec(
+		`INSERT INTO sync_meta (user_id, last_change_seq) VALUES (?, 1)
+		 ON CONFLICT(user_id) DO UPDATE SET last_change_seq = last_change_seq + 1`,
+		userID)
+	if err != nil {
+		return 0, err
+	}
+	var seq int64
+	err = q.QueryRow("SELECT last_change_seq FROM sync_meta WHERE user_id = ?", userID).Scan(&seq)
+	return seq, err
+}
+
+// GetMaxChangeSeq 返回该用户已分配的最大变更序列号（同步响应的 last_cursor 水位）。
+// q 传同步事务可在提交前读到本请求分配的水位（提交后独立读会与并发提交产生 TOCTOU 跳变）。
+func GetMaxChangeSeq(q DBTX, userID int) (int64, error) {
+	var seq int64
+	err := q.QueryRow("SELECT COALESCE(MAX(last_change_seq), 0) FROM sync_meta WHERE user_id = ?", userID).Scan(&seq)
+	return seq, err
+}
+
+// GetTasksChangedSinceSeq 返回 change_seq 大于指定游标的任务（含软删除），用于增量同步拉取。
+// 序列号单调且与写入事务同提交：无时钟精度边界，同秒并发变更逐一可见，
+// 客户端按 server_id 幂等回放即可，无需时间戳比较。
+// q 传同步事务可在提交前读到本请求自身写入（供 echo 去重），避免提交后独立读的竞态。
+func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]interface{}, error) {
 	// 注意：必须携带 due_at/created_at/completed_at，否则对端（安卓增量拉取）会丢失
 	// 截止时间与完成时间——服务端生成的循环任务下一次 occurrence 也会因此缺 due_at
-	rows, err := DB.Query(`
+	rows, err := q.Query(`
 		SELECT id, COALESCE(local_id,''), server_version, title, COALESCE(description,''),
 		       status, COALESCE(priority,'medium'), is_deleted, updated_at, last_modified,
 		       COALESCE(due_at,''), COALESCE(created_at,''), COALESCE(completed_at,''),
 		       COALESCE(sort_order,0), COALESCE(recurrence_type,''), COALESCE(recurrence_series_id,'')
 		FROM tasks
-		WHERE user_id = ? AND strftime('%s', COALESCE(last_modified, updated_at)) >= strftime('%s', ?)
-		ORDER BY COALESCE(last_modified, updated_at) ASC
-	`, userID, sinceStr)
+		WHERE user_id = ? AND change_seq > ?
+		ORDER BY change_seq ASC
+	`, userID, sinceSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -871,13 +915,31 @@ func GetTaskByID(taskID int64, userID int) (map[string]interface{}, error) {
 // CreateTask 创建新任务
 func CreateTask(userID int, localID, title string) (int64, error) {
 	now := time.Now().UTC()
-	result, err := DB.Exec(`
-		INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, userID, localID, 1, title, "todo", now, now, now)
+	tx, err := DB.Begin()
 	if err != nil {
 		return 0, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec(`
+		INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, userID, localID, 1, title, "todo", now, now, now, seq)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	committed = true
 	return result.LastInsertId()
 }
 
@@ -895,13 +957,37 @@ func CreateTaskFull(userID int, localID, title, description, status, priority, d
 	if dueAt != "" {
 		due = dueAt
 	}
-	result, err := DB.Exec(`
-		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, userID, localID, 1, title, description, status, priority, due, now, now, now)
+	// 完成时间服务端推导：创建即 done 的任务直接记完成时间（创建前无旧状态，视为非 done → done）。
+	// 以 RFC3339 字符串存储，与 delta/REST 同步路径一致，避免 time.Time 绑定成 space 格式造成双轨
+	var completedAt interface{}
+	if status == "done" {
+		completedAt = now.Format(time.RFC3339)
+	}
+	tx, err := DB.Begin()
 	if err != nil {
 		return 0, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec(`
+		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, change_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, userID, localID, 1, title, description, status, priority, due, now, now, now, completedAt, seq)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	committed = true
 	return result.LastInsertId()
 }
 
@@ -953,11 +1039,45 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 	}
 
 	// REST 写路径必须递增 server_version：其他设备 delta sync 依赖版本号做冲突判定，
-	// 不变递则会命中"CV==oldVer 正常更新"分支静默覆盖，且服务端不记冲突
-	query += "server_version = server_version + 1, updated_at = ?, last_modified = ? WHERE id = ? AND user_id = ?"
-	args = append(args, now, now, taskID, userID)
+	// 不变递则会命中"CV==oldVer 正常更新"分支静默覆盖，且服务端不记冲突。
+	// WHERE 子句在事务内拼接完成时间片段之后追加，保证占位符与参数顺序一致
+	query += "server_version = server_version + 1, updated_at = ?, last_modified = ?, change_seq = ?"
 
-	result, err := DB.Exec(query, args...)
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	// 序列分配（写操作取锁）与更新同事务：失败回滚时分配一并撤销，游标水位不留空洞
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return err
+	}
+	args = append(args, now, now, seq)
+	// 完成时间服务端推导（唯一事实源）：仅当本次显式更新 status 时按迁移推导，
+	// 客户端携带的 completed_at 一律忽略；状态未变保持原值。
+	// 旧状态在取锁后的事务内读取，与本次 UPDATE 一致，避免推导基准被并发写打陈旧
+	if status != "" {
+		var oldTaskStatus string
+		_ = tx.QueryRow("SELECT status FROM tasks WHERE id = ? AND user_id = ?", taskID, userID).Scan(&oldTaskStatus)
+		if derived := DeriveCompletedAt(oldTaskStatus, status, true, now); derived != nil {
+			query += ", completed_at = ?"
+			if *derived == "" {
+				args = append(args, nil)
+			} else {
+				args = append(args, *derived)
+			}
+		}
+	}
+	query += " WHERE id = ? AND user_id = ?"
+	args = append(args, taskID, userID)
+
+	result, err := tx.Exec(query, args...)
 	if err != nil {
 		return err
 	}
@@ -968,6 +1088,10 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 	if rows == 0 {
 		return fmt.Errorf("任务不存在")
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 
@@ -987,11 +1111,15 @@ func DeleteTask(taskID int64, userID int) error {
 	}()
 
 	// 软删同步递增 server_version，保证跨设备 sync 的版本冲突判定不断裂
+	seq, err := AllocChangeSeq(tx, userID)
+	if err != nil {
+		return err
+	}
 	result, err := tx.Exec(`
 		UPDATE tasks
-		SET is_deleted = 1, server_version = server_version + 1, updated_at = ?, last_modified = ?
+		SET is_deleted = 1, server_version = server_version + 1, updated_at = ?, last_modified = ?, change_seq = ?
 		WHERE id = ? AND user_id = ? AND is_deleted = 0
-	`, now, now, taskID, userID)
+	`, now, now, seq, taskID, userID)
 	if err != nil {
 		return err
 	}

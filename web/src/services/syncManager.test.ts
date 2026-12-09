@@ -32,7 +32,7 @@ describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.setItem('access_token', 'test-token');
-    mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_sync_at: '2026-01-01T00:00:00Z' });
+    mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_cursor: 1 });
     mockedDb.getPendingDeltas.mockResolvedValue([]);
     mockedDb.getSyncMeta.mockResolvedValue(undefined);
     mockedDb.getTaskByServerId.mockResolvedValue(undefined);
@@ -44,14 +44,14 @@ describe('syncManager', () => {
   });
 
   it('无待同步增量时也调用服务端拉取其他设备变更', async () => {
-    mockedDb.getSyncMeta.mockResolvedValue({ user_id: 'current-user', last_sync_at: '2026-01-01T12:00:00Z', last_server_version: 0 });
+    mockedDb.getSyncMeta.mockResolvedValue({ user_id: 'current-user', last_cursor: 12, last_server_version: 0 });
     await syncManager.sync();
-    expect(mockedSync).toHaveBeenCalledWith('2026-01-01T12:00:00Z', []);
+    expect(mockedSync).toHaveBeenCalledWith(12, []);
   });
 
-  it('空队列且无同步位点时以纪元时间拉取', async () => {
+  it('空队列且无同步位点时以游标 0 拉取全量历史', async () => {
     await syncManager.sync();
-    expect(mockedSync).toHaveBeenCalledWith(new Date(0).toISOString(), []);
+    expect(mockedSync).toHaveBeenCalledWith(0, []);
   });
 
   it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {
@@ -74,7 +74,7 @@ describe('syncManager', () => {
         { local_id: 'local-b', server_id: 12, op: 'update' },
       ],
       conflicts: [],
-      last_sync_at: '2026-01-02T00:00:00Z',
+      last_cursor: 20,
     });
 
     await syncManager.sync();
@@ -83,7 +83,7 @@ describe('syncManager', () => {
     expect(mockedDb.clearDelta).toHaveBeenCalledWith(1);
     expect(mockedDb.clearDelta).toHaveBeenCalledWith(2);
     expect(mockedDb.updateSyncMeta).toHaveBeenCalledWith('current-user', {
-      last_sync_at: '2026-01-02T00:00:00Z',
+      last_cursor: 20,
       last_server_version: 0,
     });
     expect(mockedDb.addConflict).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe('syncManager', () => {
       server_changes: [{ id: 99, server_version: 3, title: '新标题', updated_at: '2026-01-02T01:00:00Z', is_deleted: false }],
       client_changes: [{ local_id: 'local-a', server_id: 99, op: 'update' }],
       conflicts: [],
-      last_sync_at: '2026-01-02T01:00:00Z',
+      last_cursor: 21,
     });
 
     await syncManager.sync();
@@ -118,7 +118,7 @@ describe('syncManager', () => {
       server_changes: [{ id: 99, server_version: 3, title: '服务端标题', updated_at: '2026-01-02T01:00:00Z', is_deleted: false }],
       client_changes: [{ local_id: 'local-a', server_id: 99, op: 'update' }],
       conflicts: [],
-      last_sync_at: '2026-01-02T01:00:00Z',
+      last_cursor: 21,
     });
 
     await syncManager.sync();
@@ -139,7 +139,7 @@ describe('syncManager', () => {
         options: ['keep_server', 'keep_client', 'merge'],
         conflicts: [{ field_name: 'title', server_value: '服务端标题', client_value: '客户端标题' }],
       }],
-      last_sync_at: '2026-01-02T02:00:00Z',
+      last_cursor: 22,
     });
 
     const listener = vi.fn();
@@ -181,7 +181,7 @@ describe('syncManager', () => {
     }
     expect(mockedSync).toHaveBeenCalledTimes(1);
 
-    resolveSync({ server_changes: [], client_changes: [{ local_id: 'local-a', server_id: 1, op: 'update' }], conflicts: [], last_sync_at: 'x' });
+    resolveSync({ server_changes: [], client_changes: [{ local_id: 'local-a', server_id: 1, op: 'update' }], conflicts: [], last_cursor: 1 });
     await Promise.all([first, second]);
     expect(mockedSync).toHaveBeenCalledTimes(1);
   });
@@ -200,7 +200,7 @@ describe('syncManager', () => {
       server_changes: [],
       client_changes: [{ local_id: 'delta-1', server_id: 55, op: 'insert' }],
       conflicts: [],
-      last_sync_at: '2026-01-03T00:00:00Z',
+      last_cursor: 30,
     });
 
     await syncManager.sync();
@@ -287,14 +287,14 @@ describe('syncManager', () => {
       server_changes: [],
       client_changes: [{ local_id: 'local-a', server_id: 11, op: 'update' }],
       conflicts: [],
-      last_sync_at: '2026-01-04T00:00:00Z',
+      last_cursor: 40,
     });
     await syncManager.sync();
 
     expect(mockedSync).toHaveBeenCalledTimes(2);
     expect(mockedDb.clearDelta).toHaveBeenCalledWith(1);
     expect(mockedDb.updateSyncMeta).toHaveBeenCalledWith('current-user', {
-      last_sync_at: '2026-01-04T00:00:00Z',
+      last_cursor: 40,
       last_server_version: 0,
     });
   });

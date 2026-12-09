@@ -123,12 +123,11 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	admin.HandleFunc("/config", handleAdminGetConfig).Methods("GET")
 	admin.HandleFunc("/config", handleAdminSetConfig).Methods("PUT")
 
-	// WebSocket endpoint (requires authentication, with optional encryption)
-	// 应用WebSocket加密中间件
-	wsMiddleware := webSocketEncryptionMiddleware(enforceWSEncryption)
-	router.Handle("/ws", wsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handleWebSocket(w, r, wsHub)
-	}))).Methods("GET")
+	// WebSocket endpoint（URL 零凭证：鉴权与加密协商均在首条握手消息内完成，
+	// 生产环境强制加密在握手鉴权阶段执行）
+	router.Handle("/ws", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handleWebSocket(w, r, wsHub, enforceWSEncryption)
+	})).Methods("GET")
 
 	// 前端静态资源与 SPA fallback：注册在所有 API 路由之后兜底。
 	// 静态目录可通过 STATIC_DIR 覆盖（Docker 镜像内为 web/build）；目录不存在（如无前端的开发场景）时不启用。

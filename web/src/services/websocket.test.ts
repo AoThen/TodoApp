@@ -80,10 +80,17 @@ async function flushAsync(times = 5) {
 }
 
 describe('websocketService', () => {
-  it('connect 建立 WebSocket 连接并通过 query 传递令牌与加密标记', async () => {
+  it('connect 建立 WebSocket 连接，URL 零凭证（令牌随首条握手送达）', async () => {
     await websocketService.connect('tok-1', true);
     const ws = MockWebSocket.instances[0];
-    expect(ws.url).toBe('ws://localhost:3000/ws?token=tok-1&encryption=true');
+    expect(ws.url).toBe('ws://localhost:3000/ws');
+
+    // 触发 onopen 发送握手，令牌与设备标识随握手消息送达而非 URL
+    ws.onopen?.();
+    await new Promise(r => setTimeout(r, 120));
+    const hs = ws.sent.find(f => typeof f === 'string' && (f as string).includes('"type":"handshake"'));
+    expect(hs).toBeTruthy();
+    expect(JSON.parse(hs as string).token).toBe('tok-1');
   });
 
   it('重复 connect 先断开旧连接，避免两个 socket 并存', async () => {
@@ -94,13 +101,14 @@ describe('websocketService', () => {
     await websocketService.connect('tok-new', true);
     const second = MockWebSocket.instances[1];
     expect(first.readyState).toBe(MockWebSocket.CLOSED);
-    expect(second.url).toContain('token=tok-new');
+    // URL 不再携带令牌，二次连接地址同为干净 /ws
+    expect(second.url).toBe('ws://localhost:3000/ws');
   });
 
-  it('非加密模式 URL 不携带 encryption=true', async () => {
+  it('URL 不携带任何凭证（加密协商随握手）', async () => {
     await websocketService.connect('tok-2', false);
     const ws = MockWebSocket.instances[0];
-    expect(ws.url).toBe('ws://localhost:3000/ws?token=tok-2&encryption=false');
+    expect(ws.url).toBe('ws://localhost:3000/ws');
   });
 
   it('onopen 后发送握手，收到匹配握手响应后进入就绪', async () => {
@@ -250,7 +258,14 @@ describe('websocketService', () => {
     await vi.advanceTimersByTimeAsync(2000);
 
     expect(MockWebSocket.instances).toHaveLength(2);
-    expect(MockWebSocket.instances[1].url).toContain('token=tok-new');
+    // URL 零凭证：重连地址仍为干净 /ws，刷新后的令牌随首条握手送达
+    expect(MockWebSocket.instances[1].url).toBe('ws://localhost:3000/ws');
+    MockWebSocket.instances[1].onopen?.();
+    await vi.advanceTimersByTimeAsync(100);
+    const hs = MockWebSocket.instances[1].sent.find(
+      f => typeof f === 'string' && (f as string).includes('"type":"handshake"')
+    );
+    expect(JSON.parse(hs as string).token).toBe('tok-new');
 
     localStorage.removeItem('access_token');
   });

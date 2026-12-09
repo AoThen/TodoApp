@@ -34,7 +34,8 @@ interface DeltaChange {
 
 interface SyncMeta {
   user_id: string;
-  last_sync_at?: string;
+  /** 服务端变更序列水位（per-user 单调递增），下一轮同步原样回传；0 = 尚无基线 */
+  last_cursor?: number;
   last_server_version: number;
 }
 
