@@ -61,7 +61,9 @@ type TaskExtraFields struct {
 // UpdateTaskWithVersion 更新任务并增加版本号（校验归属；q 传事务以纳入原子提交）
 // dueAt 非 nil 时一并更新 due_at（空串表示清除）；nil 表示保持原值
 // extra 非 nil 时按指针是否为 nil 决定是否更新手动排序/循环任务字段
-func UpdateTaskWithVersion(q DBTX, userID int, taskID int64, title, description, status, priority string, dueAt *string, newVer int, extra *TaskExtraFields) error {
+// 当传入 oldVer > 0 时启用乐观锁：WHERE 条件含 server_version=oldVer，
+// RowsAffected==0 表示并发修改过，返回 ErrConflict 由调用方决定处理策略
+func UpdateTaskWithVersion(q DBTX, userID int, taskID int64, title, description, status, priority string, dueAt *string, newVer int, extra *TaskExtraFields, oldVer int) error {
 	now := time.Now().UTC()
 	query := "UPDATE tasks SET title=?, description=?, status=?, priority=?, server_version=?, updated_at=?, last_modified=?"
 	args := []interface{}{title, description, status, priority, newVer, now, now}
@@ -89,9 +91,20 @@ func UpdateTaskWithVersion(q DBTX, userID int, taskID int64, title, description,
 	}
 	query += " WHERE id=? AND user_id=?"
 	args = append(args, taskID, userID)
+	// 乐观锁：oldVer>0 时要求版本匹配；不匹配说明已被他人修改
+	if oldVer > 0 {
+		query += " AND server_version=?"
+		args = append(args, oldVer)
+	}
 
-	_, err := q.Exec(query, args...)
-	return err
+	res, err := q.Exec(query, args...)
+	if err != nil {
+		return err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 && oldVer > 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // SoftDeleteTaskWithVersion 软删除任务并增加版本号（校验归属；q 传事务以纳入原子提交）

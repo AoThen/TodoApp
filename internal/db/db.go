@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrConflict 乐观锁冲突：更新时 server_version 与预期不符（已被并发修改）
+var ErrConflict = errors.New("版本冲突：任务已被其他请求修改")
 
 var DB *sql.DB
 
@@ -57,7 +61,8 @@ func InitDB(dataSourceName string) error {
             locked_until DATETIME,
             must_change_password BOOLEAN DEFAULT 0,
             created_at DATETIME,
-            updated_at DATETIME
+            updated_at DATETIME,
+            token_valid_before DATETIME
         );`,
 		`CREATE TABLE IF NOT EXISTS admin_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -208,6 +213,10 @@ func InitDB(dataSourceName string) error {
 	// 存量库迁移：历史 INSERT 未写 is_deleted 列，NULL 行对 is_deleted=0 查询不可见
 	if _, err := DB.Exec("UPDATE tasks SET is_deleted = 0 WHERE is_deleted IS NULL"); err != nil {
 		return fmt.Errorf("迁移 tasks.is_deleted 失败: %w", err)
+	}
+	// 存量库迁移：users 表补充凭证生效时间点列（重置密码后该时间前签发的凭证全部失效）
+	if _, err := DB.Exec("ALTER TABLE users ADD COLUMN token_valid_before DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("迁移 users.token_valid_before 失败: %w", err)
 	}
 	// 存量库迁移：conflicts 表补充 user_id 归属列（新库建表语句已包含，此处容错处理重复列）
 	if _, err := DB.Exec("ALTER TABLE conflicts ADD COLUMN user_id INTEGER"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
@@ -656,6 +665,14 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 	return nil
 }
 
+// escapeLikePattern 转义 LIKE 通配符，配合 ESCAPE '\' 使用，防止搜索词里的 %/_ 匹配全表
+func escapeLikePattern(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "%", "\\%")
+	s = strings.ReplaceAll(s, "_", "\\_")
+	return s
+}
+
 func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, sortBy, sortOrder string) ([]map[string]interface{}, int, error) {
 	if page < 1 {
 		page = 1
@@ -677,19 +694,20 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 		args = append(args, priority)
 	}
 	if search != "" {
-		// 优先走全文索引（构建时启用 sqlite_fts5）；不可用或查询过短时退回 LIKE
+		// 优先走全文索引（构建时启用 sqlite_fts5）；不可用或查询过短时退回 LIKE。
+		// LIKE 回退路径需转义 % 和 _：否则用户搜索"%_"会被当作通配符，返回全表
 		if ftsAvailable {
 			if match := buildFTSQuery(search); match != "" {
 				whereClause += " AND id IN (SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ?)"
 				args = append(args, match)
 			} else {
-				whereClause += " AND (title LIKE ? OR description LIKE ?)"
-				searchPattern := "%" + search + "%"
+				whereClause += " AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')"
+				searchPattern := "%" + escapeLikePattern(search) + "%"
 				args = append(args, searchPattern, searchPattern)
 			}
 		} else {
-			whereClause += " AND (title LIKE ? OR description LIKE ?)"
-			searchPattern := "%" + search + "%"
+			whereClause += " AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')"
+			searchPattern := "%" + escapeLikePattern(search) + "%"
 			args = append(args, searchPattern, searchPattern)
 		}
 	}
@@ -1223,11 +1241,41 @@ func CreateUser(email, password, role string) (int64, error) {
 	return result.LastInsertId()
 }
 
-// UpdateUser 更新用户信息
+// UpdateUser 更新用户信息（同一事务内完成"读旧角色 → 检查 → 写"，避免竞态降级最后一个管理员）
 func UpdateUser(userID int64, email, role string) error {
 	now := time.Now().UTC()
-	_, err := DB.Exec("UPDATE users SET email = ?, role = ?, updated_at = ? WHERE id = ?", email, role, now, userID)
-	return err
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		} else {
+			_ = tx.Commit()
+		}
+	}()
+
+	var oldRole string
+	if err = tx.QueryRow("SELECT role FROM users WHERE id = ?", userID).Scan(&oldRole); err != nil {
+		return err
+	}
+
+	// 最后一名管理员禁止降级（与 DeleteUser 的保护对称：删除路径已有 adminCount<=1 检查）
+	if role == "user" && oldRole == "admin" {
+		var adminCount int
+		if err = tx.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&adminCount); err != nil {
+			return err
+		}
+		if adminCount <= 1 {
+			return fmt.Errorf("无法降级最后一个管理员")
+		}
+	}
+
+	if _, err = tx.Exec("UPDATE users SET email = ?, role = ?, updated_at = ? WHERE id = ?", email, role, now, userID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // ResetUserPassword 重置用户密码，并撤销该用户全部刷新令牌（旧令牌立即失效）
@@ -1250,8 +1298,10 @@ func ResetUserPassword(userID int64, newPassword string) error {
 		}
 	}()
 
-	if _, err = tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?",
-		string(hash), true, now, userID); err != nil {
+	// 密码重置后旧刷新令牌全部作废；同时记录凭证生效时间点：
+// 此前签发的 access token 即使未过期也立即失效（只看 refresh 表会留下最长 15 分钟窗口）
+	if _, err = tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, token_valid_before = ?, updated_at = ? WHERE id = ?",
+		string(hash), true, now, now, userID); err != nil {
 		return err
 	}
 	// 密码重置后旧刷新令牌全部作废，防止凭据泄露后持续换发访问令牌
@@ -1259,6 +1309,21 @@ func ResetUserPassword(userID int64, newPassword string) error {
 		return err
 	}
 	return err
+}
+
+// GetTokenValidBefore 返回用户的凭证最早生效时间；NULL 表示不做时间校验（历史账号）。
+// 重置密码后该值为重置时刻，此前签发的 access token 即使签名有效也必须拒绝。
+func GetTokenValidBefore(userID string) (*time.Time, error) {
+	var validBefore sql.NullTime
+	err := DB.QueryRow("SELECT token_valid_before FROM users WHERE id = ?", userID).Scan(&validBefore)
+	if err != nil {
+		return nil, err
+	}
+	if !validBefore.Valid {
+		return nil, nil
+	}
+	t := validBefore.Time.UTC()
+	return &t, nil
 }
 
 // LockUserAccount 锁定用户账户
@@ -1391,6 +1456,8 @@ func GetAdminLogs(filters map[string]string) ([]map[string]interface{}, error) {
 	page, _ := strconv.Atoi(filters["page"])
 	if pageSize <= 0 {
 		pageSize = 50
+	} else if pageSize > 100 {
+		pageSize = 100
 	}
 	if page <= 0 {
 		page = 1
@@ -1458,6 +1525,8 @@ func GetLoginLogsWithFilters(filters map[string]string) ([]map[string]interface{
 	page, _ := strconv.Atoi(filters["page"])
 	if pageSize <= 0 {
 		pageSize = 50
+	} else if pageSize > 100 {
+		pageSize = 100
 	}
 	if page <= 0 {
 		page = 1

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -29,14 +31,31 @@ const (
 	ctxKeyDeviceID contextKey = "deviceID"
 )
 
-// loginAllowed 检查该 IP 在窗口期内是否还有登录尝试额度（只检查不记录，成功登录不消耗额度）
+// pruneExpiredLoginAttempts 清理过期的登录失败 IP 条目（后台定时调用，亦可单测）
+func pruneExpiredLoginAttempts(now time.Time) {
+	attemptsMutex.Lock()
+	defer attemptsMutex.Unlock()
+	for ip, attempts := range loginAttempts {
+		active := false
+		for _, t := range attempts {
+			if now.Sub(t) < loginAttemptWindow {
+				active = true
+				break
+			}
+		}
+		if !active {
+			delete(loginAttempts, ip)
+		}
+	}
+}
+// 过期项的全表清理由后台定时清理完成，避免每次登录都遍历所有 IP
 func loginAllowed(ip string) bool {
 	attemptsMutex.Lock()
 	defer attemptsMutex.Unlock()
 
 	now := time.Now()
 
-	// 清理旧的尝试记录
+	// 清理该 IP 的过期尝试记录
 	var validAttempts []time.Time
 	for _, t := range loginAttempts[ip] {
 		if now.Sub(t) < loginAttemptWindow {
@@ -44,21 +63,6 @@ func loginAllowed(ip string) bool {
 		}
 	}
 	loginAttempts[ip] = validAttempts
-
-	// 清理已过期 IP 的残留条目，防止内存随源 IP 数量无限增长
-	for k, attempts := range loginAttempts {
-		var valid []time.Time
-		for _, t := range attempts {
-			if now.Sub(t) < loginAttemptWindow {
-				valid = append(valid, t)
-			}
-		}
-		if len(valid) == 0 {
-			delete(loginAttempts, k)
-		} else {
-			loginAttempts[k] = valid
-		}
-	}
 
 	return len(validAttempts) < maxLoginAttempts
 }
@@ -119,6 +123,9 @@ func cleanupIPRequests() {
 		}
 		ipMutex.Unlock()
 
+		// 登录失败尝试的全表清理并入同一后台周期，避免每次登录都遍历所有 IP
+		pruneExpiredLoginAttempts(time.Now())
+
 		log.Printf("IP限流清理完成，活跃IP数: %d", activeCount)
 	}
 }
@@ -161,19 +168,26 @@ func globalRateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// trustedProxy 是否信任反向代理的 X-Forwarded-For 头。
+// trustedProxy 是否信任反向代理转发的客户端来源头（X-Real-IP / X-Forwarded-For）。
 // 仅当后端部署在可信反向代理（如 Nginx）之后时设为 true；直连时必须为 false，
-// 否则客户端可伪造 X-Forwarded-For 绕过基于 IP 的限流与审计。
+// 否则客户端可伪造这些头绕过基于 IP 的限流与审计。
 var trustedProxy = os.Getenv("TRUSTED_PROXY") == "true"
 
 // getClientIP 获取客户端 IP 地址
 func getClientIP(r *http.Request) string {
 	if trustedProxy {
+		// 优先取 nginx 用 $remote_addr 覆盖写入的 X-Real-IP：该值不可能被客户端伪造
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			return realIP
+		}
+		// 回退取 X-Forwarded-For 最右元素：单层可信代理下，最右一段由代理追加
+		// （$proxy_add_x_forwarded_for），等于代理实际看到的直连地址；
+		// 取首段则恰好命中客户端可任意伪造的自报值，会绕过限流与登录锁定
 		forwarded := r.Header.Get("X-Forwarded-For")
 		if forwarded != "" {
 			ips := strings.Split(forwarded, ",")
 			if len(ips) > 0 {
-				return strings.TrimSpace(ips[0])
+				return strings.TrimSpace(ips[len(ips)-1])
 			}
 		}
 	}
@@ -263,14 +277,36 @@ func authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// 重置密码后，此前签发的 access token 即使签名未过期也应失效。
+		// 查询失败时拒绝（与黑名单一致 fail-closed）：避免时间校验被绕过
+		validBefore, err := db.GetTokenValidBefore(claims.UserID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				// 用户已不存在（被删除）：凭证直接失效
+				http.Error(w, "用户不存在", http.StatusUnauthorized)
+				return
+			}
+			log.Printf("凭证生效时间查询失败: %v", err)
+			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
+			return
+		}
+		if validBefore != nil && claims.IssuedAt != nil && claims.IssuedAt.Time.Before(*validBefore) {
+			http.Error(w, "凭证已失效，请重新登录", http.StatusUnauthorized)
+			return
+		}
+
 		// 登出即失效：命中黑名单的访问令牌直接拒绝。
-		// 查询异常时放行（fail-open）并记录日志——令牌本身仍有较短有效期，避免数据库抖动导致全站不可用
+		// 查询失败同样拒绝（fail-closed）：黑名单查询异常时若放行，已登出的令牌
+		// 仍可继续访问全部受保护接口最长 15 分钟；与 WebSocket 路径（handlers_ws.go
+		// 的 fail-closed）保持一致。代价是数据库抖动时短暂 503，换取安全语义不被削弱
 		blacklisted, err := db.IsTokenBlacklisted(token)
 		if err != nil {
-			log.Printf("Token blacklist check failed: %v", err)
+			log.Printf("黑名单查询失败: %v", err)
+			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
+			return
 		}
 		if blacklisted {
-			http.Error(w, "token has been revoked", http.StatusUnauthorized)
+			http.Error(w, "令牌已失效，请重新登录", http.StatusUnauthorized)
 			return
 		}
 

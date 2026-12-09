@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"todoapp/internal/auth"
+	"todoapp/internal/db"
 )
 
 // resetRateLimitState 清空包级限流状态，保证测试互不影响
@@ -80,18 +83,17 @@ func TestLoginAllowedWindowExpiry(t *testing.T) {
 	}
 }
 
+// 过期 IP 条目的清理由后台周期执行（pruneExpiredLoginAttempts），
+// 不在每次 loginAllowed 中全表遍历
 func TestLoginAllowedPrunesExpiredIPEntries(t *testing.T) {
 	resetRateLimitState()
 	expiredIP := "expired.example"
-	// 注入一个已过期的 IP 条目
 	attemptsMutex.Lock()
 	loginAttempts[expiredIP] = []time.Time{time.Now().Add(-2 * loginAttemptWindow)}
 	attemptsMutex.Unlock()
 
-	// 当前 IP 无尝试记录应放行，并顺带清理过期 IP 的残留条目
-	if !loginAllowed("current.example") {
-		t.Error("无尝试记录的 IP 应放行")
-	}
+	pruneExpiredLoginAttempts(time.Now())
+
 	attemptsMutex.RLock()
 	_, exists := loginAttempts[expiredIP]
 	attemptsMutex.RUnlock()
@@ -124,17 +126,47 @@ func TestGetClientIP(t *testing.T) {
 		t.Errorf("默认应忽略可伪造的 X-Forwarded-For: %q", got)
 	}
 
-	// 部署于可信反向代理之后（TRUSTED_PROXY=true）时取 X-Forwarded-For 第一个 IP
+	// 部署于可信反向代理之后（TRUSTED_PROXY=true）时：
+	// 优先取 nginx 覆盖写入的 X-Real-IP（客户端无法伪造）
 	origTrusted := trustedProxy
 	trustedProxy = true
 	defer func() { trustedProxy = origTrusted }()
+
+	r.Header.Set("X-Real-IP", "198.51.100.9")
+	if got := getClientIP(r); got != "198.51.100.9" {
+		t.Errorf("X-Real-IP 存在时应优先取用: %q", got)
+	}
+	r.Header.Del("X-Real-IP")
+
+	// 无 X-Real-IP 时取 X-Forwarded-For 最右元素：
+	// 最右一段由可信代理追加（$proxy_add_x_forwarded_for），
+	// 首段是客户端可任意伪造的自报值，取首段会绕过限流与登录锁定
+	if got := getClientIP(r); got != "10.0.0.2" {
+		t.Errorf("X-Forwarded-For 应取最右一个 IP: %q", got)
+	}
+
+	r.Header.Set("X-Forwarded-For", "203.0.113.5")
 	if got := getClientIP(r); got != "203.0.113.5" {
-		t.Errorf("X-Forwarded-For 应取第一个 IP: %q", got)
+		t.Errorf("单段 X-Forwarded-For 应取该值: %q", got)
 	}
 
 	r.Header.Set("X-Forwarded-For", " 203.0.113.7 ")
 	if got := getClientIP(r); got != "203.0.113.7" {
 		t.Errorf("X-Forwarded-For 应去除空白: %q", got)
+	}
+}
+
+// 伪造 XFF 首段不能改变限流判定：真实来源由最右值（代理追加）决定
+func TestGetClientIPForgedXFFFirstSegment(t *testing.T) {
+	origTrusted := trustedProxy
+	trustedProxy = true
+	defer func() { trustedProxy = origTrusted }()
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.99:1234"
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8, 203.0.113.99")
+	if got := getClientIP(req); got != "203.0.113.99" {
+		t.Errorf("伪造首段不应被采信, got %q, want 203.0.113.99", got)
 	}
 }
 
@@ -282,6 +314,50 @@ func TestAuthMiddlewareRejectsRefreshToken(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("refresh token 不应作为访问凭证, 期望 401, got %d", rec.Code)
+	}
+}
+
+// 回归：凭证校验的数据库查询失败必须拒绝（fail-closed），不能放行。
+// 历史实现遇查询错误仅记日志后放行（fail-open），与 WebSocket 路径行为不一致，
+// 登出后的 access token 在黑名单查询异常时仍可继续使用最长 15 分钟。
+func TestAuthMiddlewareCredentialCheckFailClosed(t *testing.T) {
+	// 用真实在册用户（token_valid_before 为 NULL）构造凭证，保证 validBefore 门通过、
+	// 命中黑名单门——坏库时两个门都会 503，断言的是"查询失败不放过请求"
+	if _, err := db.CreateUser("[EMAIL_7]", "TestPass@123", "user"); err != nil {
+		t.Fatalf("创建测试用户失败: %v", err)
+	}
+	var uid int64
+	if err := db.DB.QueryRow("SELECT id FROM users WHERE email = ?", "[EMAIL_7]").Scan(&uid); err != nil {
+		t.Fatalf("查询用户ID失败: %v", err)
+	}
+
+	accessToken, err := auth.GenerateAccessToken(strconv.FormatInt(uid, 10), "[EMAIL_7]", time.Hour)
+	if err != nil {
+		t.Fatalf("生成 access token 失败: %v", err)
+	}
+
+	// 用无效驱动地址替换全局连接，令凭证校验查询必然报错
+	origDB := db.DB
+	badConn, oerr := sql.Open("sqlite3", "file:/nonexistent-dir-for-failclosed-test/db?mode=ro")
+	if oerr != nil {
+		t.Fatalf("构造失效连接失败: %v", oerr)
+	}
+	db.DB = badConn
+	defer func() {
+		db.DB = origDB
+		_ = badConn.Close()
+	}()
+
+	handler := authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("凭证校验查询失败应拒绝请求(503), got %d", rec.Code)
 	}
 }
 

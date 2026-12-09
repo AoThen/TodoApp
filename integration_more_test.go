@@ -194,6 +194,26 @@ func TestImportCSV(t *testing.T) {
 	}
 }
 
+func TestImportInvalidFieldsSkipped(t *testing.T) {
+	cleanTables(t)
+	content := `[
+		{"title":"合法任务","status":"todo","priority":"high"},
+		{"title":"状态越界","status":"DONE","priority":"medium"},
+		{"title":"优先级越界","status":"todo","priority":"urgent"},
+		{"title":"坏日期","status":"todo","priority":"medium","due_at":"not-a-date"},
+		{"title":"","status":"todo","priority":"medium"}
+	]`
+	resp, out := importFile(t, userTok, "tasks.json", content, "json")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("含非法行的导入应 200（跳过非法行）, got %d %v", resp.StatusCode, out)
+	}
+	// 仅合法任务入库，非法枚举/坏日期/空标题均不得污染数据
+	_, list := doJSON(t, http.MethodGet, "/api/v1/tasks", userTok, nil)
+	if tasks, _ := dataMap(list)["tasks"].([]interface{}); len(tasks) != 1 {
+		t.Errorf("应仅入库 1 个合法任务, got %v", list)
+	}
+}
+
 func TestImportInvalidFormat(t *testing.T) {
 	cleanTables(t)
 	resp, _ := importFile(t, userTok, "tasks.json", `[{"title":"x"}]`, "xml")

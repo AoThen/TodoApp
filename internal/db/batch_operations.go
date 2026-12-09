@@ -39,19 +39,25 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 		return err
 	}
 
-	// 4. 恢复任务
+	// 4. 恢复任务（递增 server_version，使其他设备能识别为一次服务端变更：
+	// 否则它们用旧 client_version 同步时会命中"正常更新"分支静默覆盖，且不记冲突）
+	// WHERE 限定 user_id 与 is_deleted=1：防止越权改他人任务，并保证只影响仍处于删除态的行
 	now := time.Now().UTC()
 	title := taskJSONValue(taskData["title"])
 	description := taskJSONValue(taskData["description"])
 	status := taskJSONValue(taskData["status"])
 	priority := taskJSONValue(taskData["priority"])
 
-	_, err = DB.Exec(
-		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, updated_at=?, last_modified=? WHERE id=?",
-		title, description, status, priority, now, now, taskID,
+	res, err := DB.Exec(
+		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, server_version=server_version+1, updated_at=?, last_modified=? WHERE id=? AND user_id=? AND is_deleted=1",
+		title, description, status, priority, now, now, taskID, userID,
 	)
 	if err != nil {
 		return err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		// 任务不存在、已恢复或归属不符：按不存在处理，避免对不存在的数据反复恢复
+		return sql.ErrNoRows
 	}
 
 	// 5. 标记为已恢复

@@ -234,6 +234,35 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 	}
 }
 
+// 搜索词中的 LIKE 通配符按字面量处理，不能匹配全表
+func TestGetTasksFilteredSearchWildcards(t *testing.T) {
+	setupTestDB(t)
+	userID := int(createTestUser(t, "wildcard@test.com", "user"))
+	if _, err := CreateTask(userID, "wild-1", "普通任务"); err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+	if _, err := CreateTask(userID, "wild-2", "含%百分号任务"); err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+
+	// "%" 作为通配符时会命中全部任务；转义后仅命中含该字符的那条
+	_, total, err := GetTasksFiltered(userID, 1, 20, "", "", "%", "created_at", "desc")
+	if err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("搜索 %% 应仅命中含该字符的 1 条, got %d", total)
+	}
+
+	_, total, err = GetTasksFiltered(userID, 1, 20, "", "", "_", "created_at", "desc")
+	if err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	}
+	if total != 0 {
+		t.Errorf("搜索 _ 应命中 0 条, got %d", total)
+	}
+}
+
 // TestWritePathsBumpServerVersion 回归：REST 更新/软删必须递增 server_version，
 // 否则其他设备的 delta sync 命中"CV==oldVer 正常更新"分支静默覆盖且不记冲突
 func TestWritePathsBumpServerVersion(t *testing.T) {

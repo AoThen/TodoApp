@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"todoapp/internal/db"
 )
@@ -112,7 +113,9 @@ func TestAdminResetPasswordRevokesRefresh(t *testing.T) {
 		t.Fatalf("创建重置密码用户失败: %v", err)
 	}
 	uid := findUserIDByEmail(t, "resetpw@test.local")
-	_, cookie := loginWithRefresh(t, "resetpw@test.local")
+	oldAccess, cookie := loginWithRefresh(t, "resetpw@test.local")
+	// iat 为秒级，等待跨秒避免重置时间与签发时间落在同一秒导致边界歧义
+	time.Sleep(1100 * time.Millisecond)
 
 	resp, _ := doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/password", uid), adminTok, map[string]string{"new_password": "NewReset@2026x"})
 	if resp.StatusCode != http.StatusOK {
@@ -122,6 +125,18 @@ func TestAdminResetPasswordRevokesRefresh(t *testing.T) {
 	// 重置密码后旧 refresh token 应被撤销
 	if code, err := refreshWithCookie(cookie); err != nil || code != http.StatusUnauthorized {
 		t.Errorf("重置密码后旧 refresh 应失效(401), got %d err=%v", code, err)
+	}
+
+	// 重置密码后旧 access token 应立即失效（不能留下最长 15 分钟窗口）
+	accessReq, _ := http.NewRequest(http.MethodGet, testTS.URL+"/api/v1/tasks", nil)
+	accessReq.Header.Set("Authorization", "Bearer "+oldAccess)
+	accessResp, err := http.DefaultClient.Do(accessReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessResp.Body.Close()
+	if accessResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("重置密码后旧 access token 应失效(401), got %d", accessResp.StatusCode)
 	}
 
 	// 新密码可登录
@@ -195,6 +210,83 @@ func TestAdminDeleteLastAdminRejected(t *testing.T) {
 	resp, _ := doJSON(t, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%d", adminUID), adminTok, nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("删除最后一个管理员应 400, got %d", resp.StatusCode)
+	}
+}
+
+// TestAdminUpdateLastAdminRejected 回归：最后一名管理员禁止降级。
+// 历史实现 UpdateUser 无 adminCount 检查，把唯一 admin 降为 user 后系统失去管理入口
+// （删除路径有保护，更新路径遗漏，属已知遗漏缺陷）
+// firstAdminID 从 users 表按角色取管理员 id（不走脱敏后的列表接口）
+func firstAdminID(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	if err := db.DB.QueryRow("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").Scan(&id); err != nil {
+		t.Fatalf("查询管理员失败: %v", err)
+	}
+	return id
+}
+
+func TestAdminUpdateLastAdminRejected(t *testing.T) {
+	cleanTables(t)
+	adminUID := firstAdminID(t)
+	resp, _ := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/admin/users/%d", adminUID), adminTok,
+		map[string]string{"role": "user"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("降级最后一个管理员应 400, got %d", resp.StatusCode)
+	}
+
+	// 角色必须保持 admin：否则后续管理操作全部无法进行
+	var role string
+	if err := db.DB.QueryRow("SELECT role FROM users WHERE id = ?", adminUID).Scan(&role); err != nil {
+		t.Fatalf("查询角色失败: %v", err)
+	}
+	if role != "admin" {
+		t.Errorf("最后一个管理员角色不得被降级, got %q", role)
+	}
+}
+
+// TestAdminUpdateLastAdminEmailOnly 更新最后一名管理员的邮箱（非角色字段）不受限制
+func TestAdminUpdateLastAdminEmailOnly(t *testing.T) {
+	cleanTables(t)
+	adminUID := firstAdminID(t)
+	t.Cleanup(func() {
+		_, _ = db.DB.Exec("UPDATE users SET email = 'admin@test.local' WHERE id = ?", adminUID)
+	})
+	resp, out := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/admin/users/%d", adminUID), adminTok,
+		map[string]string{"email": "admin.renamed@test.local"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("仅更新邮箱应 200, got %d %v", resp.StatusCode, out)
+	}
+	var role string
+	if err := db.DB.QueryRow("SELECT role FROM users WHERE id = ?", adminUID).Scan(&role); err != nil {
+		t.Fatalf("查询角色失败: %v", err)
+	}
+	if role != "admin" {
+		t.Errorf("更新邮箱不得影响角色, got %q", role)
+	}
+}
+
+// TestAdminUpdateUserDemotionAllowedWhenOtherAdminsExist 有多名管理员时允许降级
+func TestAdminUpdateUserDemotionAllowedWhenOtherAdminsExist(t *testing.T) {
+	cleanTables(t)
+	if _, err := db.CreateUser("admin2@test.local", testPassword, "admin"); err != nil {
+		t.Fatalf("创建第二名管理员失败: %v", err)
+	}
+	var secondAdminUID int64
+	if err := db.DB.QueryRow("SELECT id FROM users WHERE email = 'admin2@test.local'").Scan(&secondAdminUID); err != nil {
+		t.Fatalf("查询第二名管理员失败: %v", err)
+	}
+	resp, _ := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/admin/users/%d", secondAdminUID), adminTok,
+		map[string]string{"role": "user"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("存在其他管理员时应允许降级, got %d", resp.StatusCode)
+	}
+	role, err := db.GetUserRole(fmt.Sprintf("%d", secondAdminUID))
+	if err != nil {
+		t.Fatalf("查询角色失败: %v", err)
+	}
+	if role != "user" {
+		t.Errorf("降级后角色应为 user, got %q", role)
 	}
 }
 

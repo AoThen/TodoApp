@@ -333,6 +333,11 @@ func handleBatchDeleteTasks(w http.ResponseWriter, r *http.Request, wsHub *wscli
 		response.ErrorResponse(w, "未选择要删除的任务", http.StatusBadRequest)
 		return
 	}
+	// 限制单次批量条数：无上限的超大请求会长时间占用写锁并撑起 SQL 参数
+	if len(req.TaskIDs) > 500 {
+		response.ErrorResponse(w, "单次最多删除500个任务", http.StatusBadRequest)
+		return
+	}
 
 	// 批量软删除任务
 	count, err := db.BatchDeleteTasks(userID, req.TaskIDs)

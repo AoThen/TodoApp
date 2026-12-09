@@ -161,6 +161,20 @@ func TestRestoreDeletedTaskFlow(t *testing.T) {
 	if dataMap(out)["status"] != "restored" {
 		t.Fatalf("restore 应返回 restored, got %v", out)
 	}
+	// 恢复必须递增 server_version：否则其他设备用旧 client_version 同步时会静默覆盖
+	var serverVersion int
+	var isDeleted bool
+	if err := db.DB.QueryRow("SELECT server_version, is_deleted FROM tasks WHERE id=?", id).
+		Scan(&serverVersion, &isDeleted); err != nil {
+		t.Fatalf("查询任务失败: %v", err)
+	}
+	if isDeleted {
+		t.Error("恢复后 is_deleted 应为 0")
+	}
+	// 创建 ver=1 → 删除 ver=2 → 恢复 ver=3
+	if serverVersion < 3 {
+		t.Errorf("恢复应递增 server_version(≥3), got %d", serverVersion)
+	}
 	resp, _ = doJSON(t, http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d", id), userTok, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("恢复后任务应可见, got %d", resp.StatusCode)

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -138,9 +140,17 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 账户被锁定时拒绝换发令牌，避免锁定期间继续获得访问凭证
-	// 刷新令牌 claims 不含邮箱，按用户 ID 校验锁定状态
-	if locked, lockedUntil, lerr := db.IsAccountLockedByUserID(claims.UserID); lerr == nil && locked {
+	// 账户被锁定时拒绝换发令牌，避免锁定期间继续获得访问凭证。
+	// 查询失败必须拒绝（fail-closed）：否则数据库抖动时锁定状态被跳过，锁定形同虚设
+	locked, lockedUntil, lerr := db.IsAccountLockedByUserID(claims.UserID)
+	if lerr != nil {
+		// 用户不存在（已删除）不是"查询失败"：旧 refresh token 应正常返回 401
+		if !errors.Is(lerr, sql.ErrNoRows) {
+			log.Printf("查询账户锁定状态失败: %v", lerr)
+			response.ErrorResponse(w, "暂时无法验证账户状态，请稍后重试", http.StatusServiceUnavailable)
+			return
+		}
+	} else if locked {
 		response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
 		return
 	}
@@ -169,7 +179,11 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	expiresAt := time.Now().Add(refreshTokenDuration)
 	if err := db.SaveRefreshToken(claims.UserID, newRefresh, expiresAt); err != nil {
+		// 旧令牌已被 ConsumeRefreshToken 撤销，若此时仍下发新 access token，
+		// 用户会在 15 分钟后陷入"有 access 但无法续期"的静默失效状态
 		log.Printf("保存刷新令牌失败: %v", err)
+		response.ErrorResponse(w, "刷新失败，请重新登录", http.StatusInternalServerError)
+		return
 	}
 
 	isSecure := os.Getenv("ENVIRONMENT") == "production"

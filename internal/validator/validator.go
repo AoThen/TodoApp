@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // IsValidEmail 使用正则表达式验证邮箱格式
@@ -55,9 +56,10 @@ func IsValidUserID(userID string) bool {
 	return userIDRegex.MatchString(userID)
 }
 
-// IsValidTaskTitle 验证任务标题
+// IsValidTaskTitle 验证任务标题（按 Unicode 字符计：中文 200 字与英文 200 字母等长）
 func IsValidTaskTitle(title string) bool {
-	if len(title) < 1 || len(title) > 200 {
+	length := utf8.RuneCountInString(title)
+	if length < 1 || length > 200 {
 		return false
 	}
 	return true

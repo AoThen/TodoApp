@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -72,6 +73,13 @@ func TestIsValidTaskTitle(t *testing.T) {
 	}
 	if IsValidTaskTitle(string(long)) {
 		t.Error("超过200字符的标题应失败")
+	}
+	// 按字符计：中文 200 字应通过（历史按字节计会在约 67 字时误判超长）
+	if !IsValidTaskTitle(strings.Repeat("中", 200)) {
+		t.Error("200 个中文字符应通过")
+	}
+	if IsValidTaskTitle(strings.Repeat("中", 201)) {
+		t.Error("201 个中文字符应失败")
 	}
 }
 

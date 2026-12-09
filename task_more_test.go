@@ -69,6 +69,20 @@ func TestBatchDeletePartialMissing(t *testing.T) {
 	}
 }
 
+func TestBatchDeleteLimit(t *testing.T) {
+	cleanTables(t)
+	ids := make([]int64, 501)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	resp, out := doJSON(t, http.MethodDelete, "/api/v1/tasks/batch", userTok, map[string]interface{}{
+		"task_ids": ids,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("超过500条应 400, got %d %v", resp.StatusCode, out)
+	}
+}
+
 func TestTasksPaginationBoundaries(t *testing.T) {
 	cleanTables(t)
 	for i := 1; i <= 3; i++ {

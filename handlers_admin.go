@@ -163,6 +163,11 @@ func handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.UpdateUser(userID, newEmail, newRole); err != nil {
+		// 最后一名管理员禁止降级：否则系统失去管理入口（与删除路径保护对称）
+		if strings.Contains(err.Error(), "最后一个管理员") {
+			response.ErrorResponse(w, "无法降级系统最后一个管理员，请先创建新的管理员", http.StatusBadRequest)
+			return
+		}
 		response.ErrorResponse(w, "更新用户失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}

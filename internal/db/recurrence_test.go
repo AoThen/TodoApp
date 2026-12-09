@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -270,9 +271,9 @@ func TestUpdateTaskWithVersionExtraFields(t *testing.T) {
 		t.Fatalf("初始化失败: %v", err)
 	}
 
-	// extra 携带 sort_order 与 recurrence_type：应更新
+	// extra 携带 sort_order 与 recurrence_type：应更新（oldVer=0 不启用乐观锁，本测试只关注 extra 语义）
 	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, 2,
-		&TaskExtraFields{SortOrder: f64Ptr(42.5), RecurrenceType: strPtr(RecurrenceWeekly)}); err != nil {
+		&TaskExtraFields{SortOrder: f64Ptr(42.5), RecurrenceType: strPtr(RecurrenceWeekly)}, 0); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
 	var sortOrder float64
@@ -289,7 +290,7 @@ func TestUpdateTaskWithVersionExtraFields(t *testing.T) {
 
 	// extra 为空指针字段：不更新（保持原值）
 	if err := UpdateTaskWithVersion(DB, userID, taskID, "扩展字段任务", "", "todo", "high", nil, 3,
-		&TaskExtraFields{}); err != nil {
+		&TaskExtraFields{}, 0); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
 	if err := DB.QueryRow(
@@ -299,6 +300,39 @@ func TestUpdateTaskWithVersionExtraFields(t *testing.T) {
 	}
 	if sortOrder != 42.5 || rule != RecurrenceWeekly {
 		t.Errorf("空 extra 指针误清了字段: sort_order=%v rule=%s", sortOrder, rule)
+	}
+}
+
+// TestUpdateTaskWithVersionCAS 验证乐观锁：oldVer 不匹配时拒绝更新并返回 ErrConflict
+func TestUpdateTaskWithVersionCAS(t *testing.T) {
+	setupTestDB(t)
+	userID := int(createTestUser(t, "[EMAIL_5]", "user"))
+
+	taskID, _ := CreateTask(userID, "local-cas", "CAS 任务")
+
+	// 第一次更新：oldVer=1 匹配（CreateTask 写入 server_version=1）
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "第一版", "", "todo", "high", nil, 2, nil, 1); err != nil {
+		t.Fatalf("oldVer 匹配时应更新成功: %v", err)
+	}
+
+	// 第二次更新故意带过期 oldVer=1（实际已升到 2）：应返回 ErrConflict 且不修改数据
+	err := UpdateTaskWithVersion(DB, userID, taskID, "第二版", "", "done", "high", nil, 3, nil, 1)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("oldVer 过期应返回 ErrConflict, got %v", err)
+	}
+	var title, status string
+	var serverVersion int
+	if err := DB.QueryRow("SELECT title, status, server_version FROM tasks WHERE id=?", taskID).
+		Scan(&title, &status, &serverVersion); err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	if title != "第一版" || status != "todo" || serverVersion != 2 {
+		t.Errorf("CAS 拒绝后数据不得被修改: title=%s status=%s ver=%d", title, status, serverVersion)
+	}
+
+	// oldVer=0 表示不启用乐观锁（内部调用方不感知版本的场景）
+	if err := UpdateTaskWithVersion(DB, userID, taskID, "珂通匹配", "", "todo", "low", nil, 9, nil, 0); err != nil {
+		t.Fatalf("oldVer=0 应无条件更新: %v", err)
 	}
 }
 
