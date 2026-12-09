@@ -89,7 +89,8 @@ class ConflictListViewModel @Inject constructor(
                                 conflictDao.deleteConflict(conflict.id)
                                 onDone()
                             }
-                            is Result.Error -> {
+                            else -> {
+                                // Error（应用失败）或 Loading（实际不会返回）：保留冲突记录供重试
                                 onError("应用服务器版本失败")
                             }
                         }
