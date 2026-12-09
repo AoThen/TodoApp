@@ -6,6 +6,7 @@ vi.mock('./services/indexedDB', () => ({
   indexedDBService: {
     init: vi.fn(async () => undefined),
     getTaskByLocalId: vi.fn(async () => undefined),
+    getTasksByUser: vi.fn(async () => []),
     getPendingDeltas: vi.fn(async () => []),
     clearDelta: vi.fn(async () => undefined),
     updateDelta: vi.fn(async () => undefined),
@@ -16,6 +17,8 @@ vi.mock('./services/indexedDB', () => ({
     clearAllDeltas: vi.fn(async () => undefined),
     clearAllConflicts: vi.fn(async () => undefined),
     clearDeltasByLocalIds: vi.fn(async () => undefined),
+    clearDeltasByTask: vi.fn(async () => undefined),
+    upsertTask: vi.fn(async () => undefined),
     clearAllLocalData: vi.fn(async () => undefined),
     hasLocalData: vi.fn(async () => false),
   },
@@ -159,6 +162,78 @@ describe('App 登录守卫', () => {
     confirmSpy.mockRestore();
   });
 
+  it('服务端本页为空且有未同步增量时，保留本地回读避免白屏', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    // 服务端无任何任务，但本地有一条离线新建未上报
+    vi.mocked(apiService.getTasks).mockResolvedValue({
+      tasks: [],
+      pagination: { page: 1, pages: 0, total: 0 },
+    } as never);
+    vi.mocked(indexedDBService.getTasksByUser).mockResolvedValue([
+      {
+        local_id: 'l-offline',
+        server_id: 0,
+        user_id: 'current-user',
+        server_version: 0,
+        title: '本地离线任务',
+        description: '',
+        status: 'todo',
+        priority: 'medium',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        is_deleted: false,
+        last_modified: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([
+      { id: 1, local_id: 'l-offline', op: 'insert', payload: { local_id: 'l-offline', title: '本地离线任务' }, client_version: 0, timestamp: 't' },
+    ]);
+    localStorage.setItem('access_token', 'token-empty-page');
+    render(<App />);
+
+    // 本地回读渲染的任务不应被服务端空列表抹掉
+    expect(await screen.findByText('本地离线任务')).toBeInTheDocument();
+    // 恢复默认 mock，避免污染后续测试（clearAllMocks 不清 mockResolvedValue 实现）
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([]);
+    vi.mocked(indexedDBService.getTasksByUser).mockResolvedValue([]);
+  });
+
+  it('服务端本页为空且无未同步增量时，本地回读被清空', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.getTasks).mockResolvedValue({
+      tasks: [],
+      pagination: { page: 1, pages: 0, total: 0 },
+    } as never);
+    vi.mocked(indexedDBService.getTasksByUser).mockResolvedValue([
+      {
+        local_id: 'l-stale',
+        server_id: 0,
+        user_id: 'current-user',
+        server_version: 0,
+        title: '陈旧本地任务',
+        description: '',
+        status: 'todo',
+        priority: 'medium',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        is_deleted: false,
+        last_modified: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([]);
+    localStorage.setItem('access_token', 'token-empty-page-2');
+    render(<App />);
+
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('陈旧本地任务')).not.toBeInTheDocument();
+    });
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([]);
+    vi.mocked(indexedDBService.getTasksByUser).mockResolvedValue([]);
+  });
+
   it('已登录用户登出后回到登录页', async () => {
     const { apiService } = await import('./services/api');
     // 真实 logout 会在 finally 中清除本地令牌，mock 同步该副作用
@@ -207,7 +282,7 @@ describe('App 登录守卫', () => {
     vi.mocked(apiService.logout).mockImplementation(async () => {
       localStorage.removeItem('access_token');
     });
-    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValueOnce([
+    vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([
       { id: 1, local_id: 'l-pending', op: 'update', payload: { title: 'x' }, timestamp: 0 } as never,
     ]);
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -228,6 +303,8 @@ describe('App 登录守卫', () => {
     expect(vi.mocked(syncManager.startAutoSync)).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem('user_email')).toBe('u@t.local');
     confirmSpy.mockRestore();
+    // 恢复默认 mock（clearAllMocks 不清 mockResolvedValue 实现），避免污染后续测试
+    vi.mocked(indexedDBService.getPendingDeltas).mockImplementation(async () => []);
   });
   it('登出前存在未同步增量且用户确认：清理本地数据并移除归属标记', async () => {
     const { apiService } = await import('./services/api');

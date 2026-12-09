@@ -169,6 +169,18 @@ describe('apiService', () => {
     expect(getClient().delete).toHaveBeenCalledWith('/tasks/1');
   });
 
+  it('getTask：服务端主键 id 映射为本地模型 server_id', async () => {
+    getClient().get.mockResolvedValueOnce({
+      data: { id: 42, local_id: 'l-1', title: 't', status: 'todo', priority: 'high', server_version: 3 },
+    });
+
+    const task = await apiService.getTask(42);
+
+    expect(getClient().get).toHaveBeenCalledWith('/tasks/42');
+    expect(task).toMatchObject({ server_id: 42, title: 't', server_version: 3 });
+    expect((task as unknown as Record<string, unknown>).id).toBeUndefined();
+  });
+
   it('sync：提交增量变更并返回同步结果', async () => {
     getClient().post.mockResolvedValueOnce({ data: { server_changes: [], client_changes: [], last_sync_at: 'x' } });
 
@@ -337,6 +349,27 @@ describe('apiService', () => {
     await expect(responseRejected()(error)).rejects.toBe(rerr);
     expect(localStorage.getItem('access_token')).toBeNull();
     expect(window.location.href).toBe('/login');
+  });
+
+  it('401 业务请求：并发刷新共享同一次请求，不重复调用刷新接口', async () => {
+    localStorage.setItem('access_token', 'stale');
+    let resolveRefresh!: (v: { data: { access_token: string; expires_in: number } }) => void;
+    getClient().post.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+
+    const makeErr = (): any => ({
+      config: { url: '/tasks', headers: {} },
+      response: { status: 401 },
+      message: 'unauthorized',
+    });
+
+    const first = responseRejected()(makeErr());
+    const second = responseRejected()(makeErr());
+    await new Promise(r => setTimeout(r, 0));
+    expect(getClient().post).toHaveBeenCalledTimes(1);
+
+    resolveRefresh({ data: { access_token: 'fresh-token', expires_in: 3600 } });
+    await Promise.all([first, second]);
+    expect(localStorage.getItem('access_token')).toBe('fresh-token');
   });
 
   it('非 401 错误：开发模式下记录日志并原样抛出', async () => {

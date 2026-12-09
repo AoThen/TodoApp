@@ -86,6 +86,17 @@ describe('websocketService', () => {
     expect(ws.url).toBe('ws://localhost:3000/ws?token=tok-1&encryption=true');
   });
 
+  it('重复 connect 先断开旧连接，避免两个 socket 并存', async () => {
+    await websocketService.connect('tok-old', true);
+    const first = MockWebSocket.instances[0];
+    expect(first.readyState).toBe(MockWebSocket.OPEN);
+
+    await websocketService.connect('tok-new', true);
+    const second = MockWebSocket.instances[1];
+    expect(first.readyState).toBe(MockWebSocket.CLOSED);
+    expect(second.url).toContain('token=tok-new');
+  });
+
   it('非加密模式 URL 不携带 encryption=true', async () => {
     await websocketService.connect('tok-2', false);
     const ws = MockWebSocket.instances[0];

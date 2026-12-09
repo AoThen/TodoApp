@@ -1,5 +1,7 @@
 import { indexedDBService, Task, DeltaChange, Conflict } from './indexedDB';
 import { apiService } from './api';
+import { safeStorage } from '../utils/safeStorage';
+import { makeUniqueId } from '../utils/uniqueId';
 
 type ConflictCallback = (conflicts: Conflict[]) => void;
 
@@ -39,18 +41,16 @@ class SyncManager {
 
     // 未持有访问令牌时不发起同步：登录页或被动登出后保留的本地数据若强行上报，
     // 会触发 401 强制登出跳转，形成整页刷新循环
-    if (!localStorage.getItem('access_token')) {
+    if (!safeStorage.get('access_token')) {
       return;
     }
 
     this.syncInProgress = true;
     try {
       const pendingDeltas = await indexedDBService.getPendingDeltas();
-      if (pendingDeltas.length === 0) {
-        console.log('没有待同步的更改');
-        return;
-      }
 
+      // 即使没有本地待发变更，也要带着 last_sync_at 拉取其他设备产生的服务端变更，
+      // 避免被动设备（只看不改）永远收不到同步过来的新任务
       const syncMeta = await indexedDBService.getSyncMeta('current-user');
       const lastSyncAt = syncMeta?.last_sync_at || new Date(0).toISOString();
 
@@ -82,7 +82,9 @@ class SyncManager {
               try {
                 await indexedDBService.updateTask(taskLocalId, {
                   server_id: clientChange.server_id,
-                  server_version: 1,
+                  // 幂等重发回执携带既有任务当前版本（可能 >1）；硬编码 1 会把本地版本
+                  // 打回，导致后续 update 的 CV 永远失配、反复产生虚假冲突
+                  server_version: clientChange.server_version ?? 1,
                 });
               } catch {
                 // 本地任务已不存在（如撤销），跳过回写
@@ -140,7 +142,7 @@ class SyncManager {
     payload: Record<string, unknown>,
     clientVersion: number
   ): Promise<void> {
-    const localId = `${op}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const localId = makeUniqueId(op);
 
     await indexedDBService.enqueueDelta({
       local_id: localId,

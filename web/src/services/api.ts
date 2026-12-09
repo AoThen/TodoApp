@@ -1,6 +1,7 @@
 import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { Task, DeltaChange } from './indexedDB';
 
+import { safeStorage } from '../utils/safeStorage';
 // 默认同源相对路径：Go 静态托管 / Vite dev 代理 / Nginx 反代下均指向当前站点，
 // 避免把 localhost 烧进生产构建；分离部署时显式设置 VITE_API_URL 覆盖
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
@@ -74,14 +75,19 @@ class ApiService {
           }
 
           try {
+            // 并发 401 时所有等待者共享同一次刷新；
+            // 只有创建者负责清理引用，避免某个等待者提前置 null 导致重复刷新
             if (!this.refreshPromise) {
-              this.refreshPromise = this.performTokenRefresh();
+              const refresh = this.performTokenRefresh();
+              this.refreshPromise = refresh;
+              void refresh.finally(() => {
+                if (this.refreshPromise === refresh) this.refreshPromise = null;
+              }).catch(() => { /* 拒绝由下方 await 统一处理 */ });
             }
 
             await this.refreshPromise;
-            this.refreshPromise = null;
 
-            const newToken = localStorage.getItem('access_token');
+            const newToken = safeStorage.get('access_token');
             if (newToken) {
               originalRequest.headers = {
                 ...(originalRequest.headers as Record<string, string>),
@@ -91,7 +97,6 @@ class ApiService {
 
             return this.client(originalRequest as AxiosRequestConfig);
           } catch (refreshError) {
-            this.refreshPromise = null;
             // 仅服务端明确拒绝(401/403/423)时登出;瞬态错误保留会话,避免弱网强制登出
             if (isAuthRejection(refreshError)) {
               this.forceLogout();
@@ -114,19 +119,16 @@ class ApiService {
   }
 
   private getAccessToken(): string | null {
-    const token = localStorage.getItem('access_token');
+    const token = safeStorage.get('access_token');
     return token || null;
   }
 
   private getRefreshToken(): string | null {
-    return localStorage.getItem('refresh_token');
+    return safeStorage.get('refresh_token');
   }
 
   private clearTokens(): void {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('token_expires_at');
-    sessionStorage.clear();
+    safeStorage.clearAppSession();
   }
 
   // 强制登出（被动 401）：仅清凭据并跳转登录页，本地任务数据保留——
@@ -154,9 +156,9 @@ class ApiService {
         throw new Error('No tokens received');
       }
 
-      localStorage.setItem('access_token', access_token);
-      localStorage.removeItem('refresh_token');
-      localStorage.setItem('token_expires_at', String(Date.now() + expires_in * 1000));
+      safeStorage.set('access_token', access_token);
+      safeStorage.remove('refresh_token');
+      safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
 
       return { access_token, expires_in };
     } catch (error) {
@@ -183,9 +185,9 @@ class ApiService {
         throw new Error('No access token received from refresh');
       }
 
-      localStorage.setItem('access_token', access_token);
-      localStorage.removeItem('refresh_token');
-      localStorage.setItem('token_expires_at', String(Date.now() + expires_in * 1000));
+      safeStorage.set('access_token', access_token);
+      safeStorage.remove('refresh_token');
+      safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
     } catch (error) {
       // 仅服务端明确拒绝时清理令牌;瞬态错误保留会话,交由上层重试
       if (isAuthRejection(error)) {
@@ -209,7 +211,7 @@ class ApiService {
   }
 
   isTokenExpired(): boolean {
-    const expiresAt = localStorage.getItem('token_expires_at');
+    const expiresAt = safeStorage.get('token_expires_at');
     if (!expiresAt) return true;
     return Date.now() > parseInt(expiresAt, 10);
   }
@@ -245,6 +247,18 @@ class ApiService {
     await this.client.delete(`/tasks/${id}`);
   }
 
+  /** 获取单个任务（冲突解决"使用服务器版本"时拉取最新内容覆盖本地）。
+   *  服务端 DTO 主键为 id，本地模型为 server_id，在此完成映射 */
+  async getTask(id: number): Promise<Task> {
+    const response = await this.client.get<Record<string, unknown>>(`/tasks/${id}`);
+    const raw = response.data;
+    const { id: serverId, ...rest } = raw as { id?: number };
+    return {
+      ...rest,
+      server_id: serverId ?? id,
+    } as unknown as Task;
+  }
+
   // Sync operations
   async sync(lastSyncAt: string, changes: DeltaChange[]): Promise<{
     server_changes: Array<{
@@ -258,6 +272,10 @@ class ApiService {
       local_id: string;
       server_id: number;
       op: string;
+      /** 拒绝原因：validation_error / not_found / already_deleted / missing_id / duplicate_insert / version_conflict */
+      reason?: string;
+      /** insert 回执携带任务当前版本号（幂等重发时可能 >1），客户端回写本地版本必须用它 */
+      server_version?: number;
     }>;
     last_sync_at: string;
     conflicts: Array<{

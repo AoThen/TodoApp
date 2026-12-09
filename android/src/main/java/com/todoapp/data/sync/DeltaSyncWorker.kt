@@ -14,6 +14,7 @@ import com.todoapp.config.AppConfig
 import com.todoapp.config.SyncConfig
 import com.todoapp.utils.DateTimeUtils
 import com.todoapp.utils.JwtUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -129,11 +130,15 @@ class DeltaSyncWorker(
                 }
             }
 
-            if (staleDeltas.isNotEmpty()) {
-                staleDeltas.forEach { database.deltaQueueDao().deleteDelta(it.id) }
-            }
             if (changes.isEmpty()) {
-                // 没有可上传的变更（全部延迟或已被清理）：不发起空同步，与“队列为空则跳过”的原行为一致
+                // 没有可上传的变更（全部为滞留项）：在事务内清理滞留 delta 后返回。
+                // 清理必须在确认无需上传之后，不能放在网络请求之前——
+                // 否则请求失败重试时这些 delta 已被删除，数据无法恢复
+                if (staleDeltas.isNotEmpty()) {
+                    database.withTransaction {
+                        staleDeltas.forEach { database.deltaQueueDao().deleteDelta(it.id) }
+                    }
+                }
                 return@withContext Result.success()
             }
 
@@ -153,6 +158,10 @@ class DeltaSyncWorker(
             // 以下变更落库整体包裹在单个事务中：客户端回执清理 + 服务端变更应用 + 冲突记录 +
             // 同步元数据写入必须原子生效；中途异常整体回滚，下一轮重试可干净重放
             database.withTransaction {
+                // 滞留 delta（重复 insert / 本地任务已不存在 / 未知操作）在同步成功后才清理，
+                // 与回执处理同一事务：请求失败时保持原样，下一轮可重新判定
+                staleDeltas.forEach { database.deltaQueueDao().deleteDelta(it.id) }
+
                 for (clientChange in syncResponse.clientChanges) {
                     val localTask = database.taskDao().getTaskByLocalId(clientChange.localId)
                     when (clientChange.op) {
@@ -169,16 +178,18 @@ class DeltaSyncWorker(
                             database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "delete")
                         }
                         "update" -> {
-                            if (clientChange.serverId > 0) {
+                            if (clientChange.serverId > 0 && clientChange.reason != "version_conflict") {
+                                // 正常回执或校验拒绝（validation_error）：服务端已给出裁决，清除待发 delta。
+                                // version_conflict 除外：服务端因并发修改拒绝了本次编辑，
+                                // 保留 delta 下一轮重发（届时按 CV 失配走智能合并，编辑不丢）
                                 database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "update")
-                            } else if (localTask != null && localTask.serverId != null) {
-                                // 服务端已找不到该任务（可能被硬删）：本地同步软删并清理 delta
+                            } else if (clientChange.reason == "not_found" && localTask != null && localTask.serverId != null) {
+                                // 服务端返回 reason=not_found：任务已硬删，本地同步软删并清理 delta
                                 database.taskDao().softDeleteTask(localTask.id, DateTimeUtils.getCurrentTimestamp())
                                 database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "update")
                             }
-                            // 其余情况（本地任务尚未同步却收到 update 回执；正常流程中未同步任务的
-                            // update 在上传组装阶段必被延迟，不会与服务端产生交互）：保留 delta，
-                            // 下一轮按延迟策略重发，避免丢编辑。属防御性兜底。
+                            // missing_id / validation_error（本地任务尚未同步却收到 update 回执）：
+                            // 保留 delta，下一轮按延迟策略重发，避免丢编辑。属防御性兜底。
                         }
                     }
                 }
@@ -289,6 +300,10 @@ class DeltaSyncWorker(
             }
 
             Result.success()
+        } catch (e: CancellationException) {
+            // 取消是 WorkManager 的正常协作信号（如用户登出/任务被替换），
+            // 不能被当成同步失败重试，否则会与新的同步任务互相顶替
+            throw e
         } catch (e: Exception) {
             if (runAttemptCount < 3) {
                 Result.retry()

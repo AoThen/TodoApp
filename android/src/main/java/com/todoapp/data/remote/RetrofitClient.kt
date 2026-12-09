@@ -289,6 +289,8 @@ object RetrofitClient {
         // 切换服务端后旧会话凭据与 Cookie 均失效，一并清理
         cachedPrefs = null
         cookieJar?.clear()
+        // 磁盘持久化的访问令牌通过 clearToken(context) 由调用方清除
+        // （本方法无 Context；PairingViewModel 在扫码配对路径显式调用）
     }
 
     fun getBaseUrl(): String {

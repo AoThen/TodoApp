@@ -116,16 +116,46 @@ describe('indexedDBService', () => {
     expect(await indexedDBService.getPendingDeltas()).toHaveLength(0);
   });
 
-  it('clearDeltasByLocalIds 只清理指定任务的增量，保留其他任务', async () => {
-    await indexedDBService.enqueueDelta({ local_id: 'a-1', op: 'update', payload: {}, client_version: 1 });
-    await indexedDBService.enqueueDelta({ local_id: 'b-1', op: 'update', payload: {}, client_version: 1 });
-    await indexedDBService.enqueueDelta({ local_id: 'c-1', op: 'update', payload: {}, client_version: 1 });
+  it('clearDeltasByTask 按 insert.local_id / update.server_id 双维度清理', async () => {
+    // insert 增量的 payload.local_id 指向任务本地 ID
+    await indexedDBService.enqueueDelta({
+      local_id: 'q-insert-a', op: 'insert', payload: { local_id: 'task-a', title: 'A' }, client_version: 0,
+    });
+    // update 增量的 payload.id 指向服务端 ID
+    await indexedDBService.enqueueDelta({
+      local_id: 'q-update-b', op: 'update', payload: { id: 42, title: 'B2' }, client_version: 1,
+    });
+    await indexedDBService.enqueueDelta({
+      local_id: 'q-update-c', op: 'update', payload: { id: 43, title: 'C' }, client_version: 1,
+    });
+
+    await indexedDBService.clearDeltasByTask({ localIds: ['task-a'], serverIds: [42] });
+
+    const pending = await indexedDBService.getPendingDeltas();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].local_id).toBe('q-update-c');
+
+    await indexedDBService.clearAllDeltas();
+  });
+
+  it('clearDeltasByTask 空目标不动队列', async () => {
+    await indexedDBService.enqueueDelta({ local_id: 'x-1', op: 'update', payload: { id: 7 }, client_version: 1 });
+    await indexedDBService.clearDeltasByTask({});
+    await indexedDBService.clearDeltasByTask({ localIds: [], serverIds: [] });
+    expect(await indexedDBService.getPendingDeltas()).toHaveLength(1);
+    await indexedDBService.clearAllDeltas();
+  });
+
+  it('clearDeltasByLocalIds 兼容旧调用：按 payload.local_id 清理 insert 增量', async () => {
+    await indexedDBService.enqueueDelta({ local_id: 'q1', op: 'insert', payload: { local_id: 'a-1' }, client_version: 0 });
+    await indexedDBService.enqueueDelta({ local_id: 'q2', op: 'insert', payload: { local_id: 'b-1' }, client_version: 0 });
+    await indexedDBService.enqueueDelta({ local_id: 'q3', op: 'insert', payload: { local_id: 'c-1' }, client_version: 0 });
 
     await indexedDBService.clearDeltasByLocalIds(['a-1', 'c-1']);
 
     const pending = await indexedDBService.getPendingDeltas();
     expect(pending).toHaveLength(1);
-    expect(pending[0].local_id).toBe('b-1');
+    expect(pending[0].local_id).toBe('q2');
 
     await indexedDBService.clearAllDeltas();
   });

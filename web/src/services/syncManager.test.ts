@@ -43,9 +43,15 @@ describe('syncManager', () => {
     localStorage.removeItem('access_token');
   });
 
-  it('无待同步增量时不调用服务端', async () => {
+  it('无待同步增量时也调用服务端拉取其他设备变更', async () => {
+    mockedDb.getSyncMeta.mockResolvedValue({ user_id: 'current-user', last_sync_at: '2026-01-01T12:00:00Z', last_server_version: 0 });
     await syncManager.sync();
-    expect(mockedSync).not.toHaveBeenCalled();
+    expect(mockedSync).toHaveBeenCalledWith('2026-01-01T12:00:00Z', []);
+  });
+
+  it('空队列且无同步位点时以纪元时间拉取', async () => {
+    await syncManager.sync();
+    expect(mockedSync).toHaveBeenCalledWith(new Date(0).toISOString(), []);
   });
 
   it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {

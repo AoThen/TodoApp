@@ -166,7 +166,10 @@ data class ServerChange(
 data class ClientChange(
     @SerializedName("local_id") val localId: String,
     @SerializedName("server_id") val serverId: Long,
-    @SerializedName("op") val op: String
+    @SerializedName("op") val op: String,
+    // 拒绝原因：validation_error=内容校验失败，not_found=任务不存在，
+    // already_deleted=已软删，missing_id=payload 缺服务端ID（insert 未确认即产生 update）
+    @SerializedName("reason") val reason: String? = null
 )
 
 data class Conflict(

@@ -1,4 +1,5 @@
 import { encrypt as cryptoEncrypt, decrypt as cryptoDecrypt } from '../utils/crypto';
+import { safeStorage } from '../utils/safeStorage';
 
 const PING_INTERVAL = 30000;
 const RECONNECT_DELAY_BASE = 1000;
@@ -33,6 +34,11 @@ class WebSocketService {
   private handshakeAttempts: number = 0;
 
   async connect(token: string, enableEncryption: boolean = true, isReconnect: boolean = false, deviceId?: string): Promise<void> {
+    // connect() 可能在外层已被调用（如令牌刷新后重连）：先关闭旧连接，
+    // 避免两个 socket 同时收发导致消息重复与资源泄漏
+    if (!isReconnect && this.ws) {
+      this.disconnect();
+    }
     this.token = token;
     if (deviceId) {
       this.deviceId = deviceId;
@@ -247,7 +253,7 @@ class WebSocketService {
 
       this.reconnectTimer = window.setTimeout(() => {
         // 重连时读取最新 access_token：断线期间可能已刷新令牌，复用旧 token 会持续 401
-        const latestToken = localStorage.getItem('access_token') || this.token;
+        const latestToken = safeStorage.get('access_token') || this.token;
         if (latestToken) {
           this.connect(latestToken, this.encryptionEnabled, true);
         }

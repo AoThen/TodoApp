@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { apiService } from '../services/api';
 import { ensureDeviceKey } from '../services/deviceKey';
@@ -37,6 +37,12 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
   const [loading, setLoading] = useState<boolean>(false);
   const [paired, setPaired] = useState<boolean>(false);
   const [showRefreshConfirm, setShowRefreshConfirm] = useState<boolean>(false);
+  // 集中管理延迟提示定时器：组件卸载后 setState 会触发 React 警告
+  const timersRef = useRef<number[]>([]);
+  const schedule = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms);
+    timersRef.current.push(id);
+  };
 
   useEffect(() => {
     // 同源部署（未配置 VITE_API_URL）：服务器地址取当前访问 origin，
@@ -49,6 +55,11 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
     initPairingFlow(baseUrl);
 
     loadDevices();
+
+    return () => {
+      timersRef.current.forEach(id => window.clearTimeout(id));
+      timersRef.current = [];
+    };
   }, []);
 
   const initPairingFlow = async (baseUrl: string) => {
@@ -104,13 +115,13 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
   const handleCopyKey = () => {
     navigator.clipboard.writeText(key);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    schedule(() => setCopied(false), 2000);
   };
 
   const handleRefreshKey = async () => {
     if (!showRefreshConfirm) {
       setShowRefreshConfirm(true);
-      setTimeout(() => setShowRefreshConfirm(false), 5000);
+      schedule(() => setShowRefreshConfirm(false), 5000);
       return;
     }
 
@@ -124,7 +135,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       setQrData(buildPairingData(pairingInfo, serverUrl));
 
       setSuccess('二维码已刷新');
-      setTimeout(() => setSuccess(''), 3000);
+      schedule(() => setSuccess(''), 3000);
 
       setShowRefreshConfirm(false);
       loadDevices();
@@ -144,7 +155,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       setLoading(true);
       const response = await apiService.regenerateKey(deviceId);
       setSuccess(`密钥已重新生成: ${response.new_key.substr(0, 16)}...`);
-      setTimeout(() => setSuccess(''), 5000);
+      schedule(() => setSuccess(''), 5000);
       loadDevices();
     } catch (err: any) {
       setError('密钥生成失败: ' + (err.response?.data?.error || err.message));
@@ -162,7 +173,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       setLoading(true);
       await apiService.revokeDevice(deviceId);
       setSuccess('设备已撤销');
-      setTimeout(() => setSuccess(''), 3000);
+      schedule(() => setSuccess(''), 3000);
       loadDevices();
     } catch (err: any) {
       setError('撤销设备失败: ' + (err.response?.data?.error || err.message));
@@ -224,7 +235,7 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
           {error && <div className="error-message">{error}</div>}
 
           <p className="pairing-description">
-            使用 TodoApp Android App 扫描此二维码进行设备配对。配对后，所有通信将使用 AES-256-GCM 加密。
+            使用 TodoApp Android App 扫描此二维码进行设备配对。配对后，实时消息将使用 AES-256-GCM 端到端加密。
           </p>
 
           <div className="qr-container">

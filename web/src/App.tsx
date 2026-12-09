@@ -21,6 +21,7 @@ import BatchActionBar from './components/tasks/BatchActionBar';
 import ConflictsModal from './components/tasks/ConflictsModal';
 import NotificationSystem from './components/NotificationSystem';
 import { clearDeviceKey } from './utils/crypto';
+import { makeUniqueId } from './utils/uniqueId';
 import { clearWebDeviceId } from './services/deviceKey';
 import { toast, ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -85,6 +86,18 @@ const AppContent: React.FC = () => {
           checkAdminStatus();
         }
 
+        // 离线兜底：先用本机已保存的任务渲染首屏（离线刷新/弱网时服务端拉取会失败），
+        // 服务端结果到达后再覆盖
+        try {
+          const localTasks = await indexedDBService.getTasksByUser('current-user');
+          const visible = localTasks.filter(t => !t.is_deleted);
+          if (visible.length > 0) {
+            setTasks(visible);
+          }
+        } catch (err) {
+          console.error('读取本地任务失败:', err);
+        }
+
         // Start auto-sync
         syncManager.startAutoSync(30000);
       } catch (error) {
@@ -137,9 +150,18 @@ const AppContent: React.FC = () => {
       const mapped = tasksQuery.data.tasks
         .filter((t: ServerTaskDTO) => !t.is_deleted)
         .map(toClientTask);
-      setTasks(mapped);
       setPagination(tasksQuery.data.pagination || null);
       syncManager.reconcileServerTasks(mapped).catch(() => {});
+
+      // 服务端本页为空但本地有未上报变更时，保留启动时的本地回读，
+      // 避免离线任务在等待同步期间被空列表抹掉（≤30s 白屏闪烁）
+      if (mapped.length === 0) {
+        indexedDBService.getPendingDeltas().then((pending) => {
+          if (pending.length === 0) setTasks([]);
+        }).catch(() => setTasks([]));
+      } else {
+        setTasks(mapped);
+      }
     }
   }, [authToken, tasksQuery.data]);
 
@@ -224,7 +246,8 @@ const AppContent: React.FC = () => {
     if (!title.trim()) return;
 
     const now = new Date().toISOString();
-    const tempId = `local-${Date.now()}`;
+    // 随机唯一标识：Date.now() 同毫秒创建的多个任务会共享 local_id 互相覆盖
+    const tempId = makeUniqueId('local');
     
     const localTask = {
       local_id: tempId,
@@ -383,15 +406,25 @@ const AppContent: React.FC = () => {
 
     try {
       setIsLoading(true);
-      const response = await apiService.batchDeleteTasks(taskIds);
+      // 服务端单次批量删除上限 500：超限分片调用，避免整批 400 无响应
+      const CHUNK = 500;
+      const chunks: number[][] = [];
+      for (let i = 0; i < taskIds.length; i += CHUNK) {
+        chunks.push(taskIds.slice(i, i + CHUNK));
+      }
+      await Promise.all(chunks.map(chunk => apiService.batchDeleteTasks(chunk)));
       setShowBatchConfirm(false);
 
       // 从IndexedDB和state中移除任务
       await Promise.all(tasksToDelete.map(t => indexedDBService.deleteTask(t.local_id)));
       // 清理这些任务的待同步增量，避免残留 delta 在下次同步时与已删除任务冲突。
+      // 需同时按 local_id（insert 增量）与 server_id（update/delete 增量）两个维度匹配
       // 清理失败不影响删除主流程（服务端删除与本地软删除已生效），仅记录日志
       try {
-        await indexedDBService.clearDeltasByLocalIds(tasksToDelete.map(t => t.local_id));
+        await indexedDBService.clearDeltasByTask({
+          localIds: tasksToDelete.map(t => t.local_id),
+          serverIds: taskIds,
+        });
       } catch (err) {
         console.error('清理待同步增量失败:', err);
       }

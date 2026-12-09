@@ -521,7 +521,7 @@ class DeltaSyncWorkerTest {
         )
         stubSync(
             Response.success(
-                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 0, op = "update")))
+                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 0, op = "update", reason = "not_found")))
             )
         )
 
@@ -529,6 +529,77 @@ class DeltaSyncWorkerTest {
 
         assertTrue(taskByLocalId("local-1")?.isDeleted ?: false)
         assertEquals(0, deltaCount("local-1", "update"))
+    }
+
+    @Test
+    fun updateAckWithValidationError_cleansDeltaButKeepsTask() {
+        // 服务端拒绝编辑（字段校验失败）：回执真实 server_id>0 + reason=validation_error。
+        // 仅清除 delta，任务与本地编辑保留——用户可修正后再次同步
+        val updateDelta = pendingDelta.copy(
+            id = 12,
+            op = "update",
+            payload = """{"localId":"local-1","title":"x"}""",
+            clientVersion = 2
+        )
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                serverId = 250,
+                userId = "42",
+                title = "x",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
+        )
+        stubSync(
+            Response.success(
+                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 250, op = "update", reason = "validation_error")))
+            )
+        )
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+
+        // 任务不删（旧实现会把校验拒绝误判为任务已删而软删）
+        assertFalse(taskByLocalId("local-1")?.isDeleted ?: true)
+        assertEquals(0, deltaCount("local-1", "update"))
+    }
+
+    @Test
+    fun updateAckWithVersionConflict_keepsDeltaForRetry() {
+        // 并发版本冲突：服务端拒绝本次写入但任务存在（server_id>0, reason=version_conflict）。
+        // 本地编辑不得丢弃：保留 delta 下一轮重发（CV 失配时走智能合并）
+        val updateDelta = pendingDelta.copy(
+            id = 12,
+            op = "update",
+            payload = """{"localId":"local-1","title":"x"}""",
+            clientVersion = 2
+        )
+        seedDelta(updateDelta)
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                serverId = 250,
+                userId = "42",
+                title = "x",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
+        )
+        stubSync(
+            Response.success(
+                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 250, op = "update", reason = "version_conflict")))
+            )
+        )
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+
+        assertFalse(taskByLocalId("local-1")?.isDeleted ?: true)
+        assertEquals(1, deltaCount("local-1", "update"))
     }
 
     @Test

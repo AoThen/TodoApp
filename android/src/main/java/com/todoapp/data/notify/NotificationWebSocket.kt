@@ -12,7 +12,9 @@ import kotlin.math.pow
 
 class NotificationWebSocket(
     private val context: Context,
-    private val token: String,
+    // 构造时传入初始 token；重连时从本地存储读取最新 token（登录/刷新后可能已更换），
+    // 避免拿着过期 token 反复 401  forever
+    private val initialToken: String,
     private val encryptionEnabled: Boolean = true,
     externalScope: CoroutineScope? = null
 ) {
@@ -80,6 +82,8 @@ class NotificationWebSocket(
         val deviceParam = if (deviceId.isNotEmpty()) "&device_id=$deviceId" else ""
         // 与服务端协议保持一致：https 用 wss，http 用 ws
         val wsProtocol = if (com.todoapp.data.remote.RetrofitClient.getBaseUrl().startsWith("https")) "wss://" else "ws://"
+        // 每次建连读取最新令牌：断线期间可能已刷新或重新登录，固定使用构造时的 token 会持续 401
+        val token = com.todoapp.data.remote.RetrofitClient.getAccessToken(context).ifEmpty { initialToken }
         val url = "$wsProtocol$serverAddress/ws?token=$token$encryptionParam$deviceParam"
         val request = Request.Builder()
             .url(url)

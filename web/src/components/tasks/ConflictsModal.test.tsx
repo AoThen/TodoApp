@@ -4,10 +4,15 @@ import ConflictsModal from './ConflictsModal';
 import * as syncModule from '../../services/syncManager';
 import { syncManager } from '../../services/syncManager';
 import { indexedDBService } from '../../services/indexedDB';
+import { apiService } from '../../services/api';
 import { toast } from 'react-toastify';
 
 vi.mock('react-toastify', () => ({
   toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('../../services/api', () => ({
+  apiService: { getTask: vi.fn() },
 }));
 
 vi.mock('../../services/syncManager', () => {
@@ -28,14 +33,23 @@ vi.mock('../../services/syncManager', () => {
 vi.mock('../../services/indexedDB', () => ({
   indexedDBService: {
     getTaskByServerId: vi.fn(),
+    getTaskByLocalId: vi.fn(),
+    updateTask: vi.fn().mockResolvedValue(undefined),
+    upsertTask: vi.fn().mockResolvedValue(undefined),
     deleteConflict: vi.fn().mockResolvedValue(undefined),
+    clearDeltasByTask: vi.fn().mockResolvedValue(undefined),
+    clearDeltasByLocalIds: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
 const listeners = (syncModule as unknown as { __listeners: Array<(c: unknown[]) => void> }).__listeners;
 const enqueueLocalChange = syncManager.enqueueLocalChange as ReturnType<typeof vi.fn>;
 const getTaskByServerId = indexedDBService.getTaskByServerId as ReturnType<typeof vi.fn>;
+const updateTask = indexedDBService.updateTask as ReturnType<typeof vi.fn>;
+const upsertTask = indexedDBService.upsertTask as ReturnType<typeof vi.fn>;
 const deleteConflict = indexedDBService.deleteConflict as ReturnType<typeof vi.fn>;
+const clearDeltasByTask = indexedDBService.clearDeltasByTask as ReturnType<typeof vi.fn>;
+const getTask = (apiService as unknown as { getTask: ReturnType<typeof vi.fn> }).getTask;
 const toastSuccess = toast.success as ReturnType<typeof vi.fn>;
 const toastError = toast.error as ReturnType<typeof vi.fn>;
 
@@ -47,6 +61,22 @@ const sampleConflict = {
   options: ['keep_server', 'keep_client', 'merge'],
   server_version: 8,
   created_at: '2026-11-21T00:00:00Z',
+};
+
+const serverTask = {
+  local_id: 'local-1763711-ab',
+  server_id: 42,
+  user_id: 'u1',
+  server_version: 9,
+  title: '服务器标题',
+  description: '服务器描述',
+  status: 'done' as const,
+  priority: 'low' as const,
+  due_at: '2026-12-02T00:00:00Z',
+  created_at: '2026-11-20T00:00:00Z',
+  updated_at: '2026-11-21T00:00:00Z',
+  is_deleted: false,
+  last_modified: '2026-11-21T00:00:00Z',
 };
 
 const localTask = {
@@ -177,20 +207,139 @@ describe('ConflictsModal', () => {
     expect(toastError).toHaveBeenCalledWith('本地版本数据缺失，已保留服务器版本');
   });
 
-  it('使用服务器版本时仅清理冲突记录', async () => {
+  it('使用服务器版本：拉取服务端内容覆盖本地并清理滞留增量', async () => {
+    getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockResolvedValue(serverTask);
     renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
     });
 
-    expect(enqueueLocalChange).not.toHaveBeenCalled();
+    expect(getTask).toHaveBeenCalledWith(42);
+    // 本地内容被服务端值覆盖（旧实现只删冲突记录，旧内容继续重放）
+    expect(updateTask).toHaveBeenCalledWith('local-1763711-ab', expect.objectContaining({
+      title: '服务器标题',
+      description: '服务器描述',
+      status: 'done',
+      priority: 'low',
+      server_version: 9,
+    }));
+    // 滞留的 update/delete 增量必须清理，否则旧快照下次同步又被重放
+    expect(clearDeltasByTask).toHaveBeenCalledWith({
+      localIds: ['local-1763711-ab'],
+      serverIds: [42],
+    });
     expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
     expect(toastSuccess).toHaveBeenCalledWith('已使用服务器版本');
   });
 
+  it('使用服务器版本时任务已被删除：本地同步软删并提示', async () => {
+    getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockRejectedValue({ response: { status: 404 } });
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(updateTask).toHaveBeenCalledWith('local-1763711-ab', expect.objectContaining({ is_deleted: true }));
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
+  });
+
+  it('使用服务器版本时网络失败：保留冲突记录待重试', async () => {
+    getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockRejectedValue({ response: { status: 500 } });
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(updateTask).not.toHaveBeenCalled();
+    expect(clearDeltasByTask).not.toHaveBeenCalled();
+    expect(deleteConflict).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('获取服务器版本失败，冲突保留');
+  });
+
+  it('本地无该任务时把服务端任务插入本地', async () => {
+    getTaskByServerId.mockResolvedValue(undefined);
+    getTask.mockResolvedValue(serverTask);
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(upsertTask).toHaveBeenCalledWith(expect.objectContaining({
+      local_id: 'server-42',
+      title: '服务器标题',
+    }));
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+  });
+
+  it('冲突无 server_id 时直接清理冲突记录', async () => {
+    renderWithConflict({ ...sampleConflict, server_id: 0 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(getTask).not.toHaveBeenCalled();
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(toastSuccess).toHaveBeenCalledWith('已使用服务器版本');
+  });
+
+  it('服务端返回空数据时清理冲突记录并保留本地版本', async () => {
+    getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockResolvedValue(null);
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(updateTask).not.toHaveBeenCalled();
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(toastError).toHaveBeenCalledWith('服务器版本数据缺失，已保留本地版本');
+  });
+
+  it('服务端任务已删除：本地软删并同步清理滞留增量', async () => {
+    getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockRejectedValue({ response: { status: 404 } });
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(updateTask).toHaveBeenCalledWith('local-1763711-ab', expect.objectContaining({ is_deleted: true }));
+    expect(clearDeltasByTask).toHaveBeenCalledWith({
+      localIds: ['local-1763711-ab'],
+      serverIds: [42],
+    });
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
+  });
+
+  it('服务端任务已删除且本地不存在时仅清冲突记录', async () => {
+    getTaskByServerId.mockResolvedValue(undefined);
+    getTask.mockRejectedValue({ response: { status: 410 } });
+    renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('使用服务器'));
+    });
+
+    expect(updateTask).not.toHaveBeenCalled();
+    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
+  });
+
   it('解决最后一个冲突后关闭弹窗', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
+    getTask.mockResolvedValue(serverTask);
     renderWithConflict();
 
     await act(async () => {

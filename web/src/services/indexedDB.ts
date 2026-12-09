@@ -141,7 +141,8 @@ class IndexedDBService {
     const updatedTask: Task = {
       ...task,
       ...updates,
-      updated_at: new Date().toISOString(),
+      // 调用方显式携带 updated_at（如服务端时间戳回写）时优先采用，避免被本地时间覆盖
+      updated_at: updates.updated_at ?? new Date().toISOString(),
     };
     await this.db!.put('tasks', updatedTask);
   }
@@ -216,16 +217,36 @@ class IndexedDBService {
     await this.db!.clear('delta_queue');
   }
 
-  /** 清理队列中属于指定任务的待同步增量：批量删除等已通过服务端直接删除的任务，
-    *  避免残留增量在下次同步时与已删除任务冲突 */
-  async clearDeltasByLocalIds(localIds: string[]): Promise<void> {
+/**
+   * 清理队列中属于指定任务的待同步增量（如已通过服务端直接删除的任务），
+   * 避免残留增量在下次同步时与已删除任务冲突。
+   *
+   * 匹配语义：
+   * - insert 增量：payload.local_id 等于任务 local_id
+   * - update/delete 增量：payload.id 等于任务 server_id
+   * 调用方传入 { localIds?, serverIds? } 中的任一维度即可；
+   * delta 自身的 local_id 是队列 ID，与任务 local_id 不同命名空间，不参与匹配。
+   */
+  async clearDeltasByTask(targets: { localIds?: string[]; serverIds?: number[] }): Promise<void> {
+    const localSet = new Set(targets.localIds ?? []);
+    const serverSet = new Set(targets.serverIds ?? []);
+    if (localSet.size === 0 && serverSet.size === 0) return;
+
     const pending = await this.db!.getAll('delta_queue');
-    const targets = new Set(localIds);
+    const toDelete = pending.filter(d => {
+      if (d.op === 'insert') {
+        return typeof d.payload?.local_id === 'string' && localSet.has(d.payload.local_id as string);
+      }
+      return typeof d.payload?.id === 'number' && serverSet.has(d.payload.id as number);
+    });
     await Promise.all(
-      pending
-        .filter(d => typeof d.local_id === 'string' && targets.has(d.local_id))
-        .map(d => (d.id != null ? this.db!.delete('delta_queue', d.id) : undefined))
+      toDelete.flatMap(d => d.id != null ? [this.db!.delete('delta_queue', d.id)] : [])
     );
+  }
+
+  /** 兼容旧调用方：仅按任务 local_id 清理（匹配 insert 增量） */
+  async clearDeltasByLocalIds(localIds: string[]): Promise<void> {
+    await this.clearDeltasByTask({ localIds });
   }
 
   // 清空本地全部任务(登出时使用,避免下一个账号看到上一账号残留数据)

@@ -179,6 +179,22 @@ describe('DevicePairing', () => {
     expect(screen.getByText('复制')).toBeInTheDocument();
   });
 
+  it('卸载时清理未触发的延迟提示定时器', async () => {
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(window, 'clearTimeout');
+    const { unmount } = renderPairing();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    fireEvent.click(screen.getByText('复制'));
+    unmount();
+
+    // 卸载应主动清理排队的定时器（否则卸载后 setState 触发 React 警告）
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
+  });
+
   it('刷新密钥需要两段确认，确认后只刷新二维码不再领取自身密钥', async () => {
     renderPairing();
     await waitFor(() => expect(mockApiService.initPairing).toHaveBeenCalledTimes(1));
