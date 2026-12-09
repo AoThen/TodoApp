@@ -693,23 +693,40 @@ func TestSyncInsertDelta(t *testing.T) {
 	}
 }
 
-func TestSyncDuplicateInsertConflict(t *testing.T) {
+// TestSyncDuplicateInsertIdempotent 验证 insert delta 重发幂等：
+// 同一 local_id 重发不产生新任务，回执既有 server_id（历史实现生成"副本"，重发 N 次产 N 条）
+func TestSyncDuplicateInsertIdempotent(t *testing.T) {
 	cleanTables(t)
 	change := map[string]interface{}{
 		"local_id": "local-dup", "op": "insert",
 		"payload":        map[string]interface{}{"title": "重复", "status": "todo", "priority": "medium"},
 		"client_version": 0,
 	}
-	doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
+	_, _ = doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
 		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{change}})
 	resp, out := doJSON(t, http.MethodPost, "/api/v1/sync", userTok,
 		map[string]interface{}{"last_sync_at": "", "changes": []map[string]interface{}{change}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("重复插入 sync 应 200, got %d", resp.StatusCode)
 	}
-	conflicts, _ := out["conflicts"].([]interface{})
-	if len(conflicts) != 1 {
-		t.Errorf("重复 local_id 应记录 duplicate_insert 冲突: %v", out)
+	// 不产生冲突记录：重发是正常重试，不是用户数据冲突
+	if conflicts, _ := out["conflicts"].([]interface{}); len(conflicts) != 0 {
+		t.Errorf("重发 insert 不应记录冲突, got %v", out["conflicts"])
+	}
+	// 回执既有 server_id（>0），客户端据此清理滞留 delta
+	clientChanges, _ := out["client_changes"].([]interface{})
+	if len(clientChanges) != 1 {
+		t.Fatalf("应回执 1 条, got %v", out["client_changes"])
+	}
+	cc, _ := clientChanges[0].(map[string]interface{})
+	if cc == nil || cc["server_id"].(float64) <= 0 {
+		t.Errorf("重发 insert 应回执既有 server_id>0, got %v", cc)
+	}
+	// 数据库仍只有 1 条任务，不产生副本
+	_, out = doJSON(t, http.MethodGet, "/api/v1/tasks?page=1&page_size=100", userTok, nil)
+	tasks, _ := dataMap(out)["tasks"].([]interface{})
+	if len(tasks) != 1 {
+		t.Fatalf("重发 insert 后仍应只有 1 个任务, got %d: %v", len(tasks), tasks)
 	}
 }
 

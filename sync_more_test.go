@@ -151,6 +151,9 @@ func TestSyncPoisonDeltaSkipped(t *testing.T) {
 	if sid, _ := badReceipt["server_id"].(float64); sid != 0 {
 		t.Errorf("毒丸 delta 回执 server_id 应为 0, got %v", badReceipt)
 	}
+	if badReceipt["reason"] != "not_found" {
+		t.Errorf("指向不存在任务的 delta 应回执 reason=not_found, got %v", badReceipt["reason"])
+	}
 	_, out = doJSON(t, http.MethodGet, "/api/v1/tasks?page=1&page_size=100", userTok, nil)
 	tasks, _ := dataMap(out)["tasks"].([]interface{})
 	if len(tasks) != 2 {
@@ -198,7 +201,7 @@ func TestSyncInvalidValuesRejected(t *testing.T) {
 	if len(clientChanges) != 6 {
 		t.Fatalf("6 条 delta 均应有回执, got %d: %v", len(clientChanges), out)
 	}
-	// 前 5 条非法变更：server_id=0 回执
+	// 前 5 条非法变更：server_id=0 + reason=validation_error 回执
 	for i := 0; i < 5; i++ {
 		cc, _ := clientChanges[i].(map[string]interface{})
 		if cc == nil {
@@ -206,6 +209,9 @@ func TestSyncInvalidValuesRejected(t *testing.T) {
 		}
 		if sid, _ := cc["server_id"].(float64); sid != 0 {
 			t.Errorf("非法 delta %s 应回执 server_id=0, got %v", cc["local_id"], cc)
+		}
+		if cc["reason"] != "validation_error" {
+			t.Errorf("非法 delta %s 应回执 reason=validation_error, got %v", cc["local_id"], cc["reason"])
 		}
 	}
 	// 第 6 条正常变更：拿到真实 server_id
@@ -237,8 +243,10 @@ func TestSyncInvalidValuesRejected(t *testing.T) {
 	if len(updChanges) != 1 {
 		t.Fatalf("update 应回执 1 条, got %v", updChanges)
 	}
-	if cc, _ := updChanges[0].(map[string]interface{}); cc == nil || cc["server_id"].(float64) != 0 {
-		t.Errorf("非法 update 应回执 server_id=0, got %v", updChanges[0])
+	if cc, _ := updChanges[0].(map[string]interface{}); cc == nil || cc["server_id"].(float64) != serverID {
+		t.Errorf("非法 update 应回执真实 server_id（旧客户端据此保留任务），got %v", updChanges[0])
+	} else if cc["reason"] != "validation_error" {
+		t.Errorf("非法 update 应回执 reason=validation_error, got %v", cc["reason"])
 	}
 }
 

@@ -184,55 +184,36 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				log.Printf("同步插入校验失败，拒绝该条 delta: local_id=%s %s", c.LocalID, msg)
 				clientChanges = append(clientChanges, map[string]interface{}{
 					"local_id": c.LocalID, "server_id": int64(0), "op": "insert",
+					"reason": "validation_error",
 				})
 				continue
 			}
 
-			// ✅ 检查 local_id 是否已存在（冲突检测）
+			// ✅ 检查 local_id 是否已存在（幂等判定）
 			existingID, _, checkErr := db.TaskExistsByLocalID(tx, userID, c.LocalID)
 			if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
 				syncFail("检查 local_id 失败", checkErr)
 				return
 			}
-			if checkErr == nil && existingID > 0 {
-				// 冲突：local_id重复，使用生成的新标题插入
-				newTitle := fmt.Sprintf("%s (副本: %d)", title, existingID)
-				res, insertErr := tx.Exec(
-					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					userID, c.LocalID+"_"+randomString(8), 1, newTitle, description, status, priority, dueAtArg, now, now, now, sortOrderVal, recurrenceType, recurrenceSeriesID,
-				)
-
-				if insertErr == nil {
-					if serverID, err2 := res.LastInsertId(); err2 == nil {
-						// 附带既有任务的当前版本号，供客户端"保留本地"时作为 CV 重放
-						existVer, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
-						if verErr != nil {
-							existVer = 0
-						}
-						serverChanges = append(serverChanges, map[string]interface{}{
-							"id": serverID, "server_version": 1, "title": newTitle, "updated_at": now.Format(time.RFC3339),
-							"description": description, "status": status, "priority": priority, "is_deleted": false,
-							"due_at": dueAtArg, "sort_order": sortOrderVal,
-							"recurrence_type": recurrenceType, "recurrence_series_id": recurrenceSeriesID,
-						})
-						clientChanges = append(clientChanges, map[string]interface{}{
-							"local_id": c.LocalID, "server_id": serverID, "op": "insert",
-						})
-
-						// 记录冲突（事务提交后落库）
-						pendingConflicts = append(pendingConflicts, conflictRecord{localID: c.LocalID, serverID: existingID, reason: "duplicate_insert"})
-						conflicts = append(conflicts, map[string]interface{}{
-							"local_id":       c.LocalID,
-							"server_id":      existingID,
-							"reason":         "duplicate_insert",
-							"server_version": existVer,
-							"options":        conflictOptions(false),
-						})
-					}
-				} else {
-					syncFail("插入副本失败", insertErr)
-					return
+			// local_id 是客户端生成的稳定唯一标识：同名 delta 只可能是同一变更的重发
+			// （同步响应丢失/超时后重试，离线同步常见场景）。
+			// 历史实现生成"副本"新任务，重发 N 次就产生 N 条重复数据；
+			// 现改为幂等回执既有任务，重发不再产生新行。
+			// 空 local_id 不做匹配（历史数据存在空串 local_id，误判会把多条数据合并）
+			if checkErr == nil && existingID > 0 && c.LocalID != "" {
+				existVer, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
+				if verErr != nil {
+					existVer = 0
 				}
+				log.Printf("insert delta 重发幂等回执: local_id=%s 复用 server_id=%d ver=%d", c.LocalID, existingID, existVer)
+				clientChanges = append(clientChanges, map[string]interface{}{
+					"local_id": c.LocalID, "server_id": existingID, "op": "insert",
+					"reason": "duplicate_insert",
+					// 既有任务当前版本：客户端回写本地版本必须用它，
+					// 若重置为 1 会导致后续 update 的 CV 永远失配、反复产生虚假冲突
+					"server_version": existVer,
+				})
+				continue
 			} else {
 				// 正常插入
 				res, insertErr := tx.Exec(
@@ -248,9 +229,10 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 							"due_at": dueAtArg, "sort_order": sortOrderVal,
 							"recurrence_type": recurrenceType, "recurrence_series_id": recurrenceSeriesID,
 						})
-						clientChanges = append(clientChanges, map[string]interface{}{
-							"local_id": c.LocalID, "server_id": serverID, "op": "insert",
-						})
+clientChanges = append(clientChanges, map[string]interface{}{
+						"local_id": c.LocalID, "server_id": serverID, "op": "insert",
+						"server_version": 1,
+					})
 					}
 				} else {
 					syncFail("插入任务失败", insertErr)
@@ -276,8 +258,11 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				cDueAt, _ := c.Payload["due_at"].(string)
 				if msg := validateTaskFields(cTitle, cStatus, cPriority, cDueAt); msg != "" {
 					log.Printf("同步更新校验失败，拒绝该条 delta: local_id=%s id=%v %s", c.LocalID, idVal, msg)
+					// 回执真实 server_id：旧客户端按"server_id>0 → 清 delta 保留任务"处理；
+					// 若回 0 会被旧客户端误判为"任务已删"而软删本地任务（数据丢失）
 					clientChanges = append(clientChanges, map[string]interface{}{
-						"local_id": c.LocalID, "server_id": int64(0), "op": op,
+						"local_id": c.LocalID, "server_id": id, "op": op,
+						"reason": "validation_error",
 					})
 					continue
 				}
@@ -291,6 +276,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 						log.Printf("跳过不存在的任务 delta: local_id=%s id=%v", c.LocalID, idVal)
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": int64(0), "op": op,
+							"reason": "not_found",
 						})
 						continue
 					}
@@ -339,8 +325,27 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
-					updateErr := db.UpdateTaskWithVersion(tx, userID, id, mergedTitle, mergedDesc, mergedStatus, priority, clientDueAt, newVer, extra)
+					updateErr := db.UpdateTaskWithVersion(tx, userID, id, mergedTitle, mergedDesc, mergedStatus, priority, clientDueAt, newVer, extra, oldVer)
 					if updateErr != nil {
+						if errors.Is(updateErr, db.ErrConflict) {
+							// 抢锁竞争：读取旧版本之后其他请求已修改该任务。
+							// 重读当前版本，本次变更按版本不符走冲突流程，不覆盖他人写入
+							log.Printf("更新遭遇并发版本冲突: local_id=%s id=%v oldVer=%d", c.LocalID, idVal, oldVer)
+							clientChanges = append(clientChanges, map[string]interface{}{
+								"local_id": c.LocalID, "server_id": id, "op": "update",
+								"reason": "version_conflict",
+							})
+							pendingConflicts = append(pendingConflicts, conflictRecord{localID: c.LocalID, serverID: id, reason: "intelligent_merge"})
+							conflicts = append(conflicts, map[string]interface{}{
+								"local_id":       c.LocalID,
+								"server_id":      id,
+								"reason":         "intelligent_merge",
+								"server_version": oldVer,
+								"resolution":     "并发修改，待客户端重试",
+								"options":        conflictOptions(true),
+							})
+							continue
+						}
 						syncFail("应用合并结果失败", updateErr)
 						return
 					} else {
@@ -406,8 +411,25 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
-					updateErr := db.UpdateTaskWithVersion(tx, userID, id, title, description, status, priority, clientDueAt, newVer, extra)
+					updateErr := db.UpdateTaskWithVersion(tx, userID, id, title, description, status, priority, clientDueAt, newVer, extra, oldVer)
 					if updateErr != nil {
+						if errors.Is(updateErr, db.ErrConflict) {
+							log.Printf("更新遭遇并发版本冲突: local_id=%s id=%v oldVer=%d", c.LocalID, idVal, oldVer)
+							clientChanges = append(clientChanges, map[string]interface{}{
+								"local_id": c.LocalID, "server_id": id, "op": "update",
+								"reason": "version_conflict",
+							})
+							pendingConflicts = append(pendingConflicts, conflictRecord{localID: c.LocalID, serverID: id, reason: "intelligent_merge"})
+							conflicts = append(conflicts, map[string]interface{}{
+								"local_id":       c.LocalID,
+								"server_id":      id,
+								"reason":         "intelligent_merge",
+								"server_version": oldVer,
+								"resolution":     "并发修改，待客户端重试",
+								"options":        conflictOptions(true),
+							})
+							continue
+						}
 						syncFail("更新任务失败", updateErr)
 						return
 					} else {
@@ -426,6 +448,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				// 回执给客户端以便其清理滞留 delta，避免重复重发
 				clientChanges = append(clientChanges, map[string]interface{}{
 					"local_id": c.LocalID, "server_id": int64(0), "op": op,
+					"reason": "missing_id",
 				})
 			}
 
@@ -437,10 +460,11 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {
-						// 任务不存在（从未同步或已硬删）：回执 server_id=0 供客户端清理滞留 delta，不阻塞同批其他变更
+						// 任务不存在：回执 server_id=0 + reason:not_found
 						log.Printf("跳过不存在的任务删除 delta: local_id=%s id=%v", c.LocalID, idVal)
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": int64(0), "op": op,
+							"reason": "not_found",
 						})
 						continue
 					}
@@ -459,6 +483,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					// 否则该 delta 每次同步都会重发
 					clientChanges = append(clientChanges, map[string]interface{}{
 						"local_id": c.LocalID, "server_id": int64(0), "op": op,
+						"reason": "already_deleted",
 					})
 					continue
 				} else {
@@ -506,6 +531,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				// payload 缺少服务端任务 ID：回执给客户端以便其清理滞留 delta
 				clientChanges = append(clientChanges, map[string]interface{}{
 					"local_id": c.LocalID, "server_id": int64(0), "op": op,
+					"reason": "missing_id",
 				})
 			}
 		}
