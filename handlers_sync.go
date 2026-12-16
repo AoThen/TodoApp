@@ -103,7 +103,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 	now := time.Now().UTC()
 
 	// ✅ 使用事务保护同步操作：所有 insert/update/delete 均在事务内执行，任一失败整体回滚
-	tx, err := db.DB.Begin()
+	tx, err := db.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		log.Printf("事务开始失败: %v", err)
 		response.ErrorResponse(w, "事务开始失败", http.StatusInternalServerError)
@@ -239,10 +239,10 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 							"due_at": dueAtArg, "completed_at": insertCompletedAt, "sort_order": sortOrderVal,
 							"recurrence_type": recurrenceType, "recurrence_series_id": recurrenceSeriesID,
 						})
-clientChanges = append(clientChanges, map[string]interface{}{
-						"local_id": c.LocalID, "server_id": serverID, "op": "insert",
-						"server_version": 1,
-					})
+						clientChanges = append(clientChanges, map[string]interface{}{
+							"local_id": c.LocalID, "server_id": serverID, "op": "insert",
+							"server_version": 1,
+						})
 					}
 				} else {
 					syncFail("插入任务失败", insertErr)
@@ -504,15 +504,15 @@ clientChanges = append(clientChanges, map[string]interface{}{
 				if c.CV != oldVer {
 					log.Printf("删除冲突检测: client_version=%d, server_version=%d", c.CV, oldVer)
 
-				if isDeleted {
-					// 服务器已删除，忽略客户端删除；回执 server_id=0 供客户端清理滞留 delta，
-					// 否则该 delta 每次同步都会重发
-					clientChanges = append(clientChanges, map[string]interface{}{
-						"local_id": c.LocalID, "server_id": int64(0), "op": op,
-						"reason": "already_deleted",
-					})
-					continue
-				} else {
+					if isDeleted {
+						// 服务器已删除，忽略客户端删除；回执 server_id=0 供客户端清理滞留 delta，
+						// 否则该 delta 每次同步都会重发
+						clientChanges = append(clientChanges, map[string]interface{}{
+							"local_id": c.LocalID, "server_id": int64(0), "op": op,
+							"reason": "already_deleted",
+						})
+						continue
+					} else {
 						// 冲突：客户端想删除但服务器有更新
 						// 策略：软删除，记录冲突
 						deleteErr := db.SoftDeleteTaskWithVersion(tx, userID, id, newVer)
@@ -574,23 +574,38 @@ clientChanges = append(clientChanges, map[string]interface{}{
 			echoed[id] = struct{}{}
 		}
 	}
-	if changed, qErr := db.GetTasksChangedSinceSeq(tx, userID, s.LastCursor); qErr != nil {
-		log.Printf("增量拉取失败: %v", qErr)
-	} else {
-		for _, ch := range changed {
-			if id, ok := ch["id"].(int64); ok {
-				if _, dup := echoed[id]; dup {
-					continue
-				}
+	changed, err := db.GetTasksChangedSinceSeq(tx, userID, s.LastCursor)
+	if err != nil {
+		syncFail("增量拉取失败", err)
+		return
+	}
+	for _, ch := range changed {
+		if id, ok := ch["id"].(int64); ok {
+			if _, dup := echoed[id]; dup {
+				continue
 			}
-			serverChanges = append(serverChanges, ch)
 		}
+		serverChanges = append(serverChanges, ch)
 	}
 
-	// 响应游标 = 本事务分配到的真实水位（提交前读）；其后的任何变更都会在下一轮拉取中送达
-	nextCursor := s.LastCursor
-	if maxSeq, seqErr := db.GetMaxChangeSeq(tx, userID); seqErr == nil && maxSeq > nextCursor {
-		nextCursor = maxSeq
+	// Read in the same transaction so we cannot acknowledge unseen changes.
+	nextCursor, err := db.GetMaxChangeSeq(tx, userID)
+	if err != nil {
+		syncFail("读取同步水位失败", err)
+		return
+	}
+	if nextCursor < s.LastCursor {
+		nextCursor = s.LastCursor
+	}
+	resp, err := json.Marshal(map[string]interface{}{
+		"server_changes": serverChanges,
+		"client_changes": clientChanges,
+		"last_cursor":    nextCursor,
+		"conflicts":      conflicts,
+	})
+	if err != nil {
+		syncFail("编码同步结果失败", err)
+		return
 	}
 
 	// ✅ 显式提交事务
@@ -613,14 +628,8 @@ clientChanges = append(clientChanges, map[string]interface{}{
 		_, _ = sendNotificationToUser(userID, "sync_success", "同步完成", fmt.Sprintf("成功同步 %d 个任务", len(clientChanges)), "normal", wsHub)
 	}
 
-	resp := map[string]interface{}{
-		"server_changes": serverChanges,
-		"client_changes": clientChanges,
-		"last_cursor":    nextCursor,
-		"conflicts":      conflicts, // ✅ 返回实际冲突
-	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	_, _ = w.Write(resp)
 }
 
 // handleInitPairing 初始化配对，请求服务器生成配对密钥

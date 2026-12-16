@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"todoapp/internal/db"
 )
 
 // syncChanges 构造 sync 请求体。lastCursor 为 0 表示尚无基线（拉全量历史）。
@@ -19,6 +21,40 @@ func insertChange(localID, title string) map[string]interface{} {
 		"local_id": localID, "op": "insert",
 		"payload":        map[string]interface{}{"title": title, "description": "sync", "status": "todo", "priority": "medium"},
 		"client_version": 0,
+	}
+}
+
+func TestSyncPullFailureRollsBackAndDoesNotAcknowledge(t *testing.T) {
+	cleanTables(t)
+	id := userIDByEmail(t, "user@test.local")
+	if _, err := db.DB.Exec(`INSERT INTO tasks (user_id, local_id, server_version, title, status, change_seq)
+		VALUES (?, 'unreadable-task', 1, 'unreadable', NULL, 1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AllocChangeSeq(db.DB, id); err != nil {
+		t.Fatal(err)
+	}
+	pending := []map[string]interface{}{insertChange("pending-retry", "pending retry")}
+	resp, body := syncChanges(t, userTok, 0, pending)
+	if resp.StatusCode != http.StatusInternalServerError || body["last_cursor"] != nil || body["client_changes"] != nil {
+		t.Fatalf("failed pull acknowledged changes: %d %v", resp.StatusCode, body)
+	}
+	var count int
+	if err := db.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE local_id = 'pending-retry'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("failed pull committed upload: count=%d error=%v", count, err)
+	}
+	if watermark, err := db.GetMaxChangeSeq(db.DB, id); err != nil || watermark != 1 {
+		t.Fatalf("failed pull advanced watermark: %d %v", watermark, err)
+	}
+	if _, err := db.DB.Exec(`UPDATE tasks SET status = 'todo' WHERE local_id = 'unreadable-task'`); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = syncChanges(t, userTok, 0, pending)
+	if resp.StatusCode != http.StatusOK || body["last_cursor"] != float64(2) {
+		t.Fatalf("retry from unchanged cursor failed: %d %v", resp.StatusCode, body)
+	}
+	if changes, ok := body["server_changes"].([]interface{}); !ok || len(changes) != 2 {
+		t.Fatalf("retry did not deliver both changes: %v", body)
 	}
 }
 
@@ -238,7 +274,7 @@ func TestSyncCompletedAtDerived(t *testing.T) {
 	// done → todo：清除完成时间
 	clearChange := map[string]interface{}{
 		"local_id": "local-comp", "op": "update",
-		"payload": map[string]interface{}{"id": id, "status": "todo"},
+		"payload":        map[string]interface{}{"id": id, "status": "todo"},
 		"client_version": 2,
 	}
 	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{clearChange})
@@ -267,6 +303,7 @@ func TestSyncCompletedAtDerived(t *testing.T) {
 		t.Errorf("拉取结果完成时间应为空, got %q", ca)
 	}
 }
+
 // 不阻塞同批正常变更（PATCH 严格 400 由 TestTaskPatchInvalidFields 覆盖）
 func TestSyncInvalidValuesRejected(t *testing.T) {
 	cleanTables(t)

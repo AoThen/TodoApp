@@ -181,13 +181,11 @@ func InitDB(dataSourceName string) error {
 		`CREATE INDEX IF NOT EXISTS idx_tasks_last_modified ON tasks(last_modified);`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_is_deleted ON tasks(is_deleted);`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_local_id ON tasks(local_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_tasks_user_change_seq ON tasks(user_id, change_seq);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_token_blacklist_expires_at ON token_blacklist(expires_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_login_logs_email ON login_logs(email);`,
 		`CREATE INDEX IF NOT EXISTS idx_login_logs_timestamp ON login_logs(timestamp);`,
-		`CREATE INDEX IF NOT EXISTS idx_conflicts_user_id ON conflicts(user_id);`,
 		`CREATE TABLE IF NOT EXISTS notifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -210,53 +208,112 @@ func InitDB(dataSourceName string) error {
 		`CREATE INDEX IF NOT EXISTS idx_deleted_tasks_user ON deleted_tasks(user_id, is_restorable);`,
 	}
 
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, s := range stmts {
-		if _, err := DB.Exec(s); err != nil {
+		if _, err := tx.Exec(s); err != nil {
 			return err
 		}
 	}
 	// 存量库迁移：历史 INSERT 未写 is_deleted 列，NULL 行对 is_deleted=0 查询不可见
-	if _, err := DB.Exec("UPDATE tasks SET is_deleted = 0 WHERE is_deleted IS NULL"); err != nil {
+	if _, err := tx.Exec("UPDATE tasks SET is_deleted = 0 WHERE is_deleted IS NULL"); err != nil {
 		return fmt.Errorf("迁移 tasks.is_deleted 失败: %w", err)
 	}
 	// 存量库迁移：users 表补充凭证生效时间点列（重置密码后该时间前签发的凭证全部失效）
-	if _, err := DB.Exec("ALTER TABLE users ADD COLUMN token_valid_before DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE users ADD COLUMN token_valid_before DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 users.token_valid_before 失败: %w", err)
 	}
 	// 存量库迁移：conflicts 表补充 user_id 归属列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := DB.Exec("ALTER TABLE conflicts ADD COLUMN user_id INTEGER"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE conflicts ADD COLUMN user_id INTEGER"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 conflicts.user_id 失败: %w", err)
 	}
 	// 存量库迁移：devices 表补充配对密钥过期时间列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := DB.Exec("ALTER TABLE devices ADD COLUMN pairing_expires_at DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE devices ADD COLUMN pairing_expires_at DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 devices.pairing_expires_at 失败: %w", err)
 	}
 	// 存量库迁移：devices 表补充每设备加密密钥列（存 KEK 封装的密文；新库建表语句已包含）
-	if _, err := DB.Exec("ALTER TABLE devices ADD COLUMN encryption_key TEXT"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE devices ADD COLUMN encryption_key TEXT"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 devices.encryption_key 失败: %w", err)
 	}
 	// 存量库迁移：tasks 表补充手动排序与循环任务列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN sort_order REAL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN sort_order REAL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 tasks.sort_order 失败: %w", err)
 	}
-	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN recurrence_type TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN recurrence_type TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 tasks.recurrence_type 失败: %w", err)
 	}
-	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 tasks.recurrence_series_id 失败: %w", err)
 	}
 	// 存量库迁移：tasks 表补充变更序列列（同步增量拉取的单调游标，新库建表语句已包含）
-	if _, err := DB.Exec("ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 tasks.change_seq 失败: %w", err)
 	}
 	// 存量库迁移：sync_meta 表补充每用户变更序列水位（同步响应 last_cursor 的来源）
-	if _, err := DB.Exec("ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	if _, err := tx.Exec("ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("迁移 sync_meta.last_change_seq 失败: %w", err)
+	}
+	if err := migrateChangeSequences(tx); err != nil {
+		return fmt.Errorf("迁移同步序列: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交数据库结构迁移: %w", err)
 	}
 	// 初始化任务全文索引（FTS5 不可用时自动退回 LIKE）
 	InitFTS()
 	// Seed default data if empty
 	return seedIfEmpty()
+}
+
+// migrateChangeSequences repairs old rows without invalidating cursors already
+// issued to clients. The backfill and its watermarks become visible together.
+func migrateChangeSequences(tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_tasks_user_change_seq ON tasks(user_id, change_seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_conflicts_user_id ON conflicts(user_id)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	// v1 is the first numbered schema migration. Include existing history and
+	// its highest issued cursor when assigning sequences to unnumbered tasks.
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version >= 1 {
+		return err
+	}
+	if err := reconcileChangeWatermarks(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		WITH backfill AS MATERIALIZED (
+			SELECT tasks.id, sync_meta.last_change_seq + ROW_NUMBER() OVER (
+				PARTITION BY tasks.user_id ORDER BY tasks.id
+			) AS seq
+			FROM tasks JOIN sync_meta ON sync_meta.user_id = tasks.user_id
+			WHERE tasks.change_seq = 0
+		)
+		UPDATE tasks SET change_seq = backfill.seq FROM backfill WHERE tasks.id = backfill.id
+	`); err != nil {
+		return err
+	}
+	if err := reconcileChangeWatermarks(tx); err != nil {
+		return err
+	}
+	_, err := tx.Exec("PRAGMA user_version = 1")
+	return err
+}
+
+func reconcileChangeWatermarks(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		INSERT INTO sync_meta (user_id, last_change_seq)
+		SELECT user_id, MAX(change_seq) FROM tasks WHERE user_id IS NOT NULL GROUP BY user_id
+		ON CONFLICT(user_id) DO UPDATE SET last_change_seq = MAX(sync_meta.last_change_seq, excluded.last_change_seq)
+	`)
+	return err
 }
 
 // CloseDB 关闭数据库连接（优雅停机时调用）
