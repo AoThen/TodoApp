@@ -16,8 +16,8 @@ COPY web/ ./
 RUN npm run build
 
 # 构建阶段 2: 后端 (Go)
-# go.mod 声明 go 1.20，选用更新的稳定基础镜像以获得安全补丁与工具链更新
-FROM golang:1.23-bookworm AS backend-builder
+# 基础镜像须与 go.mod 的 go 指令（当前 1.26）匹配：过旧的 toolchain 无法构建新依赖
+FROM golang:1.26-bookworm AS backend-builder
 
 # 安装必要的构建工具
 RUN apt-get update && apt-get install -y --no-install-recommends \

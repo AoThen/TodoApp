@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/golang-jwt/jwt/v4"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 var jwtSecret []byte
@@ -86,12 +86,13 @@ func randomJTI() string {
 
 // ValidateToken validates a JWT and returns claims if valid
 func ValidateToken(tokenStr string) (*Claims, error) {
+	// 30s 偏移容忍：多机/容器时钟轻微漂移时避免误拒仍有效的令牌
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
 		}
 		return jwtSecret, nil
-	})
+	}, jwt.WithLeeway(30*time.Second))
 	if err != nil {
 		return nil, err
 	}
