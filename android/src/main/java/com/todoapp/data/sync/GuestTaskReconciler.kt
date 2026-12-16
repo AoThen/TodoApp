@@ -68,11 +68,11 @@ class GuestTaskReconciler @Inject constructor(
                 val response = RetrofitClient.getApiService(context).getTasksPage(page, PAGE_SIZE)
                 val body = response.body()
                 if (!response.isSuccessful || body == null) return null
-                val data = body.data ?: return null
-                all += data.tasks
+                // EnvelopeUnwrapInterceptor 已解包 {success,data}：body 即 data 内部的 TasksPageData
+                all += body.tasks
                 // 服务端 pages 异常时的本地保护：限制最大页数，空页提前终止
-                val pages = (data.pagination?.pages ?: 1).coerceIn(1, MAX_PAGES)
-                if (data.tasks.isEmpty() || page >= pages) break
+                val pages = (body.pagination?.pages ?: 1).coerceIn(1, MAX_PAGES)
+                if (body.tasks.isEmpty() || page >= pages) break
                 page++
             }
             all

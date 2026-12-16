@@ -19,13 +19,13 @@ interface ApiService {
     suspend fun getTasksPage(
         @Query("page") page: Int,
         @Query("page_size") pageSize: Int
-    ): Response<TasksPageResponse>
+    ): Response<TasksPageData>
 
     @POST("tasks")
     suspend fun createTask(@Body task: CreateTaskRequest): Response<TaskResponse>
 
     @GET("tasks/{id}")
-    suspend fun getTask(@Path("id") id: Long): Response<TaskEnvelope>
+    suspend fun getTask(@Path("id") id: Long): Response<TaskResponse>
 
     @PATCH("tasks/{id}")
     suspend fun updateTask(
@@ -91,18 +91,9 @@ data class TaskResponse(
     @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null
 )
 
-/** GET /tasks/{id} 响应：{success, data:{...task}} 信封，data 为 TaskResponse（404/410 时 data 为 null） */
-data class TaskEnvelope(
-    @SerializedName("success") val success: Boolean = false,
-    @SerializedName("data") val data: TaskResponse? = null
-)
-
-/** GET /tasks 响应：{success, data:{tasks, pagination}} */
-data class TasksPageResponse(
-    @SerializedName("success") val success: Boolean = false,
-    @SerializedName("data") val data: TasksPageData? = null
-)
-
+// 服务端 {success, data} 信封由 EnvelopeUnwrapInterceptor 统一解包，模型直接声明 data 内部结构：
+// GET /tasks/{id} 的 data 为 TaskResponse；GET /tasks 的 data 为 TasksPageData
+// （404/410 属错误响应，拦截器不解包，调用方按 HTTP code 处理）
 data class TasksPageData(
     @SerializedName("tasks") val tasks: List<TaskResponse> = emptyList(),
     @SerializedName("pagination") val pagination: TasksPagination? = null
@@ -180,7 +171,10 @@ data class ClientChange(
     @SerializedName("op") val op: String,
     // 拒绝原因：validation_error=内容校验失败，not_found=任务不存在，
     // already_deleted=已软删，missing_id=payload 缺服务端ID（insert 未确认即产生 update）
-    @SerializedName("reason") val reason: String? = null
+    @SerializedName("reason") val reason: String? = null,
+    // 服务端确认后的任务版本（insert 回执携带）：回写本地 serverVersion，
+    // 使后续 update 的 CV（= 本地 serverVersion）与 optimistic lock 对齐，避免虚假冲突
+    @SerializedName("server_version") val serverVersion: Int? = null
 )
 
 data class Conflict(

@@ -6,7 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.todoapp.data.local.Conflict
 import com.todoapp.data.local.ConflictDao
 import com.todoapp.data.remote.RetrofitClient
-import com.todoapp.data.remote.TaskEnvelope
+import com.todoapp.data.remote.TaskResponse
 import com.todoapp.data.repository.TaskRepository
 import com.todoapp.utils.Result
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -59,7 +59,7 @@ class ConflictListViewModel @Inject constructor(
                 onDone()
                 return@launch
             }
-            val resp: Response<TaskEnvelope> = try {
+            val resp: Response<TaskResponse> = try {
                 apiService.getTask(conflict.serverId)
             } catch (e: Exception) {
                 onError(e.message ?: "网络错误")
@@ -73,7 +73,9 @@ class ConflictListViewModel @Inject constructor(
                     onDone()
                 }
                 else -> {
-                    val server = resp.body()?.data
+                    // EnvelopeUnwrapInterceptor 已解包 {success,data}：2xx 时 body 即 data 内部的 TaskResponse；
+                    // 4xx/5xx 为错误响应不解包，body 为 null
+                    val server = resp.body()
                     if (server == null) {
                         if (code in 200..299) {
                             // 2xx 但无数据（不应发生）：以本地版本为准，清理冲突记录

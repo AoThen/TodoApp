@@ -10,7 +10,6 @@ import com.todoapp.data.remote.ApiService
 import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.remote.TaskResponse
 import com.todoapp.data.remote.TasksPageData
-import com.todoapp.data.remote.TasksPageResponse
 import com.todoapp.data.remote.TasksPagination
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -106,12 +105,9 @@ class GuestTaskReconcilerTest {
         page: Int = 1,
         pages: Int = 1
     ) = Response.success(
-        TasksPageResponse(
-            success = true,
-            data = TasksPageData(
-                tasks = tasks,
-                pagination = TasksPagination(page = page, pageSize = 100, total = tasks.size, pages = pages)
-            )
+        TasksPageData(
+            tasks = tasks,
+            pagination = TasksPagination(page = page, pageSize = 100, total = tasks.size, pages = pages)
         )
     )
 

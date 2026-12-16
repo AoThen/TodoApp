@@ -54,11 +54,29 @@ object RetrofitClient {
 
     /**
      * 为「待配对的目标服务器」创建一次性的 ApiService,用于配对阶段访问尚未切换过去的服务器。
-     * 不缓存、不修改全局 BASE_URL,且不含鉴权/加密拦截器:配对接口为公开接口,
-     * 此刻也尚未持有目标服务器的设备密钥(带加密/鉴权拦截器反而可能污染或失败)。
+     * 不缓存、不修改全局 BASE_URL,且不含加密拦截器:此刻尚未持有目标服务器的设备密钥
+     * (带加密拦截器会 fail-closed)。
+     *
+     * 但配对端点 /devices/pair* 在服务端挂在受认证段(authMiddleware,依赖 userID),
+     * 且配对恒为"已登录"流程(自定义服务器未登录会先跳登录)。故必须携带当前访问令牌,
+     * 否则 initPairing/pairDevice 恒 401。token 为空(未登录)时不注入,交由服务端 401 处理。
      */
-    fun getPairingApiService(serverUrl: String): ApiService {
+    fun getPairingApiService(context: Context, serverUrl: String): ApiService {
+        val appContext = context.applicationContext
         val client = OkHttpClient.Builder()
+            .addInterceptor(EnvelopeUnwrapInterceptor())
+            // 注入当前访问令牌：配对端点服务端需认证（注册到该用户名下）
+            .addInterceptor { chain ->
+                val token = getAccessToken(appContext)
+                val request = if (token.isNotEmpty()) {
+                    chain.request().newBuilder()
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                } else {
+                    chain.request()
+                }
+                chain.proceed(request)
+            }
             .addInterceptor(createLoggingInterceptor())
             .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
@@ -95,7 +113,10 @@ object RetrofitClient {
     private fun createOkHttpClient(context: Context): OkHttpClient {
         return OkHttpClient.Builder()
             .cookieJar(getCookieJar(context.applicationContext))
-            // 加密拦截器置于最外层：先加密请求体、标记加密头，再由鉴权/日志拦截器处理
+            // 信封解包拦截器最先添加 → 响应阶段最后执行：此时内层 CryptoInterceptor
+            // 已把加密响应解密为 JSON，本拦截器再统一解开 {success,data} 信封
+            .addInterceptor(EnvelopeUnwrapInterceptor())
+            // 加密拦截器：加密请求体、解密响应体（须位于信封解包之内）
             .addInterceptor(com.todoapp.data.crypto.CryptoInterceptor.getInstance(context.applicationContext))
             .addInterceptor(createAuthInterceptor(context))
             .addInterceptor(createLoggingInterceptor())
@@ -177,6 +198,8 @@ object RetrofitClient {
     private fun createRefreshOkHttpClient(appContext: Context): OkHttpClient {
         return OkHttpClient.Builder()
             .cookieJar(getCookieJar(appContext))
+            // 刷新响应同为 {success,data} 信封，需统一解包
+            .addInterceptor(EnvelopeUnwrapInterceptor())
             .addInterceptor(createLoggingInterceptor())
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)

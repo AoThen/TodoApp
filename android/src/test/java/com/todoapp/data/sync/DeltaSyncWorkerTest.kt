@@ -219,15 +219,46 @@ class DeltaSyncWorkerTest {
         seedDelta(pendingDelta)
         stubSync(
             Response.success(
-                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 100, op = "insert")))
+                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 100, op = "insert", serverVersion = 1)))
             )
         )
 
         assertEquals(ListenableWorker.Result.success(), runWorker())
 
         assertEquals(100L, taskByLocalId("local-1")?.serverId)
+        // CV 对齐：insert 回执回写服务端确认版本（正常插入 = 1），
+        // 使后续 update/delete 的 CV（= 本地 serverVersion）与乐观锁 oldVer 一致
+        assertEquals(1, taskByLocalId("local-1")?.serverVersion)
         assertEquals(0, deltaCount("local-1", "insert"))
         coVerify(exactly = 1) { mockApi.sync(any()) }
+    }
+
+    @Test
+    fun insertReceipt_duplicateBackfillsExistingServerVersion() {
+        seedTask(
+            Task(
+                id = 5,
+                localId = "local-1",
+                userId = "42",
+                title = "本地新建",
+                createdAt = "t",
+                updatedAt = "t",
+                lastModified = "t"
+            )
+        )
+        seedDelta(pendingDelta)
+        // 幂等重发：服务端既有任务当前版本为 5，回执 server_version 须回写为 5（而非重置 1）
+        stubSync(
+            Response.success(
+                syncResponse(clientChanges = listOf(ClientChange(localId = "local-1", serverId = 100, op = "insert", reason = "duplicate_insert", serverVersion = 5)))
+            )
+        )
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+
+        assertEquals(100L, taskByLocalId("local-1")?.serverId)
+        assertEquals(5, taskByLocalId("local-1")?.serverVersion)
+        assertEquals(0, deltaCount("local-1", "insert"))
     }
 
     @Test

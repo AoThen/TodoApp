@@ -167,7 +167,14 @@ class DeltaSyncWorker(
                         "insert" -> {
                             if (localTask != null && localTask.serverId == null && clientChange.serverId > 0) {
                                 database.taskDao().updateTask(
-                                    localTask.copy(serverId = clientChange.serverId)
+                                    localTask.copy(
+                                        serverId = clientChange.serverId,
+                                        // CV 对齐关键：insert 回执带服务端确认版本（正常=1，
+                                        // 幂等重发=既有任务版本），必须回写本地 serverVersion。
+                                        // 否则后续 update/delete 的 CV（= 本地 serverVersion）落后
+                                        // 服务端 oldVer，乐观锁失配反复产生虚假冲突
+                                        serverVersion = clientChange.serverVersion ?: 1
+                                    )
                                 )
                             }
                             database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "insert")

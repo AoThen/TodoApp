@@ -282,7 +282,11 @@ class TaskRepository(
             localId = task.localId,
             op = operation,
             payload = Gson().toJson(task),
-            clientVersion = task.serverVersion + 1,
+            // 乐观锁契约：服务端 update/delete 以 CV == 读取时刻 oldVer 判定正常路径，
+            // CV != oldVer 走智能合并（产生冲突记录）。本地 task.serverVersion 是"上次同步
+            // 回写的服务端版本"，即本次编辑的基线版本，直接作为 CV。旧实现误用
+            // serverVersion + 1，使每次编辑 CV 都落后/超前于 oldVer，反复触发虚假冲突。
+            clientVersion = task.serverVersion,
             timestamp = DateTimeUtils.getCurrentTimestamp()
         )
         if (operation == "insert") {
