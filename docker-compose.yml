@@ -1,25 +1,21 @@
-version: '3.8'
-
 services:
   todoapp:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: todoapp
-    ports:
-      - "8080:8080"
     environment:
-      - JWT_SECRET=${JWT_SECRET:?必须在 .env 或环境中设置 JWT_SECRET（至少 32 字符）}
+      - JWT_SECRET=${JWT_SECRET:?必须在 .env 或环境中设置 JWT_SECRET（32 字节十六进制）}
       - DEVICE_KEY_KEK=${DEVICE_KEY_KEK:?必须在 .env 或环境中设置 DEVICE_KEY_KEK（64 位 hex）}
-      - ENVIRONMENT=${ENVIRONMENT:-production}
-      - SERVER_PORT=${SERVER_PORT:-8080}
+      - ENVIRONMENT=production
+      - SERVER_PORT=8080
       - DATABASE_URL=/app/data/todoapp.db
       - TZ=${TZ:-Asia/Shanghai}
-      - INITIAL_ADMIN_EMAIL=${INITIAL_ADMIN_EMAIL:?必须在 .env 或环境中设置 INITIAL_ADMIN_EMAIL}
-      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:?必须在 .env 或环境中设置强 INITIAL_ADMIN_PASSWORD（禁止使用弱默认值）}
-      - SERVER_URL=${SERVER_URL:?必须在 .env 或环境中设置 SERVER_URL（设备对外可访问的服务器地址，写入配对二维码，生产填 https 域名）}
+      - INITIAL_ADMIN_EMAIL=${INITIAL_ADMIN_EMAIL:-}
+      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
+      - SERVER_URL=${SERVER_URL:-}
       - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
-      - TRUSTED_PROXY=${TRUSTED_PROXY:-false}
+      - TRUSTED_PROXY_CIDRS=${TODOAPP_PROXY_IP:-172.31.248.2}/32
       - STATIC_DIR=${STATIC_DIR:-web/build}
     volumes:
       # 持久化数据库
@@ -28,7 +24,7 @@ services:
       # - ./config:/app/config:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/api/v1/health"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/api/v1/ready"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -47,19 +43,20 @@ services:
 
   # 可选：Nginx 反向代理
   nginx:
-    image: nginx:alpine
+    image: nginx:stable-alpine
     container_name: todoapp-nginx
     ports:
-      - "80:80"
       - "443:443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/ssl:/etc/nginx/ssl:ro
     depends_on:
-      - todoapp
+      todoapp:
+        condition: service_healthy
     restart: unless-stopped
     networks:
-      - todoapp-network
+      todoapp-network:
+        ipv4_address: ${TODOAPP_PROXY_IP:-172.31.248.2}
     profiles:
       - with-nginx
 
@@ -70,3 +67,6 @@ volumes:
 networks:
   todoapp-network:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${TODOAPP_PROXY_SUBNET:-172.31.248.0/24}

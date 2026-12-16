@@ -1,0 +1,10 @@
+name: todoapp-dev
+
+services:
+  todoapp:
+    container_name: todoapp-dev
+    environment:
+      ENVIRONMENT: development
+      TRUSTED_PROXY_CIDRS: ""
+    ports:
+      - "127.0.0.1:8080:8080"

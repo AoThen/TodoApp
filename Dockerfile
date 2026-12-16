@@ -84,7 +84,7 @@ EXPOSE 8080
 
 # 健康检查
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --quiet --tries=1 --spider http://localhost:8080/api/v1/health || exit 1
+    CMD wget --quiet --tries=1 --spider http://127.0.0.1:8080/api/v1/ready || exit 1
 
 # 设置环境变量
 ENV ENVIRONMENT=production

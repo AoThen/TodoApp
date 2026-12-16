@@ -30,6 +30,7 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 
 	// Health check endpoint (public)
 	router.HandleFunc("/api/v1/health", handleHealth).Methods("GET")
+	router.HandleFunc("/api/v1/ready", handleReady).Methods("GET")
 
 	// Auth routes (public) - Registration disabled for admin-only user creation
 	// router.HandleFunc("/api/v1/auth/register", handleRegister).Methods("POST")

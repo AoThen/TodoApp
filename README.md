@@ -89,7 +89,7 @@ export DEVICE_KEY_KEK="$(openssl rand -hex 32)"
 export INITIAL_ADMIN_EMAIL="admin@example.com"
 #
 # INITIAL_ADMIN_PASSWORD - 初始管理员密码 (首次启动必需，至少8字符)
-export INITIAL_ADMIN_PASSWORD="YourSecurePassword123!"
+export INITIAL_ADMIN_PASSWORD="$(openssl rand -base64 32)!aA1"
 ```
 
 > 注意：`.env.example` 默认为生产配置（`ENVIRONMENT=production`）。本地开发用 `go run main.go` 不会自动读取 `.env`，无需额外设置；若使用 Docker（会自动加载 `.env`），开发时需将 `.env` 中的 `ENVIRONMENT` 改为 `development`，或配置 `WS_ALLOWED_ORIGINS`（生产模式下留空会拒绝启动）。
@@ -277,7 +277,7 @@ todoapp/
 - ✅ 速率限制（15分钟窗口内最多5次尝试）
 - ✅ 账户锁定机制（5次失败锁定30分钟）
 - ✅ bcrypt 密码哈希（cost 12）
-- ✅ AES-256-GCM 端到端加密（设备配对）
+- ✅ AES-256-GCM 客户端与服务端之间的应用层加密（服务端可解密，不替代 HTTPS）
 - ✅ WebSocket 加密连接
 - ✅ 完整的登录审计日志
 - ✅ 输入验证和 SQL 注入防护
@@ -289,7 +289,7 @@ todoapp/
 - `DEVICE_KEY_KEK` - 设备密钥的库内包装密钥（32字节hex，仅服务端持有，绝不下发）
 - `INITIAL_ADMIN_EMAIL/PASSWORD` - 首次启动必需的管理员账户（无默认值，必须显式提供强密码）
 - `RATE_LIMIT_PER_MINUTE` - 每IP每分钟请求限流（默认600）
-- `TRUSTED_PROXY` - 是否信任反向代理的 X-Forwarded-For（默认 false；仅部署于可信代理之后时开启，否则可被伪造绕过限流）
+- `TRUSTED_PROXY_CIDRS` - 可信 TLS 代理的 CIDR 列表（建议只配置代理本身的 `/32` 或 `/128`；Compose 自动配置）
 - `WS_ALLOWED_ORIGINS` - WebSocket Origin 白名单（逗号分隔；生产环境必须配置以防跨站 WebSocket 劫持，留空将拒绝启动）
 - `ALLOWED_ORIGINS` - HTTP API 的 CORS 来源白名单（逗号分隔，如 https://todo.example.com,https://www.todo.example.com；留空时仅允许 localhost 开发来源）
 - `STATIC_DIR` - 前端静态资源目录（默认 web/build；后端直接提供 SPA 服务与 fallback）
@@ -302,9 +302,9 @@ todoapp/
 - [ ] `ENFORCE_WS_ENCRYPTION=true`：生产强制加密 WebSocket 连接
 - [ ] `WS_ALLOWED_ORIGINS` 配置为前端实际域名（逗号分隔）：production 下留空将拒绝启动
 - [ ] `ALLOWED_ORIGINS` 按部署方式配置：前端与后端同源时可留空；分离部署必须配置实际域名
-- [ ] `TRUSTED_PROXY=true` 仅在后端置于可信反向代理之后时设置：直连必须为 false，否则可伪造 IP 绕过限流
-- [ ] `SERVER_URL` 为对外 https 域名并已启用 TLS 终止（nginx 或外部负载均衡）：默认 compose 直接暴露 HTTP 端口 8080，不可直接对外
-- [ ] `JWT_SECRET`、`DEVICE_KEY_KEK` 均为随机强值：`DEVICE_KEY_KEK` 用 `openssl rand -hex 32` 生成，严禁全零占位
+- [ ] `TRUSTED_PROXY_CIDRS` 只包含 TLS 代理的地址，且代理覆盖转发头
+- [ ] `SERVER_URL` 为实际的对外 HTTPS 来源地址；`make deploy` 只发布 Nginx 的 `443`，不发布 Go 的 `8080`
+- [ ] 分别运行 `openssl rand -hex 32` 生成 `JWT_SECRET` 和 `DEVICE_KEY_KEK`，不要复用或使用占位值
 - [ ] `INITIAL_ADMIN_PASSWORD` 使用强随机密码，部署后及时修改
 
 ## 开发命令
@@ -386,7 +386,7 @@ brew install gcc          # macOS
 确保设置了环境变量：
 ```bash
 export INITIAL_ADMIN_EMAIL="admin@example.com"
-export INITIAL_ADMIN_PASSWORD="YourSecurePassword123!"
+export INITIAL_ADMIN_PASSWORD="$(openssl rand -base64 32)!aA1"
 ```
 
 **3. WebSocket 连接失败**

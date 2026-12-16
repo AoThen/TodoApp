@@ -22,6 +22,9 @@ coverage.txt
 
 # 开发文件
 .env
+.env.*
+!.env.example
+nginx/ssl/
 *.log
 .DS_Store
 Thumbs.db

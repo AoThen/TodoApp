@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -84,6 +85,18 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	}, http.StatusOK)
 }
 
+// Readiness only succeeds when the initialized database can serve a query.
+func handleReady(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	var available int
+	if db.DB == nil || db.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&available) != nil {
+		response.ErrorResponse(w, "数据库未就绪", http.StatusServiceUnavailable)
+		return
+	}
+	response.SuccessResponse(w, map[string]string{"status": "ready"}, http.StatusOK)
+}
+
 func main() {
 	// Load environment variables
 	environment := os.Getenv("ENVIRONMENT")
@@ -92,9 +105,20 @@ func main() {
 		log.Println("未设置ENVIRONMENT，默认使用development模式")
 	}
 
+	var err error
+	trustedProxyNetworks, err = parseTrustedProxyNetworks(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if environment == "production" {
+		if err := validateProductionConfig(os.Getenv("JWT_SECRET"), os.Getenv("DEVICE_KEY_KEK"), os.Getenv("SERVER_URL")); err != nil {
+			log.Fatal(err)
+		}
+	}
+
 	// WebSocket 加密强制模式配置
 	enforceWSEncryption := environment == "production"
-	if envVal := os.Getenv("ENFORCE_WS_ENCRYPTION"); envVal != "" {
+	if envVal := os.Getenv("ENFORCE_WS_ENCRYPTION"); environment != "production" && envVal != "" {
 		enforceWSEncryption = envVal == "true"
 	}
 	log.Printf("环境: %s, WebSocket强制加密: %v", environment, enforceWSEncryption)
@@ -149,10 +173,8 @@ func main() {
 	// 路由与中间件装配（与集成测试共享）
 	handler := buildRouter(wsHub, enforceWSEncryption, serverPort)
 
-	// 生产环境可选 HTTP→HTTPS 重定向（依赖反向代理设置 X-Forwarded-Proto）
-	if environment == "production" && config.EnvBool("AUTO_REDIRECT_HTTPS", false) {
-		handler = httpsRedirectMiddleware(handler)
-		log.Println("AUTO_REDIRECT_HTTPS 已启用：HTTP 请求将重定向到 HTTPS")
+	if environment == "production" {
+		handler = requireHTTPS(handler)
 	}
 
 	// Configure server with timeouts
@@ -195,20 +217,40 @@ func main() {
 	}
 }
 
-// httpsRedirectMiddleware 将非 HTTPS 的 GET/HEAD 请求（依据 X-Forwarded-Proto）301 重定向到 HTTPS。
-// 非 GET/HEAD 请求不重定向（301 会丢弃请求体，破坏 API 写操作）。
-func httpsRedirectMiddleware(next http.Handler) http.Handler {
+// In production the only plaintext hop is from an explicitly trusted TLS proxy.
+func requireHTTPS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Forwarded-Proto") == "http" {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead {
-				http.Redirect(w, r, "https://"+r.Host+r.RequestURI, http.StatusMovedPermanently)
-				return
-			}
+		host := remoteHost(r)
+		localProbe := r.Method == http.MethodGet && r.URL.Path == "/api/v1/ready" &&
+			(host == "127.0.0.1" || host == "::1")
+		if !localProbe && r.TLS == nil && !(isTrustedProxy(host) && r.Header.Get("X-Forwarded-Proto") == "https") {
 			http.Error(w, "请使用 HTTPS 访问", http.StatusUpgradeRequired)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func validateProductionConfig(jwtSecret, kek, serverURL string) error {
+	// Production keys are independent random 32-byte values encoded as hex.
+	jwtKey, jwtErr := hex.DecodeString(jwtSecret)
+	if jwtErr != nil || len(jwtKey) != 32 || strings.EqualFold(jwtSecret, kek) || isExampleKey(jwtSecret) {
+		return errors.New("生产 JWT_SECRET 必须是独立生成的 32 字节随机十六进制密钥")
+	}
+	if isExampleKey(kek) {
+		return errors.New("生产 DEVICE_KEY_KEK 不得使用示例值")
+	}
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
+		strings.EqualFold(u.Hostname(), "your-domain.com") {
+		return errors.New("生产 SERVER_URL 必须是实际对外的 HTTPS 来源地址（不含路径、查询或凭据）")
+	}
+	return nil
+}
+
+func isExampleKey(key string) bool {
+	return strings.EqualFold(key, strings.Repeat("0123456789abcdef", 4)) || key == strings.Repeat("0", 64)
 }
 
 func startCleanupTasks() {

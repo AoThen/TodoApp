@@ -26,10 +26,68 @@ func resetRateLimitState() {
 	ipMutex.Unlock()
 }
 
+func setTestTrustedProxyNetworks(t *testing.T, cidrs string) {
+	t.Helper()
+	networks, err := parseTrustedProxyNetworks(cidrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := trustedProxyNetworks
+	trustedProxyNetworks = networks
+	t.Cleanup(func() { trustedProxyNetworks = previous })
+}
+
+func TestRequireHTTPS(t *testing.T) {
+	setTestTrustedProxyNetworks(t, "192.0.2.2/32")
+	handler := requireHTTPS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		name, remote, path, proto string
+		want                      int
+	}{
+		{"trusted", "192.0.2.2:1234", "/api/v1/health", "https", http.StatusNoContent},
+		{"untrusted", "192.0.2.3:1234", "/api/v1/health", "https", http.StatusUpgradeRequired},
+		{"not TLS", "192.0.2.2:1234", "/api/v1/health", "http", http.StatusUpgradeRequired},
+		{"local probe", "127.0.0.1:1234", "/api/v1/ready", "", http.StatusNoContent},
+		{"local business API", "127.0.0.1:1234", "/api/v1/tasks", "", http.StatusUpgradeRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("got %d, want %d", w.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateProductionConfig(t *testing.T) {
+	jwt := strings.Repeat("a1b2", 16)
+	kek := strings.Repeat("b2c3", 16)
+	const origin = "https://todo.example.org"
+	if err := validateProductionConfig(jwt, kek, origin); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ jwt, kek, origin string }{
+		{"your-super-secret-jwt-key-min-32-chars-long", kek, origin},
+		{jwt, jwt, origin},
+		{jwt, strings.Repeat("0123456789abcdef", 4), origin},
+		{jwt, strings.Repeat("0", 64), origin},
+		{jwt, kek, "http://todo.example.org"},
+		{jwt, kek, "https://your-domain.com"},
+	} {
+		if err := validateProductionConfig(tc.jwt, tc.kek, tc.origin); err == nil {
+			t.Error("accepted unsafe production configuration")
+		}
+	}
+}
+
 func TestGetClientIPHandlesIPv6(t *testing.T) {
-	prev := trustedProxy
-	trustedProxy = false
-	t.Cleanup(func() { trustedProxy = prev })
+	setTestTrustedProxyNetworks(t, "")
 
 	cases := map[string]string{
 		"[::1]:54321":       "::1",
@@ -120,17 +178,15 @@ func TestGetClientIP(t *testing.T) {
 		t.Errorf("RemoteAddr 回退解析错误: %q", got)
 	}
 
-	// 默认不信任 X-Forwarded-For（TRUSTED_PROXY=false）：防止客户端伪造绕过限流
+	// 默认不信任 X-Forwarded-For（未配置 TRUSTED_PROXY_CIDRS）：防止客户端伪造绕过限流
 	r.Header.Set("X-Forwarded-For", "203.0.113.5, 10.0.0.2")
 	if got := getClientIP(r); got != "10.0.0.1" {
 		t.Errorf("默认应忽略可伪造的 X-Forwarded-For: %q", got)
 	}
 
-	// 部署于可信反向代理之后（TRUSTED_PROXY=true）时：
+	// 部署于可信反向代理之后（对代理配置 TRUSTED_PROXY_CIDRS）时：
 	// 优先取 nginx 覆盖写入的 X-Real-IP（客户端无法伪造）
-	origTrusted := trustedProxy
-	trustedProxy = true
-	defer func() { trustedProxy = origTrusted }()
+	setTestTrustedProxyNetworks(t, "10.0.0.0/24")
 
 	r.Header.Set("X-Real-IP", "198.51.100.9")
 	if got := getClientIP(r); got != "198.51.100.9" {
@@ -158,9 +214,7 @@ func TestGetClientIP(t *testing.T) {
 
 // 伪造 XFF 首段不能改变限流判定：真实来源由最右值（代理追加）决定
 func TestGetClientIPForgedXFFFirstSegment(t *testing.T) {
-	origTrusted := trustedProxy
-	trustedProxy = true
-	defer func() { trustedProxy = origTrusted }()
+	setTestTrustedProxyNetworks(t, "10.0.0.0/24")
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.0.0.99:1234"

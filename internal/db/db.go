@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"todoapp/internal/validator"
 )
 
 // ErrConflict 乐观锁冲突：更新时 server_version 与预期不符（已被并发修改）
@@ -254,8 +256,7 @@ func InitDB(dataSourceName string) error {
 	// 初始化任务全文索引（FTS5 不可用时自动退回 LIKE）
 	InitFTS()
 	// Seed default data if empty
-	seedIfEmpty()
-	return nil
+	return seedIfEmpty()
 }
 
 // CloseDB 关闭数据库连接（优雅停机时调用）
@@ -266,62 +267,61 @@ func CloseDB() error {
 	return nil
 }
 
-// seedIfEmpty creates a default admin user and a sample task if the tables are empty
-func seedIfEmpty() {
+// seedIfEmpty initializes the first administrator and defaults atomically.
+func seedIfEmpty() error {
 	var count int
-	row := DB.QueryRow("SELECT COUNT(*) FROM users")
-	if err := row.Scan(&count); err != nil {
-		log.Println("seed: failed to count users:", err)
-		return
+	if err := DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		return fmt.Errorf("检查初始管理员: %w", err)
 	}
-	if count == 0 {
-		adminEmail := os.Getenv("INITIAL_ADMIN_EMAIL")
-		adminPassword := os.Getenv("INITIAL_ADMIN_PASSWORD")
-
-		if adminEmail == "" || adminPassword == "" {
-			if os.Getenv("ENVIRONMENT") == "production" {
-				// 生产环境首次初始化必须有管理员账户，否则系统无法登录使用。
-				// 启动即失败，避免带病上线；开发/测试环境保持原行为继续运行。
-				log.Fatal("错误: 生产环境首次初始化必须设置 INITIAL_ADMIN_EMAIL 和 INITIAL_ADMIN_PASSWORD")
-			}
-			log.Println("seed: INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD environment variables are required when initializing the database for the first time")
-			return
-		}
-
-		password := []byte(adminPassword)
-		hash, _ := bcrypt.GenerateFromPassword(password, 12)
-		now := time.Now().UTC()
-		res, err := DB.Exec("INSERT INTO users (email, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-			adminEmail, string(hash), "admin", now, now)
+	if count != 0 {
+		return nil
+	}
+	adminEmail := os.Getenv("INITIAL_ADMIN_EMAIL")
+	adminPassword := os.Getenv("INITIAL_ADMIN_PASSWORD")
+	production := os.Getenv("ENVIRONMENT") == "production"
+	if !production && (adminEmail == "" || adminPassword == "") {
+		return nil
+	}
+	if production && (!validator.IsValidEmail(adminEmail) || len(adminPassword) < 16 ||
+		validator.ValidatePassword(adminPassword) != nil || adminPassword == "YourSecurePassword123!") {
+		return errors.New("生产首启需要有效的 INITIAL_ADMIN_EMAIL 和非示例的强 INITIAL_ADMIN_PASSWORD（至少 16 字节）")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), 12)
+	if err != nil {
+		return fmt.Errorf("生成初始管理员密码哈希: %w", err)
+	}
+	now := time.Now().UTC()
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("INSERT INTO users (email, password_hash, role, created_at, updated_at) VALUES (?, ?, 'admin', ?, ?)", adminEmail, string(hash), now, now)
+	if err != nil {
+		return fmt.Errorf("创建初始管理员: %w", err)
+	}
+	if !production {
+		userID, err := res.LastInsertId()
 		if err != nil {
-			log.Println("seed: failed to insert admin user:", err)
-			return
+			return err
 		}
-		userID, _ := res.LastInsertId()
-		// sample task（分配变更序列，保证首设备拉取游标 0 时可见）
-		if seedTx, seedErr := DB.Begin(); seedErr == nil {
-			if seedSeq, seqErr := AllocChangeSeq(seedTx, int(userID)); seqErr == nil {
-				_, _ = seedTx.Exec(
-					"INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					userID, "sample-1", 0, "Sample Task", "todo", now, now, now, seedSeq,
-				)
-			}
-			_ = seedTx.Commit()
+		seq, err := AllocChangeSeq(tx, int(userID))
+		if err != nil {
+			return err
 		}
-
-		// Initialize default system config
-		initSystemConfig(now)
-
-		log.Printf("seed: created admin user %s", adminEmail)
+		if _, err := tx.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq) VALUES (?, 'sample-1', 0, 'Sample Task', 'todo', ?, ?, ?, ?)", userID, now, now, now, seq); err != nil {
+			return err
+		}
 	}
+	if err := initSystemConfig(tx, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// initSystemConfig initializes default system configuration
-func initSystemConfig(now time.Time) {
+func initSystemConfig(tx *sql.Tx, now time.Time) error {
 	configs := []struct {
-		key         string
-		value       string
-		description string
+		key, value, description string
 	}{
 		{"max_login_attempts", "5", "Maximum failed login attempts before lockout"},
 		{"login_attempt_window_minutes", "15", "Time window in minutes for login attempt counting"},
@@ -330,17 +330,19 @@ func initSystemConfig(now time.Time) {
 		{"refresh_token_duration_days", "7", "Refresh token validity in days"},
 		{"allow_public_registration", "false", "Allow public user registration"},
 	}
-
 	for _, cfg := range configs {
-		_, _ = DB.Exec("INSERT OR IGNORE INTO system_config (key, value, description, updated_at) VALUES (?, ?, ?, ?)",
-			cfg.key, cfg.value, cfg.description, now)
+		if _, err := tx.Exec("INSERT OR IGNORE INTO system_config (key, value, description, updated_at) VALUES (?, ?, ?, ?)",
+			cfg.key, cfg.value, cfg.description, now); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // SaveRefreshToken persists a refresh token for a user for rotation support.
 // 令牌以 SHA-256 摘要落库，数据库中不保存明文刷新令牌。
 func SaveRefreshToken(userID string, token string, expiresAt time.Time) error {
-	_, err := DB.Exec("INSERT INTO tokens (user_id, access_token, refresh_token, expires_at, revoked) VALUES (?, NULL, ?, ?, 0)", userID, hashToken(token), expiresAt)
+	_, err := DB.Exec("INSERT INTO tokens (user_id, access_token, refresh_token, expires_at, revoked) VALUES (?, NULL, ?, ?, 0)", userID, hashToken(token), expiresAt.UTC())
 	return err
 }
 
@@ -376,7 +378,7 @@ func RevokeRefreshToken(userID string, token string) error {
 func ConsumeRefreshToken(userID string, token string) (bool, error) {
 	result, err := DB.Exec(
 		"UPDATE tokens SET revoked = 1 WHERE user_id = ? AND refresh_token = ? AND revoked = 0 AND expires_at > ?",
-		userID, hashToken(token), time.Now(),
+		userID, hashToken(token), time.Now().UTC(),
 	)
 	if err != nil {
 		return false, err
@@ -1427,7 +1429,7 @@ func ResetUserPassword(userID int64, newPassword string) error {
 	}()
 
 	// 密码重置后旧刷新令牌全部作废；同时记录凭证生效时间点：
-// 此前签发的 access token 即使未过期也立即失效（只看 refresh 表会留下最长 15 分钟窗口）
+	// 此前签发的 access token 即使未过期也立即失效（只看 refresh 表会留下最长 15 分钟窗口）
 	if _, err = tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, token_valid_before = ?, updated_at = ? WHERE id = ?",
 		string(hash), true, now, now, userID); err != nil {
 		return err

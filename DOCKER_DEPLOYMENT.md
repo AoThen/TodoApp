@@ -18,55 +18,20 @@
 cd todoapp
 ```
 
-### 2. 配置环境变量
+### 2. 为生产配置环境变量与 TLS
 
-```bash
-# 复制环境变量文件
-cp .env.docker .env
+复制 `.env.docker` 为 `.env`，限制文件权限（`chmod 600 .env`），再设置：
 
-# 编辑 .env 文件，设置 JWT_SECRET
-# 使用以下命令生成安全的随机密钥：
-openssl rand -hex 32
-```
+- 分别执行两次 `openssl rand -hex 32`，将结果分别填入 `JWT_SECRET` 和 `DEVICE_KEY_KEK`，不要复用。
+- 首次部署填写 `INITIAL_ADMIN_EMAIL`、`INITIAL_ADMIN_PASSWORD`；使用独立的随机强密码（至少 16 字节）。
+- `SERVER_URL` 填实际对外的 HTTPS 来源地址，`WS_ALLOWED_ORIGINS` 填允许使用 WebSocket 的前端来源。
+- 把完整证书链和对应私钥分别放到 `nginx/ssl/cert.pem`、`nginx/ssl/key.pem`，不要提交到仓库。
 
-### 3. 构建并启动
+### 3. 启动与检查
 
-#### 使用 Make（推荐）
+生产使用 `make deploy`（需要 Docker Compose v2），它只发布 Nginx 的 `443`，不发布 HTTP 的 `80` 或 Go 的 `8080`。通过实际域名访问应用，并用 `https://你的域名/health` 检查 Nginx 到数据库的就绪链路。证书续签后执行 `docker compose --profile with-nginx exec nginx nginx -s reload`，并验证新证书已生效。
 
-```bash
-# 构建镜像
-make build
-
-# 启动容器
-make run
-
-# 查看日志
-make logs
-
-# 查看状态
-make status
-```
-
-#### 使用 Docker Compose
-
-```bash
-# 构建并启动
-docker-compose up -d --build
-
-# 查看日志
-docker-compose logs -f
-
-# 查看状态
-docker-compose ps
-```
-
-### 4. 访问应用
-
-- **API 端点**: http://localhost:8080/api/v1
-- **前端界面**: http://localhost:8080/
-- **健康检查**: http://localhost:8080/api/v1/health
-
----
+本机开发使用 `make run` 或 `make dev`，HTTP 只绑定 `127.0.0.1:8080`。开发项目使用独立的数据卷；用 `make DEV=1 logs`、`make DEV=1 stop` 管理开发容器。不要将开发配置用于生产。
 
 ## Make 命令参考
 
@@ -94,48 +59,48 @@ docker-compose ps
 
 ```bash
 # 构建并启动
-docker-compose up -d
+docker compose up -d
 
 # 查看日志
-docker-compose logs -f todoapp
+docker compose logs -f todoapp
 
 # 查看状态
-docker-compose ps
+docker compose ps
 
 # 停止容器
-docker-compose down
+docker compose down
 
 # 重启容器
-docker-compose restart
+docker compose restart
 
 # 重新构建
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
 ### 数据管理
 
 ```bash
 # 进入数据库
-docker-compose exec todoapp sh -c "sqlite3 /app/data/todoapp.db"
+docker compose exec todoapp sh -c "sqlite3 /app/data/todoapp.db"
 
 # 备份数据库
-docker-compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
+docker compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
 
 # 恢复数据库
-docker-compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
+docker compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
 ```
 
 ### 调试
 
 ```bash
 # 进入容器 shell
-docker-compose exec todoapp sh
+docker compose exec todoapp sh
 
 # 查看资源使用
 docker stats todoapp
 
 # 查看日志（最近 100 行）
-docker-compose logs --tail=100 todoapp
+docker compose logs --tail=100 todoapp
 ```
 
 ---
@@ -217,7 +182,7 @@ volumes:
 make db-backup
 
 # 或手动
-docker-compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
+docker compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
 ```
 
 ### 恢复数据库
@@ -227,7 +192,7 @@ docker-compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
 make db-restore
 
 # 或手动
-docker-compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
+docker compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
 ```
 
 ---
@@ -237,7 +202,7 @@ docker-compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
 ### 启用 Nginx
 
 ```bash
-docker-compose --profile with-nginx up -d
+docker compose --profile with-nginx up -d
 ```
 
 ### 配置说明
@@ -262,7 +227,7 @@ Nginx 配置文件：`nginx.conf`
 
 4. 重启容器：
    ```bash
-   docker-compose restart
+   docker compose restart
    ```
 
 ---
@@ -301,23 +266,23 @@ Nginx 配置文件：`nginx.conf`
 
 ```bash
 # 查看详细日志
-docker-compose logs todoapp
+docker compose logs todoapp
 
 # 检查环境变量
-docker-compose config
+docker compose config
 
 # 验证配置
-docker-compose config --resolve-image-digests
+docker compose config --resolve-image-digests
 ```
 
 ### 数据库锁定
 
 ```bash
 # 重启容器
-docker-compose restart todoapp
+docker compose restart todoapp
 
 # 或清理锁文件（谨慎使用）
-docker-compose exec todoapp sh -c "rm -f /app/data/todoapp.db-journal"
+docker compose exec todoapp sh -c "rm -f /app/data/todoapp.db-journal"
 ```
 
 ### 健康检查失败
@@ -327,7 +292,7 @@ docker-compose exec todoapp sh -c "rm -f /app/data/todoapp.db-journal"
 curl http://localhost:8080/api/v1/health
 
 # 查看容器状态
-docker-compose ps
+docker compose ps
 ```
 
 ### 内存不足
@@ -348,8 +313,8 @@ docker network ls
 docker network inspect todoapp_todoapp-network
 
 # 重新创建网络
-docker-compose down
-docker-compose up -d
+docker compose down
+docker compose up -d
 ```
 
 ---
@@ -360,13 +325,13 @@ docker-compose up -d
 
 ```bash
 # 实时日志
-docker-compose logs -f
+docker compose logs -f
 
 # 最近 100 行
-docker-compose logs --tail=100
+docker compose logs --tail=100
 
 # 仅错误日志
-docker-compose logs | grep ERROR
+docker compose logs | grep ERROR
 ```
 
 ### 资源监控
@@ -400,7 +365,7 @@ curl http://localhost:8080/api/v1/health
 git pull
 
 # 重新构建
-docker-compose up -d --build
+docker compose up -d --build
 
 # 或使用 Make
 make rebuild
@@ -410,10 +375,10 @@ make rebuild
 
 ```bash
 # 更新一个实例
-docker-compose up -d --scale todoapp=2
+docker compose up -d --scale todoapp=2
 
 # 停止旧实例
-docker-compose up -d --scale todoapp=1
+docker compose up -d --scale todoapp=1
 ```
 
 ---
@@ -449,8 +414,8 @@ docker-compose up -d --scale todoapp=1
 
 2. **定期更新**
    ```bash
-   docker-compose pull
-   docker-compose up -d
+   docker compose pull
+   docker compose up -d
    ```
 
 3. **扫描镜像漏洞**

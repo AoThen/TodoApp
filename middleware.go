@@ -48,6 +48,7 @@ func pruneExpiredLoginAttempts(now time.Time) {
 		}
 	}
 }
+
 // 过期项的全表清理由后台定时清理完成，避免每次登录都遍历所有 IP
 func loginAllowed(ip string) bool {
 	attemptsMutex.Lock()
@@ -168,34 +169,57 @@ func globalRateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// trustedProxy 是否信任反向代理转发的客户端来源头（X-Real-IP / X-Forwarded-For）。
-// 仅当后端部署在可信反向代理（如 Nginx）之后时设为 true；直连时必须为 false，
-// 否则客户端可伪造这些头绕过基于 IP 的限流与审计。
-var trustedProxy = os.Getenv("TRUSTED_PROXY") == "true"
+var trustedProxyNetworks []*net.IPNet
 
-// getClientIP 获取客户端 IP 地址
-func getClientIP(r *http.Request) string {
-	if trustedProxy {
-		// 优先取 nginx 用 $remote_addr 覆盖写入的 X-Real-IP：该值不可能被客户端伪造
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			return realIP
-		}
-		// 回退取 X-Forwarded-For 最右元素：单层可信代理下，最右一段由代理追加
-		// （$proxy_add_x_forwarded_for），等于代理实际看到的直连地址；
-		// 取首段则恰好命中客户端可任意伪造的自报值，会绕过限流与登录锁定
-		forwarded := r.Header.Get("X-Forwarded-For")
-		if forwarded != "" {
-			ips := strings.Split(forwarded, ",")
-			if len(ips) > 0 {
-				return strings.TrimSpace(ips[len(ips)-1])
-			}
-		}
+func parseTrustedProxyNetworks(value string) ([]*net.IPNet, error) {
+	var networks []*net.IPNet
+	if strings.TrimSpace(value) == "" {
+		return networks, nil
 	}
-	// RemoteAddr 形如 "ip:port";IPv6 为 "[::1]:port"。用 SplitHostPort 正确剥离端口,
-	// 避免 strings.Split(...,":") 在 IPv6 下取值错误(导致所有 IPv6 客户端共用同一限流桶)
+	for _, cidr := range strings.Split(value, ",") {
+		_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil {
+			return nil, errors.New("TRUSTED_PROXY_CIDRS 必须是逗号分隔的 CIDR")
+		}
+		if bits, _ := network.Mask.Size(); bits == 0 {
+			return nil, errors.New("TRUSTED_PROXY_CIDRS 不允许信任所有来源")
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
+}
+
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
+	}
+	return host
+}
+
+func isTrustedProxy(host string) bool {
+	ip := net.ParseIP(host)
+	for _, network := range trustedProxyNetworks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func getClientIP(r *http.Request) string {
+	host := remoteHost(r)
+	if isTrustedProxy(host) {
+		// 单层代理须覆盖 X-Real-IP 或把直连客户端地址追加到 X-Forwarded-For 末尾。
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != nil {
+			return ip.String()
+		}
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			last := forwarded[strings.LastIndex(forwarded, ",")+1:]
+			if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
+				return ip.String()
+			}
+		}
 	}
 	return host
 }

@@ -75,9 +75,7 @@ func TestRefreshReplayAfterLogout(t *testing.T) {
 func TestConcurrentLoginRace(t *testing.T) {
 	cleanTables(t)
 	// 信任 X-Forwarded-For，使并发登录各用独立限流桶，避免登录限流误伤并发断言
-	origTrusted := trustedProxy
-	trustedProxy = true
-	t.Cleanup(func() { trustedProxy = origTrusted })
+	setTestTrustedProxyNetworks(t, "127.0.0.1/32,::1/128")
 
 	const n = 10
 	var wg sync.WaitGroup
