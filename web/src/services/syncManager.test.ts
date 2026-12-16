@@ -407,4 +407,34 @@ describe('syncManager', () => {
     expect(mockedDb.clearDelta).toHaveBeenCalledWith(1);
     expect(mockedDb.clearDelta).not.toHaveBeenCalledWith(550);
   });
+
+  it('分批同步中途失败：失败轮次不清理 delta 也不推游标，滞留部分下轮重发', async () => {
+    const deltas = Array.from({ length: 600 }, (_, i) => makeDelta(i + 1, `bulk-${i}`));
+    // 轮 1 拉取全部 600 条；轮 2（失败）真实队列中只剩未被清理的 100 条
+    mockedDb.takeSyncBatch
+      .mockResolvedValueOnce(deltas as never)
+      .mockResolvedValueOnce(deltas.slice(500) as never);
+    mockedSync
+      .mockResolvedValueOnce({
+        server_changes: [],
+        client_changes: deltas.slice(0, 500).map(d => ({ local_id: d.local_id, server_id: 1000, op: 'update' })),
+        conflicts: [],
+        last_cursor: 50,
+      })
+      .mockRejectedValueOnce(new Error('网络中断'));
+
+    await syncManager.sync();
+    await expect(syncManager.sync()).rejects.toThrow('网络中断');
+
+    // 轮 1 清理其回执 500 条；失败轮次 100 条全部保留（clearDelta 共 500 次）
+    expect(mockedSync).toHaveBeenCalledTimes(2);
+    const secondBatch = mockedSync.mock.calls[1][1] as Array<{ local_id: string }>;
+    expect(secondBatch).toHaveLength(100);
+    expect(secondBatch[0].local_id).toBe('bulk-500');
+    expect(mockedDb.clearDelta).toHaveBeenCalledTimes(500);
+    expect(mockedDb.clearDelta).not.toHaveBeenCalledWith(501);
+    // 失败轮次不推进游标：updateSyncMeta 仅轮 1 成功时调用一次
+    expect(mockedDb.updateSyncMeta).toHaveBeenCalledTimes(1);
+    expect(mockedDb.updateSyncMeta).toHaveBeenCalledWith('current-user', { last_cursor: 50, last_server_version: 0 });
+  });
 });
