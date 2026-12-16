@@ -117,7 +117,7 @@ func TestMain(m *testing.M) {
 	user2Tok = mustLogin("user2@test.local")
 
 	code := m.Run()
-	_ = testTS.Close()
+	testTS.Close()
 	_ = db.DB.Close()
 	cleanupDBFiles()
 	os.Exit(code)

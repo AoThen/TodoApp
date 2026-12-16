@@ -343,7 +343,8 @@ func TestServeReleasesWriterOnPeerCloseBeforeHandshake(t *testing.T) {
 		}
 		NewClient(hub, conn).Serve()
 	}))
-	defer func() { _ = srv.Close() }()
+	// httptest.Server.Close 无返回值，直接 defer 即可
+	defer srv.Close()
 	conn, _, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -306,7 +306,8 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		streamer := utils.NewCSVStreamer(w)
-		defer func() { _ = streamer.Close() }()
+		// streamer.Close 无返回值（仅写收尾），无需错误检查
+		defer streamer.Close()
 
 		headers := []string{
 			"id", "local_id", "server_version", "title", "description",
