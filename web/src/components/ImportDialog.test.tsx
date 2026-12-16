@@ -3,6 +3,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ImportDialog from './ImportDialog';
 import { apiService } from '../services/api';
 
+vi.mock('react-toastify', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
 vi.mock('../services/api', () => ({
   apiService: { importTasks: vi.fn() },
 }));

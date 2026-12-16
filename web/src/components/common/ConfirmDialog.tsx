@@ -1,0 +1,30 @@
+import React from 'react';
+
+interface ConfirmDialogProps {
+  title: string;
+  message: string;
+  confirmText?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+/**
+ * 轻量确认对话框：替代浏览器原生 window.confirm（阻塞且样式生硬），
+ * 视觉与既有 modal-overlay/modal-content 体系一致
+ */
+const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, message, confirmText = '确定', onConfirm, onCancel }) => {
+  return (
+    <div className="modal-overlay" onClick={onCancel}>
+      <div className="modal-content" onClick={e => e.stopPropagation()}>
+        <h3>{title}</h3>
+        <p>{message}</p>
+        <div className="modal-actions">
+          <button className="btn btn-secondary" onClick={onCancel}>取消</button>
+          <button className="btn btn-danger" onClick={onConfirm}>{confirmText}</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ConfirmDialog;

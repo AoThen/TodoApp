@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { toast } from 'react-toastify';
 import NotificationBell from './notifications/NotificationBell';
 import NotificationCenter from './notifications/NotificationCenter';
@@ -17,7 +17,11 @@ const NotificationSystem: React.FC<NotificationSystemProps> = ({ token }) => {
   const [unreadCount, setUnreadCount] = useState(0);
   const [isInitialized, setIsInitialized] = useState(false);
 
-  const notificationService = new NotificationService(apiService.getClient());
+  const notificationService = useMemo(
+    () => new NotificationService(apiService.getClient()),
+    // 实例无需随渲染重建：服务对象只是 api 客户端引用
+    []
+  );
 
   const fetchUnreadCount = async () => {
     try {

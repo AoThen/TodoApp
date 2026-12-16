@@ -69,6 +69,7 @@ interface TodoAppDB extends DBSchema {
       'by-status': string;
       'by-due-at': string;
       'by-last-modified': string;
+      'by-server-id': number;
     };
   };
   delta_queue: {
@@ -89,7 +90,8 @@ interface TodoAppDB extends DBSchema {
 }
 
 const DB_NAME = 'todoapp-db';
-const DB_VERSION = 1;
+// 前端库内部版本：v2 为 tasks 增加 by-server-id 索引（既有库升级时幂等补建）
+const DB_VERSION = 2;
 
 export class IndexedDBService {
   private db: IDBPDatabase<TodoAppDB> | null = null;
@@ -118,6 +120,13 @@ export class IndexedDBService {
           taskStore.createIndex('by-status', 'status');
           taskStore.createIndex('by-due-at', 'due_at');
           taskStore.createIndex('by-last-modified', 'last_modified');
+          taskStore.createIndex('by-server-id', 'server_id');
+        } else {
+          // 既有库升级：幂等补建索引（索引已存在时跳过）
+          const taskStore = db.objectStore('tasks');
+          if (!taskStore.indexNames.contains('by-server-id')) {
+            taskStore.createIndex('by-server-id', 'server_id');
+          }
         }
 
         // Delta queue store
@@ -204,8 +213,9 @@ export class IndexedDBService {
   }
 
   async getTaskByServerId(serverId: number): Promise<Task | undefined> {
-    const all = await this.db!.getAll('tasks');
-    return all.find(t => t.server_id === serverId);
+    // 走 by-server-id 索引点查，替代全表扫描（server_id 为 0/负数无匹配任务）
+    if (serverId <= 0) return undefined;
+    return this.db!.getIndex('tasks', 'by-server-id').get(serverId);
   }
 
   async getAllTasks(): Promise<Task[]> {
@@ -360,8 +370,31 @@ export class IndexedDBService {
   }
 
   // Conflict operations
+  /**
+   * 入冲突队列：同一 (local_id, server_id) 的冲突就地更新而非新增。
+   * version_conflict 的 delta 会滞留逐轮重放，不去重时每轮同步都会新增一条记录，
+   * 导致 IndexedDB 冲突表无界增长且 resolve 按 local_id 匹配产生歧义。
+   */
   async addConflict(conflict: Omit<Conflict, 'id'>): Promise<number> {
-    return this.db!.add('conflicts', conflict);
+    const tx = this.db!.transaction('conflicts', 'readwrite');
+    const existing = await tx.store.getAll();
+    const dup = existing.find(c => c.local_id === conflict.local_id && c.server_id === conflict.server_id);
+    let id: number;
+    if (dup && dup.id != null) {
+      await tx.store.put({
+        ...dup,
+        reason: conflict.reason,
+        options: conflict.options,
+        conflicts: conflict.conflicts,
+        server_version: conflict.server_version,
+        created_at: conflict.created_at,
+      });
+      id = dup.id;
+    } else {
+      id = await tx.store.add(conflict);
+    }
+    await tx.done;
+    return id;
   }
 
   async getConflicts(): Promise<Conflict[]> {

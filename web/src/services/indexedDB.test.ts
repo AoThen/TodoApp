@@ -229,6 +229,35 @@ describe('indexedDBService', () => {
     expect(await indexedDBService.getConflicts()).toHaveLength(0);
   });
 
+  it('冲突入队按 (local_id, server_id) 去重：同键重复入队就地更新而非新增', async () => {
+    await indexedDBService.addConflict({ local_id: 'dup-1', server_id: 11, reason: 'version_conflict', options: ['a'], created_at: 't1' });
+    const id = await indexedDBService.addConflict({ local_id: 'dup-1', server_id: 11, reason: 'version_conflict', options: ['b'], server_version: 9, created_at: 't2' });
+
+    let list = await indexedDBService.getConflicts();
+    expect(list).toHaveLength(1);
+    expect(list[0].options).toEqual(['b']);
+    expect(list[0].server_version).toBe(9);
+    expect(list[0].id).toBe(id);
+
+    // 不同 local_id 的同 server_id 冲突仍各自独立
+    await indexedDBService.addConflict({ local_id: 'dup-2', server_id: 11, reason: 'version_conflict', options: ['c'], created_at: 't3' });
+    list = await indexedDBService.getConflicts();
+    expect(list).toHaveLength(2);
+
+    await indexedDBService.clearAllConflicts();
+  });
+
+  it('getTaskByServerId 走索引点查', async () => {
+    const uid = uniqueUser();
+    const task = await indexedDBService.addTask(makeTask(uid, '索引查询'));
+    await indexedDBService.updateTask(task.local_id, { server_id: 77 });
+
+    expect((await indexedDBService.getTaskByServerId(77))?.local_id).toBe(task.local_id);
+    expect(await indexedDBService.getTaskByServerId(0)).toBeUndefined();
+
+    await indexedDBService.deleteTask(task.local_id);
+  });
+
   it('getAllData 与 importData 往返', async () => {
     const uid = uniqueUser();
     const task = await indexedDBService.addTask(makeTask(uid, '备份任务'));

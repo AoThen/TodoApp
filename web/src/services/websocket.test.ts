@@ -347,4 +347,73 @@ describe('websocketService', () => {
     expect(handler.mock.calls[0][0].data).toEqual({ x: 1 });
     websocketService.offMessage('notification');
   });
+
+  it('重连耗尽后 online 事件触发 tryResume 恢复连接', async () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('access_token', 'tok-resume');
+    try {
+      await websocketService.connect('tok-resume', true);
+      await flushAsync();
+
+      // 连续断开直至耗尽（5 次退避重连）
+      for (let i = 0; i < 5; i++) {
+        MockWebSocket.instances[i].onclose?.();
+        await vi.advanceTimersByTimeAsync(Math.pow(2, i + 1) * 1000);
+      }
+      MockWebSocket.instances[5].onclose?.();
+      await vi.advanceTimersByTimeAsync(100000);
+      expect(MockWebSocket.instances).toHaveLength(6);
+      expect(websocketService.isReconnectExhausted()).toBe(true);
+
+      // 弱网恢复：online 事件驱动 tryResume 重建连接
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(MockWebSocket.instances).toHaveLength(7);
+      expect(websocketService.isReconnectExhausted()).toBe(false);
+    } finally {
+      sessionStorage.removeItem('access_token');
+      vi.useRealTimers();
+    }
+  });
+
+  it('重连耗尽且无可用令牌时 online 事件不恢复', async () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('access_token', 'tok-notoken');
+    try {
+      await websocketService.connect('tok-notoken', true);
+      await flushAsync();
+
+      // 连续断开直至耗尽（5 次退避重连）
+      for (let i = 0; i < 5; i++) {
+        MockWebSocket.instances[i].onclose?.();
+        await vi.advanceTimersByTimeAsync(Math.pow(2, i + 1) * 1000);
+      }
+      MockWebSocket.instances[5].onclose?.();
+      await vi.advanceTimersByTimeAsync(100000);
+      expect(websocketService.isReconnectExhausted()).toBe(true);
+
+      // 令牌被清（登出后存储清空 + 内存令牌失效）：online 不应无力地重建连接
+      sessionStorage.removeItem('access_token');
+      localStorage.removeItem('access_token');
+      (websocketService as unknown as { token: string }).token = '';
+
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(MockWebSocket.instances).toHaveLength(6);
+    } finally {
+      sessionStorage.removeItem('access_token');
+      vi.useRealTimers();
+    }
+  });
+
+  it('主动 disconnect 后 online 事件不触发自动恢复', async () => {
+    await websocketService.connect('tok-manual-close', false);
+    websocketService.disconnect();
+    expect(MockWebSocket.instances).toHaveLength(1);
+
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('visibilitychange'));
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(websocketService.isConnected()).toBe(false);
+  });
 });

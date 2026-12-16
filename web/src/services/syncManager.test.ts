@@ -385,4 +385,26 @@ describe('syncManager', () => {
       vi.useRealTimers();
     }
   });
+
+  it('积压超过 500 条时仅发送前 500 条，滞留 delta 保留待下轮（与服务端上限对齐）', async () => {
+    const deltas = Array.from({ length: 600 }, (_, i) => makeDelta(i + 1, `bulk-${i}`));
+    mockedDb.takeSyncBatch.mockResolvedValue(deltas as never);
+    mockedSync.mockResolvedValue({
+      server_changes: [],
+      client_changes: deltas.slice(0, 500).map(d => ({ local_id: d.local_id, server_id: 1000, op: 'update' })),
+      conflicts: [],
+      last_cursor: 50,
+    });
+
+    await syncManager.sync();
+
+    // 服务端只收到前 500 条
+    expect(mockedSync).toHaveBeenCalledTimes(1);
+    const sentChanges = mockedSync.mock.calls[0][1] as Array<{ id: number }>;
+    expect(sentChanges).toHaveLength(500);
+    // 仅本轮发出的 500 条回执被清理，后 100 条滞留队列
+    expect(mockedDb.clearDelta).toHaveBeenCalledTimes(500);
+    expect(mockedDb.clearDelta).toHaveBeenCalledWith(1);
+    expect(mockedDb.clearDelta).not.toHaveBeenCalledWith(550);
+  });
 });

@@ -8,8 +8,10 @@ import {
 } from './accountScope';
 
 function makeToken(sub: unknown): string {
-  const payload = btoa(encodeURIComponent(JSON.stringify({ sub })));
-  return `h.${payload}.s`;
+  // 与 tokenUserId 的解码方向互逆：原始 JSON payload 直接 base64url 编码
+  let b64 = btoa(JSON.stringify({ sub }));
+  b64 = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `h.${b64}.s`;
 }
 
 describe('accountScope', () => {

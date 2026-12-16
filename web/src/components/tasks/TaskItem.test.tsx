@@ -94,13 +94,14 @@ describe('TaskItem', () => {
     expect(onEdit).not.toHaveBeenCalled();
   });
 
-  it('取消确认时不删除', () => {
-    vi.stubGlobal('confirm', vi.fn(() => false));
+  it('点击 Delete 直接上报 onDelete（删除确认由上层 ConfirmDialog 处理）', () => {
+    const task = makeTask();
     render(
-      <TaskItem task={makeTask()} onDelete={onDelete} onToggleSelect={onToggleSelect} onEdit={onEdit} onToggleStatus={onToggleStatus} isSelected={false} />
+      <TaskItem task={task} onDelete={onDelete} onToggleSelect={onToggleSelect} onEdit={onEdit} onToggleStatus={onToggleStatus} isSelected={false} />
     );
+    vi.stubGlobal('confirm', vi.fn(() => false)); // 即使原生 confirm 被拒也不应影响上报
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(onDelete).not.toHaveBeenCalled();
+    expect(onDelete).toHaveBeenCalledWith(task);
   });
 
   it('选中态：checkbox 勾选且容器带 selected 类', () => {

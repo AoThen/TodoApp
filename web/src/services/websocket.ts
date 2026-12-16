@@ -28,6 +28,7 @@ class WebSocketService {
   private ready: boolean = false;
   private messageHandlers: Map<string, (msg: WSMessage) => void> = new Map();
   private reconnectAttempts: number = 0;
+  private manualClose = false;
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private handshakeTimer: number | null = null;
@@ -47,6 +48,8 @@ class WebSocketService {
     // 仅手动连接时重置重连计数；自动重连路径必须保留计数，否则退避上限永不生效
     if (!isReconnect) {
       this.reconnectAttempts = 0;
+      // 新会话开始：清除"用户主动断开"标记，允许后续在线事件驱动恢复
+      this.manualClose = false;
     }
 
     // Determine WebSocket protocol based on current page protocol
@@ -254,6 +257,8 @@ class WebSocketService {
       console.log(`[WebSocket] Reconnecting in ${delay}ms... (attempt ${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`);
 
       this.reconnectTimer = window.setTimeout(() => {
+        // 定时器触发即失效：归零后 isReconnectExhausted 才能在耗尽时成立
+        this.reconnectTimer = null;
         // 重连时读取最新 access_token：断线期间可能已刷新令牌，复用旧 token 会持续 401
         const latestToken = safeStorage.get('access_token') || this.token;
         if (latestToken) {
@@ -261,6 +266,8 @@ class WebSocketService {
         }
       }, delay);
     } else {
+      // 确保定时器归零：online/visibilitychange 的 tryResume 以此判定耗尽状态
+      this.reconnectTimer = null;
       console.error('[WebSocket] Max reconnect attempts reached');
     }
   }
@@ -288,6 +295,21 @@ class WebSocketService {
     }
     this.ready = false;
     this.reconnectAttempts = 0;
+    // 标记用户主动断开：online/visibilitychange 事件不得触发自动恢复
+    this.manualClose = true;
+  }
+
+  /** 自动重连是否已耗尽上限（且当前没有排程中的重连） */
+  isReconnectExhausted(): boolean {
+    return this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS && this.reconnectTimer === null;
+  }
+
+  /** 在线/回到前台后恢复重连：仅对"耗尽且非主动断开"的会话生效 */
+  tryResume(): void {
+    if (this.manualClose || !this.isReconnectExhausted()) return;
+    const token = safeStorage.get('access_token') || this.token;
+    if (!token) return;
+    this.connect(token, this.encryptionEnabled, false);
   }
 
   isConnected(): boolean {
@@ -296,3 +318,12 @@ class WebSocketService {
 }
 
 export const websocketService = new WebSocketService();
+
+// 重连耗尽后的被动恢复：网络恢复（online）或标签页回到前台时尝试重建连接。
+// 单例服务注册一次事件；tryResume 内部守卫（主动断开/未耗尽/无令牌）保证不会误连。
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => websocketService.tryResume());
+  window.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') websocketService.tryResume();
+  });
+}

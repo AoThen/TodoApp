@@ -10,6 +10,7 @@ import BatchDeleteDialog from './components/BatchDeleteDialog';
 import UndoToast from './components/UndoToast';
 import ImportDialog from './components/ImportDialog';
 import ErrorBoundary from './components/common/ErrorBoundary';
+import ConfirmDialog from './components/common/ConfirmDialog';
 import Header from './components/layout/Header';
 import LoginPage from './components/auth/LoginPage';
 import TaskList from './components/tasks/TaskList';
@@ -328,19 +329,29 @@ const AppContent: React.FC = () => {
     }
   }, [tasks, authToken, enqueueTaskChange]);
 
-  const handleDeleteTask = async (task: Task) => {
-    const revision = getAccountRevision();
-    const confirmed = window.confirm(`确定要删除任务"${task.title}"吗？`);
-    if (!confirmed) {
-      return;
-    }
-    
-    await indexedDBService.deleteTask(task.local_id);
-    if (revision !== getAccountRevision()) return;
-    setTasks(prev => prev.filter(t => t.local_id !== task.local_id));
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState<Task | null>(null);
 
-    if (authToken) {
-      await enqueueTaskChange(task, 'delete', {});
+  // 删除确认统一走 ConfirmDialog：先上报再确认，原生对话框会阻塞整页且样式生硬
+  const handleDeleteTask = (task: Task) => {
+    setConfirmDeleteTask(task);
+  };
+
+  const executeDeleteTask = async (task: Task) => {
+    try {
+      const revision = getAccountRevision();
+      await indexedDBService.deleteTask(task.local_id);
+      if (revision !== getAccountRevision()) return;
+      setTasks(prev => prev.filter(t => t.local_id !== task.local_id));
+
+      if (authToken) {
+        await enqueueTaskChange(task, 'delete', {});
+      }
+    } catch (error) {
+      console.error('删除任务失败:', error);
+      toast.error('删除任务失败');
+    } finally {
+      // 无论成功/失败/账号切换提前返回，对话框都要关闭，避免旧账号任务的确认框滞留界面
+      setConfirmDeleteTask(null);
     }
   };
 
@@ -368,14 +379,14 @@ const AppContent: React.FC = () => {
   const handleBatchDelete = async () => {
     const revision = getAccountRevision();
     if (!authToken) {
-      alert('Please login first');
+      toast.error('请先登录');
       setShowBatchConfirm(false);
       return;
     }
 
     const selectedTasksArr = Array.from(selectedTasks);
     if (selectedTasksArr.length === 0) {
-      alert('请先选择要删除的任务');
+      toast.error('请先选择要删除的任务');
       return;
     }
 
@@ -419,7 +430,7 @@ const AppContent: React.FC = () => {
 
     } catch (error: unknown) {
       console.error('Batch delete failed:', error);
-      alert('批量删除失败');
+      toast.error('批量删除失败');
       setShowBatchConfirm(false);
     } finally {
       setIsLoading(false);
@@ -437,7 +448,7 @@ const AppContent: React.FC = () => {
       setUndoTaskIds([]);
     } catch (error) {
       console.error('Undo failed:', error);
-      alert('撤销失败');
+      toast.error('撤销失败');
     } finally {
       setIsLoading(false);
     }
@@ -445,7 +456,7 @@ const AppContent: React.FC = () => {
 
   const handleManualSync = async () => {
     if (!authToken) {
-      alert('Please login first');
+      toast.error('请先登录');
       return;
     }
 
@@ -455,7 +466,7 @@ const AppContent: React.FC = () => {
       refreshTasks();
     } catch (error) {
       console.error('Sync failed:', error);
-      alert('Sync failed. Please try again.');
+      toast.error('同步失败，请重试');
     } finally {
       setIsSyncing(false);
     }
@@ -463,7 +474,7 @@ const AppContent: React.FC = () => {
 
   const handleImport = async () => {
     if (!authToken) {
-      alert('Please login first');
+      toast.error('请先登录');
       return;
     }
     setShowImport(true);
@@ -591,6 +602,16 @@ const AppContent: React.FC = () => {
           count={selectedTasks.size}
           onConfirm={handleBatchDelete}
           onCancel={() => setShowBatchConfirm(false)}
+        />
+      )}
+
+      {confirmDeleteTask && (
+        <ConfirmDialog
+          title="删除任务"
+          message={`确定要删除任务"${confirmDeleteTask.title}"吗？`}
+          confirmText="删除"
+          onConfirm={() => void executeDeleteTask(confirmDeleteTask)}
+          onCancel={() => setConfirmDeleteTask(null)}
         />
       )}
 

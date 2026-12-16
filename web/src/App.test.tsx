@@ -7,6 +7,7 @@ vi.mock('./services/indexedDB', () => ({
     init: vi.fn(async () => undefined),
     close: vi.fn(),
     getTaskByLocalId: vi.fn(async () => undefined),
+    getTaskByServerId: vi.fn(async () => undefined),
     getTasksByUser: vi.fn(async () => []),
     getPendingDeltas: vi.fn(async () => []),
     clearDelta: vi.fn(async () => undefined),
@@ -16,6 +17,8 @@ vi.mock('./services/indexedDB', () => ({
     clearAllTasks: vi.fn(async () => undefined),
     clearAllDeltas: vi.fn(async () => undefined),
     clearAllConflicts: vi.fn(async () => undefined),
+    getConflicts: vi.fn(async () => []),
+    clearConflict: vi.fn(async () => undefined),
     clearDeltasByLocalIds: vi.fn(async () => undefined),
     clearDeltasByTask: vi.fn(async () => undefined),
     upsertTask: vi.fn(async () => undefined),
@@ -143,7 +146,6 @@ describe('App 登录守卫', () => {
       ],
       pagination: { page: 1, pages: 1, total: 1 },
     } as never);
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     sessionStorage.setItem('access_token', 'token-ops');
     render(<App />);
     expect(await screen.findByText('任务甲')).toBeInTheDocument();
@@ -155,13 +157,12 @@ describe('App 登录守卫', () => {
       expect(vi.mocked(indexedDBService.updateTask)).toHaveBeenCalled();
     });
 
-    // 确认后删除任务
+    // 删除确认走 ConfirmDialog：点 Delete 后出现对话框，点"删除"才实际删除
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
     await waitFor(() => {
       expect(vi.mocked(indexedDBService.deleteTask)).toHaveBeenCalled();
     });
-    expect(confirmSpy).toHaveBeenCalled();
-    confirmSpy.mockRestore();
   });
 
   it('服务端本页为空且有未同步增量时，保留本地回读避免白屏', async () => {
@@ -377,11 +378,10 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
     expect(vi.mocked(apiService.restoreTask)).toHaveBeenCalledWith(2);
   });
 
-  it('批量删除失败时弹出中文错误且不进入撤销态', async () => {
+  it('批量删除失败时提示中文错误且不进入撤销态', async () => {
     const { apiService } = await import('./services/api');
     vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
     vi.mocked(apiService.batchDeleteTasks).mockRejectedValueOnce(new Error('500'));
-    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
     sessionStorage.setItem('access_token', 'token-batch-fail');
     render(<App />);
     await screen.findByText('批量甲');
@@ -390,16 +390,15 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
     fireEvent.click(screen.getByRole('button', { name: /批量删除/ }));
     fireEvent.click(await screen.findByRole('button', { name: '确定删除' }));
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('批量删除失败'));
+    const { toast } = await import('react-toastify');
+    await waitFor(() => expect(vi.mocked(toast).error).toHaveBeenCalledWith('批量删除失败'));
     expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument();
-    alertSpy.mockRestore();
   });
 
   it('手动同步成功不弹提示，失败弹出中文错误', async () => {
     const { apiService } = await import('./services/api');
     const { syncManager } = await import('./services/syncManager');
     vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
-    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
     sessionStorage.setItem('access_token', 'token-manual-sync');
     render(<App />);
     await screen.findByText('批量甲');
@@ -407,12 +406,11 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
     vi.mocked(syncManager.sync).mockResolvedValueOnce(undefined);
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
     await new Promise(r => setTimeout(r, 0));
-    expect(alertSpy).not.toHaveBeenCalled();
 
     vi.mocked(syncManager.sync).mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
-    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Sync failed. Please try again.'));
-    alertSpy.mockRestore();
+    const { toast } = await import('react-toastify');
+    await waitFor(() => expect(vi.mocked(toast).error).toHaveBeenCalledWith('同步失败，请重试'));
   });
 
   it('删除任务在确认框取消时不实际删除', async () => {
@@ -422,17 +420,20 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
       tasks: [twoTasks.tasks[0]],
       pagination: twoTasks.pagination,
     } as never);
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     sessionStorage.setItem('access_token', 'token-cancel-del');
     render(<App />);
     await screen.findByText('批量甲');
 
+    // 点 Delete 仅打开确认对话框，此时尚未删除
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(confirmSpy).toHaveBeenCalled();
-    await new Promise(r => setTimeout(r, 0));
+    const dialog = await screen.findByText('确定要删除任务"批量甲"吗？');
     expect(vi.mocked(indexedDBService.deleteTask)).not.toHaveBeenCalled();
+
+    // 点"取消"关闭对话框，任务仍在
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('确定要删除任务"批量甲"吗？')).not.toBeInTheDocument();
     expect(screen.getByText('批量甲')).toBeInTheDocument();
-    confirmSpy.mockRestore();
+    expect(vi.mocked(indexedDBService.deleteTask)).not.toHaveBeenCalled();
   });
 
   it('编辑弹窗保存：todo→done 写入完成时间，再改回非完成时清除完成时间', async () => {

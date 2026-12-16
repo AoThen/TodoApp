@@ -1,9 +1,18 @@
 import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { Task, DeltaChange } from './indexedDB';
-
 import { accountStorageKey, getAccountRevision, getVerifiedUserId, tokenUserId } from '../utils/accountScope';
 import { safeStorage } from '../utils/safeStorage';
 import { encrypt, decryptRaw, isEncryptionConfigured } from '../utils/crypto';
+
+// 服务端分页返回结构（任务/用户列表通用）
+export interface Pagination {
+  page: number;
+  page_size: number;
+  total: number;
+  pages: number;
+  has_prev: boolean;
+  has_next: boolean;
+}
 // 默认同源相对路径：Go 静态托管 / Vite dev 代理 / Nginx 反代下均指向当前站点，
 // 避免把 localhost 烧进生产构建；分离部署时显式设置 VITE_API_URL 覆盖
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
@@ -192,7 +201,7 @@ class ApiService {
   }
 
   private generateRequestId(): string {
-    return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
   }
 
   private getAccessToken(): string | null {
@@ -309,7 +318,7 @@ class ApiService {
     search?: string;
     sort_by?: string;
     sort_order?: string;
-  }): Promise<{ tasks: Task[]; pagination: any }> {
+  }): Promise<{ tasks: Task[]; pagination: Pagination }> {
     const queryParams = new URLSearchParams();
     if (params) {
       Object.entries(params).forEach(([key, value]) => {

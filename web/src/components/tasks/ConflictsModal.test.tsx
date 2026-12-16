@@ -36,9 +36,9 @@ vi.mock('../../services/indexedDB', () => ({
     getTaskByLocalId: vi.fn(),
     updateTask: vi.fn().mockResolvedValue(undefined),
     upsertTask: vi.fn().mockResolvedValue(undefined),
-    deleteConflict: vi.fn().mockResolvedValue(undefined),
+    getConflicts: vi.fn(),
+    clearConflict: vi.fn().mockResolvedValue(undefined),
     clearDeltasByTask: vi.fn().mockResolvedValue(undefined),
-    clearDeltasByLocalIds: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -47,14 +47,19 @@ const enqueueLocalChange = syncManager.enqueueLocalChange as ReturnType<typeof v
 const getTaskByServerId = indexedDBService.getTaskByServerId as ReturnType<typeof vi.fn>;
 const updateTask = indexedDBService.updateTask as ReturnType<typeof vi.fn>;
 const upsertTask = indexedDBService.upsertTask as ReturnType<typeof vi.fn>;
-const deleteConflict = indexedDBService.deleteConflict as ReturnType<typeof vi.fn>;
+const getConflicts = indexedDBService.getConflicts as ReturnType<typeof vi.fn>;
+const clearConflict = indexedDBService.clearConflict as ReturnType<typeof vi.fn>;
 const clearDeltasByTask = indexedDBService.clearDeltasByTask as ReturnType<typeof vi.fn>;
 const getTask = (apiService as unknown as { getTask: ReturnType<typeof vi.fn> }).getTask;
 const toastSuccess = toast.success as ReturnType<typeof vi.fn>;
 const toastError = toast.error as ReturnType<typeof vi.fn>;
+const toastWarning = toast.warning as ReturnType<typeof vi.fn>;
 
-// 模拟真实 ID 空间：conflict.local_id 是 delta 队列 ID，与任务 local_id 不同
+// 模拟真实 ID 空间：conflict.local_id 是 delta 队列 ID，与任务 local_id 不同命名空间；
+// id 是 IndexedDB 冲突表自增主键（resolve 后按 id 删除）
+const CONFLICT_ID = 7;
 const sampleConflict = {
+  id: CONFLICT_ID,
   local_id: 'update-1763712-x9k2',
   server_id: 42,
   reason: 'intelligent_merge',
@@ -98,26 +103,39 @@ const localTask = {
 beforeEach(() => {
   vi.clearAllMocks();
   listeners.length = 0;
+  getConflicts.mockResolvedValue([]);
 });
 
-function renderWithConflict(conflict: unknown = sampleConflict) {
+// 弹窗数据源是 IndexedDB 存量冲突：把 record 预置进"库"，事件仅作触发信号
+async function renderWithConflict(conflict: unknown = sampleConflict) {
+  const record = { ...sampleConflict, ...(conflict as object) };
+  getConflicts.mockResolvedValue([record]);
   render(<ConflictsModal />);
-  act(() => {
-    listeners.forEach(cb => cb([conflict]));
-  });
+  await act(async () => {});
+  expect(record.id).toBeDefined();
 }
 
 describe('ConflictsModal', () => {
-  it('收到冲突通知后展示弹窗与冲突信息', () => {
-    renderWithConflict();
-    expect(screen.getByText('冲突解决')).toBeInTheDocument();
+  it('挂载时加载存量冲突并展示（刷新页面后仍可解决）', async () => {
+    getConflicts.mockResolvedValue([sampleConflict]);
+    render(<ConflictsModal />);
+    expect(await screen.findByText('冲突解决')).toBeInTheDocument();
     expect(screen.getByText(/intelligent_merge/)).toBeInTheDocument();
-    expect(screen.getByText('保留本地')).toBeInTheDocument();
-    expect(screen.getByText('使用服务器')).toBeInTheDocument();
   });
 
-  it('展示字段级冲突明细（服务器值 vs 本地值），未登记字段名回退原名', () => {
-    renderWithConflict({
+  it('新冲突事件触发从库重载并提示（append 会造成重复）', async () => {
+    getConflicts.mockResolvedValue([sampleConflict]);
+    render(<ConflictsModal />);
+    await screen.findByText('冲突解决');
+
+    act(() => {
+      listeners.forEach(cb => cb([sampleConflict]));
+    });
+    expect(toastWarning).toHaveBeenCalledWith('检测到 1 个冲突需要解决');
+  });
+
+  it('展示字段级冲突明细（服务器值 vs 本地值），未登记字段名回退原名', async () => {
+    await renderWithConflict({
       ...sampleConflict,
       conflicts: [
         { field_name: 'title', server_value: '服务器标题', client_value: '客户端标题' },
@@ -130,24 +148,25 @@ describe('ConflictsModal', () => {
     expect(screen.getByText(/描述：服务器「」 vs 本地「」/)).toBeInTheDocument();
   });
 
-  it('空字段级明细数组时不渲染明细区块', () => {
-    renderWithConflict({ ...sampleConflict, conflicts: [] });
+  it('空字段级明细数组时不渲染明细区块', async () => {
+    await renderWithConflict({ ...sampleConflict, conflicts: [] });
     expect(screen.queryByText(/服务器「/)).not.toBeInTheDocument();
   });
 
-  it('无字段级明细时不渲染明细区块', () => {
-    renderWithConflict();
+  it('无字段级明细时不渲染明细区块', async () => {
+    await renderWithConflict();
     expect(screen.queryByText(/服务器「/)).not.toBeInTheDocument();
   });
 
-  it('无冲突时不渲染弹窗', () => {
+  it('库中无冲突时不渲染弹窗', async () => {
     render(<ConflictsModal />);
+    await act(async () => {});
     expect(screen.queryByText('冲突解决')).not.toBeInTheDocument();
   });
 
   it('保留本地时按 server_id 取本地任务，并以冲突记录的版本号完整入队', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('保留本地'));
@@ -166,13 +185,13 @@ describe('ConflictsModal', () => {
       due_at: '2026-12-01T00:00:00Z',
     });
     expect(clientVersion).toBe(8);
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('已保留本地版本');
   });
 
   it('冲突记录缺少版本号时回退到本地任务的版本号', async () => {
     getTaskByServerId.mockResolvedValue({ ...localTask, server_version: 5 });
-    renderWithConflict({ ...sampleConflict, server_version: undefined });
+    await renderWithConflict({ ...sampleConflict, server_version: undefined });
 
     await act(async () => {
       fireEvent.click(screen.getByText('保留本地'));
@@ -184,7 +203,7 @@ describe('ConflictsModal', () => {
 
   it('本地无截止日期时重放不携带 due_at（避免误清服务端已设置的截止时间）', async () => {
     getTaskByServerId.mockResolvedValue({ ...localTask, due_at: undefined });
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('保留本地'));
@@ -196,21 +215,21 @@ describe('ConflictsModal', () => {
 
   it('本地数据缺失时提示错误并回退为服务器版本', async () => {
     getTaskByServerId.mockResolvedValue(undefined);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('保留本地'));
     });
 
     expect(enqueueLocalChange).not.toHaveBeenCalled();
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastError).toHaveBeenCalledWith('本地版本数据缺失，已保留服务器版本');
   });
 
   it('使用服务器版本：拉取服务端内容覆盖本地并清理滞留增量', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockResolvedValue(serverTask);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
@@ -230,28 +249,28 @@ describe('ConflictsModal', () => {
       localIds: ['local-1763711-ab'],
       serverIds: [42],
     });
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('已使用服务器版本');
   });
 
   it('使用服务器版本时任务已被删除：本地同步软删并提示', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockRejectedValue({ response: { status: 404 } });
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
     });
 
     expect(updateTask).toHaveBeenCalledWith('local-1763711-ab', expect.objectContaining({ is_deleted: true }));
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
   });
 
   it('使用服务器版本时网络失败：保留冲突记录待重试', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockRejectedValue({ response: { status: 500 } });
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
@@ -259,14 +278,14 @@ describe('ConflictsModal', () => {
 
     expect(updateTask).not.toHaveBeenCalled();
     expect(clearDeltasByTask).not.toHaveBeenCalled();
-    expect(deleteConflict).not.toHaveBeenCalled();
+    expect(clearConflict).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith('获取服务器版本失败，冲突保留');
   });
 
   it('本地无该任务时把服务端任务插入本地', async () => {
     getTaskByServerId.mockResolvedValue(undefined);
     getTask.mockResolvedValue(serverTask);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
@@ -276,39 +295,39 @@ describe('ConflictsModal', () => {
       local_id: 'server-42',
       title: '服务器标题',
     }));
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
   });
 
   it('冲突无 server_id 时直接清理冲突记录', async () => {
-    renderWithConflict({ ...sampleConflict, server_id: 0 });
+    await renderWithConflict({ ...sampleConflict, server_id: 0 });
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
     });
 
     expect(getTask).not.toHaveBeenCalled();
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('已使用服务器版本');
   });
 
   it('服务端返回空数据时清理冲突记录并保留本地版本', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockResolvedValue(null);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
     });
 
     expect(updateTask).not.toHaveBeenCalled();
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastError).toHaveBeenCalledWith('服务器版本数据缺失，已保留本地版本');
   });
 
   it('服务端任务已删除：本地软删并同步清理滞留增量', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockRejectedValue({ response: { status: 404 } });
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
@@ -319,28 +338,28 @@ describe('ConflictsModal', () => {
       localIds: ['local-1763711-ab'],
       serverIds: [42],
     });
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
   });
 
   it('服务端任务已删除且本地不存在时仅清冲突记录', async () => {
     getTaskByServerId.mockResolvedValue(undefined);
     getTask.mockRejectedValue({ response: { status: 410 } });
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
     });
 
     expect(updateTask).not.toHaveBeenCalled();
-    expect(deleteConflict).toHaveBeenCalledWith(sampleConflict.local_id);
+    expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('任务已删除，本地已同步');
   });
 
   it('解决最后一个冲突后关闭弹窗', async () => {
     getTaskByServerId.mockResolvedValue(localTask);
     getTask.mockResolvedValue(serverTask);
-    renderWithConflict();
+    await renderWithConflict();
 
     await act(async () => {
       fireEvent.click(screen.getByText('使用服务器'));
@@ -351,21 +370,22 @@ describe('ConflictsModal', () => {
 
   it('解决过程抛错时提示失败并保留冲突记录', async () => {
     getTaskByServerId.mockRejectedValueOnce(new Error('db lock'));
-    renderWithConflict(sampleConflict);
+    await renderWithConflict(sampleConflict);
 
     await act(async () => {
       fireEvent.click(screen.getByText('保留本地'));
     });
 
     expect(toastError).toHaveBeenCalledWith('解决冲突失败');
-    expect(deleteConflict).not.toHaveBeenCalled();
+    expect(clearConflict).not.toHaveBeenCalled();
   });
 
-  it('收到空冲突事件时展示空态文案', () => {
+  it('空冲突事件不打开弹窗（无冲突可解决）', () => {
     render(<ConflictsModal />);
     act(() => {
       listeners.forEach(cb => cb([]));
     });
-    expect(screen.getByText('没有待解决的冲突')).toBeInTheDocument();
+    expect(screen.queryByText('冲突解决')).not.toBeInTheDocument();
+    expect(toastWarning).not.toHaveBeenCalled();
   });
 });

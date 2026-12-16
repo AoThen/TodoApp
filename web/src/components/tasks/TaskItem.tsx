@@ -22,10 +22,7 @@ const RECURRENCE_LABELS: Record<string, string> = {
 const TaskItem: React.FC<TaskItemProps> = memo(({ task, onDelete, onToggleSelect, onEdit, onToggleStatus, isSelected, onReorder }) => {
   const handleDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = window.confirm(`确定要删除任务"${task.title}"吗？`);
-    if (!confirmed) {
-      return;
-    }
+    // 删除确认由上层对话框（ConfirmDialog）统一处理，任务行只负责上报
     onDelete(task);
   };
 

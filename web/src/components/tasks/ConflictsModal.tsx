@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'react-toastify';
 import { syncManager } from '../../services/syncManager';
-import { indexedDBService, Task } from '../../services/indexedDB';
+import { indexedDBService, Task, Conflict } from '../../services/indexedDB';
 import { apiService } from '../../services/api';
 
 const FIELD_LABELS: Record<string, string> = {
@@ -14,24 +14,52 @@ const FIELD_LABELS: Record<string, string> = {
 const fieldNameLabel = (name: string) => FIELD_LABELS[name] || name;
 
 const ConflictsModal: React.FC = () => {
-  const [conflicts, setConflicts] = useState<any[]>([]);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [show, setShow] = useState(false);
+  // 本地已解决的冲突 ID：事件重载若读到旧快照（含已解决项）时过滤掉，避免已解决冲突"复活"
+  const resolvedIdsRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
-    const handleConflicts = (newConflicts: any[]) => {
-      setConflicts(prev => [...prev, ...newConflicts]);
-      setShow(true);
-      toast.warning(`检测到 ${newConflicts.length} 个冲突需要解决`);
+    // 挂载时加载存量冲突：刷新页面/重新打开后未决冲突仍可解决，
+    // 且解决入口不因"只监听实时事件"而丢失
+    let mounted = true;
+    indexedDBService.getConflicts().then(list => {
+      const fresh = list.filter(c => !c.id || !resolvedIdsRef.current.has(c.id));
+      if (mounted && fresh.length > 0) {
+        setConflicts(fresh);
+        setShow(true);
+      }
+    }).catch(() => {});
+
+    const handleConflicts = (newConflicts: Conflict[]) => {
+      // 事件只作触发信号：冲突记录已在 addConflict 去重落库，
+      // 从库重载全量列表（与挂载加载同一数据源），避免 UI 内 append 产生重复项。
+      // 挂载守卫 + 已解决 ID 过滤：重载 await 期间被解决的冲突不会被旧快照复活，
+      // 卸载后也不会 setState
+      indexedDBService.getConflicts()
+        .then(list => {
+          if (!mounted) return;
+          const fresh = list.filter(c => !c.id || !resolvedIdsRef.current.has(c.id));
+          if (fresh.length > 0) {
+            setConflicts(fresh);
+            setShow(true);
+          }
+        })
+        .catch(() => {});
+      if (newConflicts.length > 0) {
+        toast.warning(`检测到 ${newConflicts.length} 个冲突需要解决`);
+      }
     };
 
     syncManager.onConflicts(handleConflicts);
     return () => {
+      mounted = false;
       syncManager.removeConflictListener(handleConflicts);
     };
   }, []);
 
   // 用服务端返回值覆盖本地任务，并清理该任务滞留的 update delta
-const overwriteLocalWithServer = async (
+  const overwriteLocalWithServer = async (
   localTask: Task,
   serverId: number,
   server: { title?: string; description?: string; status?: Task['status']; priority?: Task['priority']; due_at?: string | null; server_version: number; updated_at: string }
@@ -52,9 +80,15 @@ const overwriteLocalWithServer = async (
   });
 };
 
-const resolveConflict = async (index: number, resolution: 'local' | 'server') => {
+  // 清除冲突记录并登记为"已解决"，事件重载读到旧快照时据此过滤
+  const forgetConflict = async (id: number): Promise<void> => {
+    resolvedIdsRef.current.add(id);
+    await indexedDBService.clearConflict(id);
+  };
+
+  const resolveConflict = async (index: number, resolution: 'local' | 'server') => {
     const conflict = conflicts[index];
-    if (!conflict) return;
+    if (!conflict?.id) return;
 
     try {
       if (resolution === 'local') {
@@ -66,7 +100,7 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
           : undefined;
         if (!localTask || !conflict.server_id) {
           toast.error('本地版本数据缺失，已保留服务器版本');
-          await indexedDBService.deleteConflict(conflict.local_id);
+          await forgetConflict(conflict.id);
         } else {
           const clientVersion = conflict.server_version ?? localTask.server_version;
           const payload: Record<string, unknown> = {
@@ -81,7 +115,7 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
             payload.due_at = localTask.due_at;
           }
           await syncManager.enqueueLocalChange('update', payload, clientVersion);
-          await indexedDBService.deleteConflict(conflict.local_id);
+          await forgetConflict(conflict.id);
           toast.success('已保留本地版本');
         }
       } else {
@@ -89,7 +123,7 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
         // 旧实现只删冲突记录——本地 IndexedDB 仍保留冲突前的旧内容，
         // 后续任何编辑都以这份旧快照为基础重放，服务端合并结果被回退
         if (!conflict.server_id) {
-          await indexedDBService.deleteConflict(conflict.local_id);
+          await forgetConflict(conflict.id);
           toast.success('已使用服务器版本');
         } else {
           const localTask = await indexedDBService.getTaskByServerId(conflict.server_id);
@@ -109,7 +143,7 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
                   serverIds: [conflict.server_id],
                 });
               }
-              await indexedDBService.deleteConflict(conflict.local_id);
+              await forgetConflict(conflict.id);
               toast.success('任务已删除，本地已同步');
               setConflicts(prev => prev.filter((_, i) => i !== index));
               if (conflicts.length <= 1) setShow(false);
@@ -120,7 +154,7 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
           }
           if (!serverTask) {
             // 服务端未返回任务数据：冲突记录清理，以本地版本为准（保留本地内容）
-            await indexedDBService.deleteConflict(conflict.local_id);
+            await forgetConflict(conflict.id);
             toast.error('服务器版本数据缺失，已保留本地版本');
           } else if (!localTask) {
           // 本地无此任务（不应发生）：把服务端任务插入本地，供后续编辑/删除
@@ -128,11 +162,11 @@ const resolveConflict = async (index: number, resolution: 'local' | 'server') =>
             ...serverTask,
             local_id: `server-${serverTask.server_id}`,
           });
-          await indexedDBService.deleteConflict(conflict.local_id);
+          await forgetConflict(conflict.id);
           toast.success('已使用服务器版本');
         } else {
           await overwriteLocalWithServer(localTask, conflict.server_id, serverTask);
-          await indexedDBService.deleteConflict(conflict.local_id);
+          await forgetConflict(conflict.id);
           toast.success('已使用服务器版本');
         }
         }

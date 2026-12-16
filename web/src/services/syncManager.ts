@@ -7,6 +7,9 @@ import { makeUniqueId } from '../utils/uniqueId';
 
 type ConflictCallback = (conflicts: Conflict[]) => void;
 
+// 单批同步上限：与服务端 handleSync 的 500 条上限保持一致，超限客户端分批发送
+const MAX_SYNC_BATCH = 500;
+
 class SyncManager {
   private syncRevision: number | null = null;
   private syncIntervalId: number | null = null;
@@ -63,6 +66,9 @@ class SyncManager {
 
       if (!isCurrent()) return;
       const pendingDeltas = await indexedDBService.takeSyncBatch();
+      // 与服务端单批上限对齐：积压超过 500 条时先发送前 500 条，
+      // 剩余滞留队列下轮继续（delta 不会被 takeSyncBatch 删除，仅标记 insert fence）
+      const batch = pendingDeltas.slice(0, MAX_SYNC_BATCH);
 
       // 即使没有本地待发变更，也要携带游标拉取其他设备产生的服务端变更，
       // 避免被动设备（只看不改）永远收不到同步过来的新任务
@@ -72,7 +78,7 @@ class SyncManager {
       const lastCursor = syncMeta?.last_cursor ?? 0;
 
       if (!isCurrent()) return;
-      const response = await apiService.sync(lastCursor, pendingDeltas);
+      const response = await apiService.sync(lastCursor, batch);
 
       if (!isCurrent()) return;
       for (const serverChange of response.server_changes) {
@@ -93,7 +99,8 @@ class SyncManager {
 
       for (const clientChange of response.client_changes) {
         if (!isCurrent()) return;
-        const delta = pendingDeltas.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
+        // 仅匹配本轮实际发出的批次：未随批发送的滞留 delta 没有回执，保持原样下轮重发
+        const delta = batch.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
         if (!delta || delta.id == null) continue;
         if (delta.op === 'insert') {
           await indexedDBService.acknowledgeInsert(delta, clientChange.server_id, clientChange.server_version ?? 1);
