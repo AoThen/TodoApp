@@ -269,4 +269,82 @@ describe('websocketService', () => {
 
     sessionStorage.removeItem('access_token');
   });
+
+  it('字符串帧不走解密路径，直接解析并分发', async () => {
+    await websocketService.connect('tok-str', false);
+    const ws = MockWebSocket.instances[0];
+    const handler = vi.fn();
+    websocketService.onMessage('notification', handler);
+
+    ws.onopen?.();
+    ws.onmessage?.({ data: JSON.stringify({ type: 'notification', data: { t: 1 }, timestamp: 'now' }) });
+    await flushAsync();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].data).toEqual({ t: 1 });
+    websocketService.offMessage('notification');
+  });
+
+  it('加密模式握手未完成时拒绝发送普通消息', async () => {
+    await websocketService.connect('tok-gate', true);
+    const ws = MockWebSocket.instances[0];
+    ws.onopen?.();
+    // 不下发握手响应：ready 保持 false，普通消息必须被拒绝
+    await flushAsync();
+
+    const send = (websocketService as unknown as { send(m: unknown): Promise<void> }).send;
+    await expect(send.call(websocketService, { type: 'notification' })).rejects.toThrow('handshake not ready');
+  });
+
+  it('WebSocket 构造抛错时进入重连调度', async () => {
+    vi.useFakeTimers();
+    class Throwing extends MockWebSocket {
+      constructor(url: string, protocols?: string[]) {
+        super(url, protocols);
+        throw new Error('ctor fail');
+      }
+    }
+    vi.stubGlobal('WebSocket', Throwing);
+
+    await websocketService.connect('tok-ctor', false);
+    await vi.advanceTimersByTimeAsync(2000);
+    // 首次构造失败被捕获并调度 2s 后重连；重连再次构造仍失败（继续排程）
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it('连接非 OPEN 状态时心跳不发送', async () => {
+    vi.useFakeTimers();
+    await websocketService.connect('tok-ping-guard', false);
+    const ws = MockWebSocket.instances[0];
+    ws.onopen?.();
+    await flushAsync();
+    ws.sent.length = 0;
+
+    // 仅把状态改为 CLOSED（不触发 onclose），心跳守卫必须跳过发送
+    ws.readyState = MockWebSocket.CLOSED;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(ws.sent).toHaveLength(0);
+  });
+
+  it('ArrayBuffer 帧与 Blob 帧同样可解密分发', async () => {
+    await websocketService.connect('tok-ab', true);
+    const ws = MockWebSocket.instances[0];
+    const handler = vi.fn();
+    websocketService.onMessage('notification', handler);
+
+    ws.onopen?.();
+    await new Promise(r => setTimeout(r, 250));
+    ws.emitBlobMessage(JSON.stringify({ type: 'handshake', encryption_enabled: true, timestamp: 't' }));
+    await flushAsync();
+    await new Promise(r => setTimeout(r, 250));
+    expect(websocketService.isConnected()).toBe(true);
+
+    const msg = JSON.stringify({ type: 'notification', data: { x: 1 }, timestamp: 't' });
+    ws.onmessage?.({ data: new TextEncoder().encode(msg).buffer } as never);
+    await flushAsync();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].data).toEqual({ x: 1 });
+    websocketService.offMessage('notification');
+  });
 });

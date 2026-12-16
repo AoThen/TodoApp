@@ -101,4 +101,30 @@ describe('TaskEditModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('稀疏任务（空描述/无截止时间/无循环）初始化空表单', () => {
+    setup({ description: '', due_at: undefined, recurrence_type: undefined });
+    // 标题保留，备注与截止日期为空值
+    expect(screen.getByDisplayValue('旧标题')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('补充说明…')).toHaveValue('');
+    expect(document.querySelector('input[type="date"]')?.value).toBe('');
+    // 循环下拉回到"不重复"（value 为空串）
+    const selects = screen.getAllByRole('combobox');
+    expect((selects[2] as HTMLSelectElement).value).toBe('');
+  });
+
+  it('任务属性切换时表单随 useEffect 同步到新任务', () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    const taskA: Task = { ...baseTask, title: '任务A', status: 'todo', description: '备注A' };
+    const taskB: Task = { ...baseTask, title: '任务B', status: 'done', description: '备注B', due_at: undefined };
+    const { rerender } = render(<TaskEditModal task={taskA} onSave={onSave} onClose={onClose} />);
+    expect(screen.getByDisplayValue('任务A')).toBeInTheDocument();
+
+    rerender(<TaskEditModal task={taskB} onSave={onSave} onClose={onClose} />);
+    expect(screen.getByDisplayValue('任务B')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('备注B')).toBeInTheDocument();
+    expect((screen.getAllByRole('combobox')[0] as HTMLSelectElement).value).toBe('done');
+    expect(document.querySelector('input[type="date"]')?.value).toBe('');
+  });
 });

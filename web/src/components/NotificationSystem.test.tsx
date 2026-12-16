@@ -83,6 +83,17 @@ describe('NotificationSystem', () => {
     await waitFor(() => expect(screen.getByText('3')).toBeInTheDocument());
   });
 
+  it('未读数拉取失败时记录日志且组件正常挂载', async () => {
+    mockService.getUnreadCount.mockRejectedValue(new Error('net down'));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<NotificationSystem token="token-err" />);
+
+    await waitFor(() => expect(mockService.getUnreadCount).toHaveBeenCalled());
+    expect(errSpy).toHaveBeenCalledWith('Failed to fetch unread count:', expect.any(Error));
+    expect(screen.getByTitle('通知中心')).toBeInTheDocument();
+    errSpy.mockRestore();
+  });
+
   it('卸载时注销消息处理器并断开连接', async () => {
     const { unmount } = render(<NotificationSystem token="token-1" />);
     await waitFor(() => expect(mockWs.onMessage).toHaveBeenCalled());

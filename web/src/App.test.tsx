@@ -342,3 +342,133 @@ describe('App 登录守卫', () => {
     expect(sessionStorage.getItem('access_token')).toBeNull();
   });
 });
+
+describe('App 批量删除 / 手动同步 / 编辑保存', () => {
+  const twoTasks = {
+    tasks: [
+      { id: 1, local_id: 'lb1', title: '批量甲', description: '', status: 'todo', priority: 'medium', is_deleted: false, server_version: 1, created_at: 't0', updated_at: 't0' },
+      { id: 2, local_id: 'lb2', title: '批量乙', description: '', status: 'todo', priority: 'medium', is_deleted: false, server_version: 1, created_at: 't0', updated_at: 't0' },
+    ],
+    pagination: { page: 1, pages: 1, total: 2 },
+  };
+
+  beforeEach(() => {
+    cleanup();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it('全选并确认批量删除：调用批量接口、展示撤销条，撤销恢复任务', async () => {
+    const { apiService } = await import('./services/api');
+    vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
+    sessionStorage.setItem('access_token', 'token-batch');
+    render(<App />);
+    await screen.findByText('批量甲');
+
+    // 页面上第一个复选框是批量操作栏的"全选"
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click(screen.getByRole('button', { name: /批量删除/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '确定删除' }));
+
+    await waitFor(() => expect(vi.mocked(apiService.batchDeleteTasks)).toHaveBeenCalled());
+    const undoBtn = await screen.findByRole('button', { name: '撤销' });
+    fireEvent.click(undoBtn);
+    await waitFor(() => expect(vi.mocked(apiService.restoreTask)).toHaveBeenCalledWith(1));
+    expect(vi.mocked(apiService.restoreTask)).toHaveBeenCalledWith(2);
+  });
+
+  it('批量删除失败时弹出中文错误且不进入撤销态', async () => {
+    const { apiService } = await import('./services/api');
+    vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
+    vi.mocked(apiService.batchDeleteTasks).mockRejectedValueOnce(new Error('500'));
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    sessionStorage.setItem('access_token', 'token-batch-fail');
+    render(<App />);
+    await screen.findByText('批量甲');
+
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click(screen.getByRole('button', { name: /批量删除/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '确定删除' }));
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('批量删除失败'));
+    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument();
+    alertSpy.mockRestore();
+  });
+
+  it('手动同步成功不弹提示，失败弹出中文错误', async () => {
+    const { apiService } = await import('./services/api');
+    const { syncManager } = await import('./services/syncManager');
+    vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    sessionStorage.setItem('access_token', 'token-manual-sync');
+    render(<App />);
+    await screen.findByText('批量甲');
+
+    vi.mocked(syncManager.sync).mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
+    await new Promise(r => setTimeout(r, 0));
+    expect(alertSpy).not.toHaveBeenCalled();
+
+    vi.mocked(syncManager.sync).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Sync failed. Please try again.'));
+    alertSpy.mockRestore();
+  });
+
+  it('删除任务在确认框取消时不实际删除', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.getTasks).mockResolvedValue({
+      tasks: [twoTasks.tasks[0]],
+      pagination: twoTasks.pagination,
+    } as never);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    sessionStorage.setItem('access_token', 'token-cancel-del');
+    render(<App />);
+    await screen.findByText('批量甲');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(confirmSpy).toHaveBeenCalled();
+    await new Promise(r => setTimeout(r, 0));
+    expect(vi.mocked(indexedDBService.deleteTask)).not.toHaveBeenCalled();
+    expect(screen.getByText('批量甲')).toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
+  it('编辑弹窗保存：todo→done 写入完成时间，再改回非完成时清除完成时间', async () => {
+    const { apiService } = await import('./services/api');
+    const { indexedDBService } = await import('./services/indexedDB');
+    vi.mocked(apiService.getTasks).mockResolvedValue({
+      tasks: [twoTasks.tasks[0]],
+      pagination: twoTasks.pagination,
+    } as never);
+    sessionStorage.setItem('access_token', 'token-edit-save');
+    render(<App />);
+    await screen.findByText('批量甲');
+
+    // 打开编辑弹窗（点击任务行触发 onEdit）
+    fireEvent.click(screen.getByText('批量甲'));
+    const saveBtn = await screen.findByRole('button', { name: '保存' });
+    const statusSelect = Array.from(document.querySelectorAll('.task-edit-modal select'))[0];
+    fireEvent.change(statusSelect, { target: { value: 'done' } });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(vi.mocked(indexedDBService.updateTask)).toHaveBeenCalledWith(
+        'lb1',
+        expect.objectContaining({ status: 'done', completed_at: expect.any(String) }),
+      );
+    });
+
+    // 再次打开：当前状态为 done，改回 todo 时应清除完成时间
+    fireEvent.click(screen.getByText('批量甲'));
+    const statusSelect2 = Array.from(document.querySelectorAll('.task-edit-modal select'))[0];
+    fireEvent.change(statusSelect2, { target: { value: 'todo' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      const calls = vi.mocked(indexedDBService.updateTask).mock.calls;
+      const last = calls[calls.length - 1];
+      expect(last[1]).toMatchObject({ status: 'todo' });
+      expect((last[1] as unknown as Record<string, unknown>).completed_at).toBeUndefined();
+    });
+  });
+});

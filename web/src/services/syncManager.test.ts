@@ -25,6 +25,7 @@ vi.mock('./indexedDB', () => ({
     addConflict: vi.fn(),
     updateSyncMeta: vi.fn(),
     enqueueDelta: vi.fn(),
+    queueTaskMutation: vi.fn(),
   },
 }));
 
@@ -365,5 +366,23 @@ describe('syncManager', () => {
     expect(mockedDb.upsertTask).toHaveBeenCalledTimes(2);
     expect(errSpy).toHaveBeenCalledTimes(1);
     errSpy.mockRestore();
+  });
+
+  it('enqueueTaskMutation 写入队列并合并防抖定时器（5 秒窗口内多次编辑只同步一次）', async () => {
+    vi.useFakeTimers();
+    try {
+      const task = { local_id: 'lm1', server_id: 9, server_version: 2, title: 'x' } as never;
+      await syncManager.enqueueTaskMutation(task, 'update', { status: 'done' });
+      await syncManager.enqueueTaskMutation(task, 'update', { status: 'todo' });
+
+      expect(mockedDb.queueTaskMutation).toHaveBeenCalledTimes(2);
+      expect(mockedSync).not.toHaveBeenCalled();
+
+      // 两次编辑共用同一防抖窗口，只有一个同步
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockedSync).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

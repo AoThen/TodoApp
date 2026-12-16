@@ -101,6 +101,38 @@ describe('ImportDialog', () => {
     pickFile(input, new File(['{"title":"单任务"}'], 'obj.json', { type: 'application/json' }));
     await waitFor(() => expect(screen.getByText('文件格式必须是任务数组')).toBeInTheDocument());
   });
+
+  it('选择 CSV 文件自动切换为 CSV 格式上传', async () => {
+    const { container } = render(<ImportDialog isOpen={true} onClose={vi.fn()} onImportSuccess={vi.fn()} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    pickFile(input, new File(['title,description,status,priority,due_at'], 'data.csv', { type: 'text/csv' }));
+    expect((screen.getByRole('radio', { name: /CSV/ }) as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getAllByRole('button', { name: '开始导入' })[0]);
+    await waitFor(() => expect(mockedImport).toHaveBeenCalledTimes(1));
+    const formData = mockedImport.mock.calls[0][0] as FormData;
+    expect(formData.get('format')).toBe('csv');
+    expect(formData.get('file')).toBeInstanceOf(File);
+  });
+
+  it('文件读取结果为空时提示无法读取', async () => {
+    class EmptyResultFileReader {
+      onload: ((e: { target: { result: unknown } }) => void) | null = null;
+      readAsText() {
+        setTimeout(() => this.onload?.({ target: { result: null } }), 0);
+      }
+    }
+    vi.stubGlobal('FileReader', EmptyResultFileReader);
+    try {
+      const { container } = render(<ImportDialog isOpen={true} onClose={vi.fn()} onImportSuccess={vi.fn()} />);
+      const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+      pickFile(input, new File(['[]'], 'empty.json', { type: 'application/json' }));
+      await waitFor(() => expect(screen.getByText('无法读取文件内容')).toBeInTheDocument());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('ImportDialog 模板下载', () => {

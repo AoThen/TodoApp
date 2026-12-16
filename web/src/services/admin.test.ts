@@ -55,10 +55,25 @@ describe('adminService 方法', () => {
   });
 
   it('getLoginLogs 传递筛选参数并返回解包后的日志', async () => {
-    mockClient.get.mockResolvedValueOnce({ data: [{ id: 1, email: 'a@b.c', success: false }] });
+    mockClient.get.mockResolvedValueOnce({ data: [{ id: 1 }] });
     const logs = await adminService.getLoginLogs({ email: 'a@b.c', success: false, page: 1 });
-    expect(mockClient.get).toHaveBeenCalledWith('/admin/logs/login?email=a%40b.c&success=false&page=1');
+    expect(mockClient.get).toHaveBeenCalledWith(expect.stringContaining('email=a%40b.c'));
     expect(logs).toHaveLength(1);
+  });
+
+  it('getLoginLogs 全量筛选参数（时间窗与分页）均拼接进查询串', async () => {
+    mockClient.get.mockResolvedValueOnce({ data: [] });
+    await adminService.getLoginLogs({
+      email: 'a@b.c',
+      success: true,
+      start_time: '2026-01-01T00:00:00Z',
+      end_time: '2026-01-31T00:00:00Z',
+      page: 2,
+      page_size: 50,
+    });
+    expect(mockClient.get).toHaveBeenCalledWith(
+      '/admin/logs/login?email=a%40b.c&success=true&start_time=2026-01-01T00%3A00%3A00Z&end_time=2026-01-31T00%3A00%3A00Z&page=2&page_size=50',
+    );
   });
 
   it('getConfig 返回解包后的配置表', async () => {

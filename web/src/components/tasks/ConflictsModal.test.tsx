@@ -348,4 +348,24 @@ describe('ConflictsModal', () => {
 
     expect(screen.queryByText('冲突解决')).not.toBeInTheDocument();
   });
+
+  it('解决过程抛错时提示失败并保留冲突记录', async () => {
+    getTaskByServerId.mockRejectedValueOnce(new Error('db lock'));
+    renderWithConflict(sampleConflict);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('保留本地'));
+    });
+
+    expect(toastError).toHaveBeenCalledWith('解决冲突失败');
+    expect(deleteConflict).not.toHaveBeenCalled();
+  });
+
+  it('收到空冲突事件时展示空态文案', () => {
+    render(<ConflictsModal />);
+    act(() => {
+      listeners.forEach(cb => cb([]));
+    });
+    expect(screen.getByText('没有待解决的冲突')).toBeInTheDocument();
+  });
 });
