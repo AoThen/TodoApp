@@ -84,10 +84,10 @@ docker compose up -d --build
 docker compose exec todoapp sh -c "sqlite3 /app/data/todoapp.db"
 
 # 备份数据库
-docker compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
+make db-backup
 
 # 恢复数据库
-docker compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
+make db-restore BACKUP_FILE=backup/要恢复的快照.db CONFIRM_RESTORE=YES
 ```
 
 ### 调试
@@ -177,23 +177,14 @@ volumes:
 
 ### 备份数据库
 
-```bash
-# 使用 Make
-make db-backup
-
-# 或手动
-docker compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
-```
+宿主机需要 `flock`（通常由 `util-linux` 提供）。运行 `make db-backup`，将经过 SQLite 完整性和基本结构检查的快照保存到 `backup/`。用 `DEV=1` 操作开发项目。不要复制运行中的主库或删除 WAL、SHM、journal 文件。把快照加密后存到独立位置，并通过安全渠道另存对应的 `DEVICE_KEY_KEK`；快照校验不能证明密钥可用。
 
 ### 恢复数据库
 
-```bash
-# 使用 Make
-make db-restore
-
-# 或手动
-docker compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
-```
+1. 在维护窗口暂停其他发布和维护，确认选择了正确的 Compose 项目与快照。
+2. 运行 `make db-restore BACKUP_FILE=backup/要恢复的快照.db CONFIRM_RESTORE=YES`。输入先校验，再停止应用；脚本保存 `backup/pre_restore_*.db` 作为回滚点，然后恢复并重新校验。失败返回非零，停止后的应用不会自动重启。
+3. 保持入口隔离，使用与快照匹配的 `DEVICE_KEY_KEK`。恢复旧快照可能恢复当时的会话状态：使用新的 `JWT_SECRET` 使旧令牌失效，并检查恢复后的用户、密码与权限。先保全客户端尚未同步的修改，再重建客户端同步基线；恢复前的游标可能超前，不能直接继续同步。当前版本没有自动重建基线的协议，未完成处理前不要恢复用户流量。
+4. 内部启动并核对数据库就绪、抽样任务与关键业务链路后，才恢复入口流量。使用隔离环境演练回滚，并记录数据损失窗口和恢复耗时。
 
 ---
 
@@ -277,13 +268,7 @@ docker compose config --resolve-image-digests
 
 ### 数据库锁定
 
-```bash
-# 重启容器
-docker compose restart todoapp
-
-# 或清理锁文件（谨慎使用）
-docker compose exec todoapp sh -c "rm -f /app/data/todoapp.db-journal"
-```
+检查是否有并行的写入、备份或恢复，以及磁盘容量。不要删除正在使用的 SQLite 日志文件；需要恢复时使用上述快照流程。
 
 ### 健康检查失败
 
@@ -456,7 +441,7 @@ A: 数据存储在 Docker 命名卷 `todoapp-data` 中。
 
 ### Q: 如何备份数据？
 
-A: 使用 `make db-backup` 或手动复制数据库文件。
+A: 使用 `make db-backup`。不要复制运行中的 SQLite 主库。
 
 ---
 

@@ -66,6 +66,8 @@ COPY --from=backend-builder --chown=appuser:appgroup /app/todoapp-server .
 # 从构建阶段复制前端静态文件
 COPY --from=frontend-builder --chown=appuser:appgroup /app/build ./web/build
 
+COPY --chown=appuser:appgroup scripts/sqlite-maintenance.sh /app/sqlite-maintenance.sh
+
 # 复制环境变量模板
 COPY --chown=appuser:appgroup .env.example .env.example
 

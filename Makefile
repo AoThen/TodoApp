@@ -80,22 +80,15 @@ clean-data:
 		echo "已取消"; \
 	fi
 
-# 备份数据库（经 sqlite3 .backup 生成一致性快照，避免直接 cat 活库丢失 WAL 数据）
+# 快照校验成功后才发布；恢复成功或失败都不自动重启应用。
+.PHONY: db-backup db-restore
 db-backup:
-	@mkdir -p backup
-	@ts=$$(date +%Y%m%d_%H%M%S); \
-	echo "💾 备份数据库..."; \
-	$(ACTIVE_COMPOSE) exec -T todoapp sh -c "sqlite3 /app/data/todoapp.db \".backup /tmp/todoapp_backup.db\" && cat /tmp/todoapp_backup.db" > backup/todoapp_$${ts}.db; \
-	echo "✅ 备份完成: backup/todoapp_$${ts}.db"
+	sh scripts/db-maintenance.sh backup $(ACTIVE_COMPOSE)
 
-# 恢复数据库（经 sqlite3 .restore 应用一致性快照，避免直接覆盖活库被旧 WAL 破坏）
+db-restore: export BACKUP_FILE := $(BACKUP_FILE)
+db-restore: export CONFIRM_RESTORE := $(CONFIRM_RESTORE)
 db-restore:
-	@echo "⚠️  警告：这将覆盖当前数据库！"
-	@read -p "请输入备份文件路径: " backup_path; \
-	cat $$backup_path | $(ACTIVE_COMPOSE) exec -T todoapp sh -c "cat > /tmp/restore.db && sqlite3 /app/data/todoapp.db \".restore /tmp/restore.db\" && rm -f /tmp/restore.db"; \
-	echo "✅ 恢复完成"
-	@echo "✅ 数据库已恢复"
-	@make restart
+	sh scripts/db-maintenance.sh restore $(ACTIVE_COMPOSE)
 
 # 健康检查
 health:

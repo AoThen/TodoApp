@@ -62,3 +62,6 @@ web/test-results/
 web/playwright-report/
 web/coverage/
 coverage/
+
+# SQLite 维护快照与临时数据
+/backup/

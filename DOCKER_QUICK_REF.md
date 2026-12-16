@@ -123,13 +123,13 @@ volumes:
 ### 备份
 
 ```bash
-docker-compose exec -T todoapp sh -c "cat /app/data/todoapp.db" > backup.db
+make db-backup
 ```
 
 ### 恢复
 
 ```bash
-docker-compose exec -T todoapp sh -c "cat > /app/data/todoapp.db" < backup.db
+make db-restore BACKUP_FILE=backup/要恢复的快照.db CONFIRM_RESTORE=YES
 ```
 
 ---

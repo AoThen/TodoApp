@@ -329,23 +329,9 @@ netstat -an | grep :8080 | wc -l
 
 ## 备份和恢复
 
-### 数据库备份
-```bash
-# 备份
-cp todoapp.db todoapp.db.backup.$(date +%Y%m%d)
+Docker 部署统一使用 [Docker 备份与恢复流程](DOCKER_DEPLOYMENT.md#备份数据库)。
 
-# 或使用 sqlite3 导出
-sqlite3 todoapp.db .dump > backup.sql
-```
-
-### 数据库恢复
-```bash
-# 从备份恢复
-cp todoapp.db.backup.20240130 todoapp.db
-
-# 从 SQL 导入
-sqlite3 todoapp.db < backup.sql
-```
+非 Docker 部署可使用 `sqlite3` 的 `.backup` 创建一致性快照；快照通过 `PRAGMA integrity_check` 和应用表检查后再发布。恢复前停止全部数据库写入者、检查输入并创建回滚快照，使用 `.restore` 应用快照，不要直接覆盖 SQLite 主库或删除 WAL、SHM、journal。恢复后先核对密钥、会话状态及客户端同步基线，再恢复业务流量。
 
 ---
 
@@ -413,10 +399,7 @@ sqlite3 todoapp.db < backup.sql
    ```
 
 4. **定期备份数据**
-   ```bash
-   # 设置 cron 任务
-   0 2 * * * cp /path/to/todoapp.db /backup/todoapp.db.$(date +\%Y\%m\%d)
-   ```
+   按上述流程调度一致性快照，监控失败，并按期演练恢复。
 
 5. **监控异常登录**
    - 检查 `login_logs` 表
