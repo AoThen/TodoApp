@@ -1,4 +1,5 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
+import { makeUniqueId } from '../utils/uniqueId';
 
 interface Task {
   local_id: string;
@@ -30,6 +31,9 @@ interface DeltaChange {
   payload: Record<string, unknown>;
   client_version: number;
   timestamp: string;
+  // Once an insert may have reached the server, never change its wire payload.
+  sent?: boolean;
+  follow_up?: { op: 'update' | 'delete'; payload: Record<string, unknown> };
 }
 
 interface SyncMeta {
@@ -136,7 +140,8 @@ class IndexedDBService {
   }
 
   async updateTask(localId: string, updates: Partial<Task>): Promise<void> {
-    const task = await this.db!.get('tasks', localId);
+    const tx = this.db!.transaction('tasks', 'readwrite');
+    const task = await tx.store.get(localId);
     if (!task) throw new Error('Task not found');
 
     const updatedTask: Task = {
@@ -145,7 +150,8 @@ class IndexedDBService {
       // 调用方显式携带 updated_at（如服务端时间戳回写）时优先采用，避免被本地时间覆盖
       updated_at: updates.updated_at ?? new Date().toISOString(),
     };
-    await this.db!.put('tasks', updatedTask);
+    await tx.store.put(updatedTask);
+    await tx.done;
   }
 
   /**
@@ -155,18 +161,16 @@ class IndexedDBService {
    * （与 sync() 中 server_changes 只回写元数据的策略一致）。
    */
   async upsertTask(task: Task): Promise<void> {
-    const existing = await this.db!.get('tasks', task.local_id);
-    if (!existing) {
-      await this.db!.put('tasks', task);
-      return;
-    }
-    const merged: Task = {
+    const tx = this.db!.transaction('tasks', 'readwrite');
+    const existing = await tx.store.get(task.local_id);
+    const merged: Task = existing ? {
       ...task,
       ...existing,
       server_id: existing.server_id ?? task.server_id,
       server_version: Math.max(existing.server_version ?? 0, task.server_version ?? 0),
-    };
-    await this.db!.put('tasks', merged);
+    } : task;
+    await tx.store.put(merged);
+    await tx.done;
   }
 
   async deleteTask(localId: string): Promise<void> {
@@ -207,11 +211,77 @@ class IndexedDBService {
     await this.db!.delete('delta_queue', id);
   }
 
-  /** 合并更新队列中指定增量的 payload（用于 insert 未确认前的本地变更合并） */
-  async updateDelta(id: number, payloadPatch: Record<string, unknown>): Promise<void> {
-    const delta = await this.db!.get('delta_queue', id);
-    if (!delta) return;
-    await this.db!.put('delta_queue', { ...delta, payload: { ...delta.payload, ...payloadPatch } });
+  /** Capture outbound deltas and persist the insert fence before making any network request. */
+  async takeSyncBatch(): Promise<DeltaChange[]> {
+    const tx = this.db!.transaction('delta_queue', 'readwrite');
+    const rows = await tx.store.getAll();
+    for (const row of rows) {
+      if (row.op === 'insert' && !row.sent) await tx.store.put({ ...row, sent: true });
+    }
+    await tx.done;
+    // Queue bookkeeping is local, not part of the wire protocol.
+    return rows.map(({ sent, follow_up, ...delta }) => delta);
+  }
+
+  /** Decide using the latest local task and queue in the same transaction as the write. */
+  async queueTaskMutation(task: Task, op: 'update' | 'delete', payload: Record<string, unknown>): Promise<void> {
+    const tx = this.db!.transaction(['tasks', 'delta_queue'], 'readwrite');
+    const fresh = await tx.objectStore('tasks').get(task.local_id);
+    const queue = tx.objectStore('delta_queue');
+    const serverId = fresh?.server_id ?? task.server_id;
+    if (serverId) {
+      await queue.add({
+        op, local_id: makeUniqueId(op), payload: { ...payload, id: serverId },
+        client_version: fresh?.server_version ?? task.server_version, timestamp: new Date().toISOString(),
+      });
+    } else {
+      const insert = (await queue.getAll()).find(d => d.op === 'insert' && d.payload.local_id === task.local_id);
+      if (insert?.id != null) {
+        if (insert.sent) {
+          const followUp = insert.follow_up;
+          if (followUp?.op !== 'delete') {
+            await queue.put({ ...insert, follow_up: { op, payload: op === 'delete' ? {} : { ...followUp?.payload, ...payload } } });
+          }
+        } else if (op === 'delete') {
+          await queue.delete(insert.id);
+        } else {
+          await queue.put({ ...insert, payload: { ...insert.payload, ...payload } });
+        }
+      }
+    }
+    await tx.done;
+  }
+
+  /** Apply an insert receipt and preserve edits made after the original insert was sent. */
+  async acknowledgeInsert(sent: DeltaChange, serverId: number, version: number): Promise<void> {
+    if (sent.id == null) return;
+    const tx = this.db!.transaction(['tasks', 'delta_queue'], 'readwrite');
+    const queue = tx.objectStore('delta_queue');
+    const current = await queue.get(sent.id);
+    if (current?.op === 'insert' && current.local_id === sent.local_id) {
+      const tasks = tx.objectStore('tasks');
+      const localId = current.payload.local_id;
+      const task = typeof localId === 'string' ? await tasks.get(localId) : undefined;
+      const followUp = current.follow_up;
+      if (serverId > 0) {
+        const serverVersion = Math.max(version, task?.server_version ?? 0);
+        if (task) await tasks.put({ ...task, server_id: serverId, server_version: serverVersion });
+        if (followUp) {
+          await queue.add({
+            op: followUp.op, local_id: makeUniqueId(followUp.op), payload: { ...followUp.payload, id: serverId },
+            client_version: serverVersion, timestamp: new Date().toISOString(),
+          });
+        }
+      } else if (followUp?.op === 'update') {
+        // The original insert was rejected; retry with the corrected fields.
+        await queue.add({
+          op: 'insert', local_id: current.local_id, payload: { ...current.payload, ...followUp.payload },
+          client_version: current.client_version, timestamp: new Date().toISOString(),
+        });
+      }
+      await queue.delete(sent.id);
+    }
+    await tx.done;
   }
 
   async clearAllDeltas(): Promise<void> {

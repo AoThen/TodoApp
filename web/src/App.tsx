@@ -216,30 +216,12 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // 服务端任务变更统一入队入口：入队前从 IndexedDB 读取最新同步元数据
-  // （insert 回执/版本回写只落 IndexedDB，React state 可能滞后一个同步周期）
   const enqueueTaskChange = useCallback(async (
     task: Task,
     op: 'update' | 'delete',
     payload: Record<string, unknown>
   ) => {
-    if (!authToken) return;
-    const fresh = await indexedDBService.getTaskByLocalId(task.local_id);
-    const serverId = fresh?.server_id ?? task.server_id;
-    if (!serverId) {
-      // 服务端 ID 未知（如离线创建尚未同步）：把变更合并进待发送的 insert 增量，
-      // 避免产生无法上报的孤儿更新；删除则直接取消该 insert
-      const pending = await indexedDBService.getPendingDeltas();
-      const insertDelta = pending.find(d => d.op === 'insert' && d.payload.local_id === task.local_id);
-      if (!insertDelta?.id) return;
-      if (op === 'delete') {
-        await indexedDBService.clearDelta(insertDelta.id);
-      } else {
-        await indexedDBService.updateDelta(insertDelta.id, payload);
-      }
-      return;
-    }
-    await syncManager.enqueueLocalChange(op, { ...payload, id: serverId }, fresh?.server_version ?? task.server_version);
+    if (authToken) await syncManager.enqueueTaskMutation(task, op, payload);
   }, [authToken]);
 
   const handleAddTaskFromForm = useCallback(async (title: string) => {
@@ -419,12 +401,12 @@ const AppContent: React.FC = () => {
 
       // 从IndexedDB和state中移除任务
       await Promise.all(tasksToDelete.map(t => indexedDBService.deleteTask(t.local_id)));
-      // 清理这些任务的待同步增量，避免残留 delta 在下次同步时与已删除任务冲突。
-      // 需同时按 local_id（insert 增量）与 server_id（update/delete 增量）两个维度匹配
-      // 清理失败不影响删除主流程（服务端删除与本地软删除已生效），仅记录日志
+      // 只有服务端已经删除的任务可以直接清理待发队列。
+      // 本地新任务的 insert 可能已发出但尚未收到回执，须保留后续 delete。
+      await Promise.all(tasksToDelete.filter(t => !t.server_id).map(t => enqueueTaskChange(t, 'delete', {})));
       try {
         await indexedDBService.clearDeltasByTask({
-          localIds: tasksToDelete.map(t => t.local_id),
+          localIds: tasksToDelete.filter(t => t.server_id).map(t => t.local_id),
           serverIds: taskIds,
         });
       } catch (err) {

@@ -14,12 +14,13 @@ vi.mock('./deviceKey', () => ({
 
 vi.mock('./indexedDB', () => ({
   indexedDBService: {
-    getPendingDeltas: vi.fn(),
+    takeSyncBatch: vi.fn(),
     getSyncMeta: vi.fn(),
     getTaskByServerId: vi.fn(),
     upsertTask: vi.fn(),
     updateTask: vi.fn(),
     clearDelta: vi.fn(),
+    acknowledgeInsert: vi.fn(),
     addConflict: vi.fn(),
     updateSyncMeta: vi.fn(),
     enqueueDelta: vi.fn(),
@@ -39,7 +40,7 @@ describe('syncManager', () => {
     vi.clearAllMocks();
     localStorage.setItem('access_token', 'test-token');
     mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_cursor: 1 });
-    mockedDb.getPendingDeltas.mockResolvedValue([]);
+    mockedDb.takeSyncBatch.mockResolvedValue([]);
     mockedDb.getSyncMeta.mockResolvedValue(undefined);
     mockedDb.getTaskByServerId.mockResolvedValue(undefined);
   });
@@ -63,7 +64,7 @@ describe('syncManager', () => {
   it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {
     localStorage.removeItem('access_token');
     // 仅示意"存在待同步数据"；守卫在读取增量前即返回，真正的判别断言是下方不调用服务端
-    mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'l1')]);
+    mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'l1')]);
     await syncManager.sync();
     expect(mockedSync).not.toHaveBeenCalled();
     expect(mockedDb.clearDelta).not.toHaveBeenCalled();
@@ -77,7 +78,7 @@ describe('syncManager', () => {
 
   it('设备密钥不可用（离线/存储失败）时仍继续同步，delta 保留待下轮重试', async () => {
     mockedEnsureDeviceKey.mockRejectedValueOnce(new Error('offline'));
-    mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'local-a')]);
+    mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'local-a')]);
     await expect(syncManager.sync()).resolves.toBeUndefined();
     expect(mockedEnsureDeviceKey).toHaveBeenCalledTimes(1);
     expect(mockedSync).toHaveBeenCalled();
@@ -86,7 +87,7 @@ describe('syncManager', () => {
   it('正常同步：推送增量、清除已确认队列、更新同步位点', async () => {
     const d1 = makeDelta(1, 'local-a');
     const d2 = makeDelta(2, 'local-b');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1, d2]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1, d2]);
     mockedSync.mockResolvedValue({
       server_changes: [],
       client_changes: [
@@ -111,7 +112,7 @@ describe('syncManager', () => {
 
   it('服务端变更按 server_id 回写同步元数据并更新版本号', async () => {
     const d1 = makeDelta(1, 'local-a');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
     mockedDb.getTaskByServerId.mockResolvedValue({ local_id: 'local-a', server_id: 99, server_version: 2, title: '旧' } as never);
     mockedSync.mockResolvedValue({
       server_changes: [{ id: 99, server_version: 3, title: '新标题', updated_at: '2026-01-02T01:00:00Z', is_deleted: false }],
@@ -132,7 +133,7 @@ describe('syncManager', () => {
 
   it('server_changes 回写不覆盖本地内容字段（保留本地待同步编辑）', async () => {
     const d1 = makeDelta(1, 'local-a');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
     mockedDb.getTaskByServerId.mockResolvedValue({ local_id: 'local-a', server_id: 99, server_version: 2, title: '本地待同步标题' } as never);
     mockedSync.mockResolvedValue({
       server_changes: [{ id: 99, server_version: 3, title: '服务端标题', updated_at: '2026-01-02T01:00:00Z', is_deleted: false }],
@@ -150,7 +151,7 @@ describe('syncManager', () => {
 
   it('冲突写入本地冲突表并通知监听者', async () => {
     const d1 = makeDelta(1, 'local-c');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
     mockedSync.mockResolvedValue({
       server_changes: [],
       client_changes: [{ local_id: 'local-c', server_id: 7, op: 'update' }],
@@ -186,7 +187,7 @@ describe('syncManager', () => {
 
   it('同步进行中重复调用会被跳过（防重入）', async () => {
     const d1 = makeDelta(1, 'local-a');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let resolveSync!: (v: any) => void;
@@ -215,7 +216,7 @@ describe('syncManager', () => {
       client_version: 1,
       timestamp: new Date().toISOString(),
     };
-    mockedDb.getPendingDeltas.mockResolvedValue([insertDelta]);
+    mockedDb.takeSyncBatch.mockResolvedValue([insertDelta]);
     mockedSync.mockResolvedValue({
       server_changes: [],
       client_changes: [{ local_id: 'delta-1', server_id: 55, op: 'insert' }],
@@ -225,8 +226,8 @@ describe('syncManager', () => {
 
     await syncManager.sync();
 
-    expect(mockedDb.updateTask).toHaveBeenCalledWith('local-new', { server_id: 55, server_version: 1 });
-    expect(mockedDb.clearDelta).toHaveBeenCalledWith(1);
+    expect(mockedDb.acknowledgeInsert).toHaveBeenCalledWith(insertDelta, 55, 1);
+    expect(mockedDb.clearDelta).not.toHaveBeenCalled();
   });
 
   it('reconcileServerTasks 落库服务端任务，local_id 缺失时按 server_id 合成键，跳过已删除', async () => {
@@ -250,7 +251,7 @@ describe('syncManager', () => {
   it('enqueueLocalChange 写入增量队列并触发 5 秒防抖同步', async () => {
     vi.useFakeTimers();
     try {
-      mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'insert-x')]);
+      mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'insert-x')]);
       await syncManager.enqueueLocalChange('insert', { title: '新任务' }, 0);
 
       expect(mockedDb.enqueueDelta).toHaveBeenCalledTimes(1);
@@ -270,7 +271,7 @@ describe('syncManager', () => {
   it('startAutoSync 按周期自动同步，stopAutoSync 后停止', async () => {
     vi.useFakeTimers();
     try {
-      mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'local-a')]);
+      mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'local-a')]);
 
       syncManager.startAutoSync(1000);
       await vi.advanceTimersByTimeAsync(1000);
@@ -286,7 +287,7 @@ describe('syncManager', () => {
 
   it('同步失败时保留增量队列与同步位点，不清除任何数据', async () => {
     const d1 = makeDelta(1, 'local-a');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
     mockedSync.mockRejectedValueOnce(new Error('network down'));
 
     await expect(syncManager.sync()).rejects.toThrow('network down');
@@ -299,7 +300,7 @@ describe('syncManager', () => {
 
   it('同步失败后队列仍在，恢复后可再次同步成功', async () => {
     const d1 = makeDelta(1, 'local-a');
-    mockedDb.getPendingDeltas.mockResolvedValue([d1]);
+    mockedDb.takeSyncBatch.mockResolvedValue([d1]);
     mockedSync.mockRejectedValueOnce(new Error('offline'));
     await expect(syncManager.sync()).rejects.toThrow('offline');
 
@@ -322,7 +323,7 @@ describe('syncManager', () => {
   it('stopAutoSync 清除尚未触发的防抖同步定时器', async () => {
     vi.useFakeTimers();
     try {
-      mockedDb.getPendingDeltas.mockResolvedValue([makeDelta(1, 'local-pending')]);
+      mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'local-pending')]);
       await syncManager.enqueueLocalChange('insert', { title: '待同步' }, 0);
 
       // 5 秒防抖窗口内主动停止，随后推进时间不应再触发同步

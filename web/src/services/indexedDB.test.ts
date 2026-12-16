@@ -160,12 +160,49 @@ describe('indexedDBService', () => {
     await indexedDBService.clearAllDeltas();
   });
 
-  it('updateDelta 合并指定增量的 payload', async () => {
-    const id = await indexedDBService.enqueueDelta({ local_id: 'l1', op: 'insert', payload: { local_id: 't1', title: '原标题', status: 'todo' }, client_version: 0 });
+  it.each(['update', 'delete'] as const)('preserves an in-flight insert follow-up: %s', async (op) => {
+    const task = await indexedDBService.addTask(makeTask(uniqueUser(), 'original'));
+    await indexedDBService.enqueueDelta({
+      local_id: 'stable-insert', op: 'insert', client_version: 0,
+      payload: { local_id: task.local_id, title: 'original' },
+    });
+    const [sent] = await indexedDBService.takeSyncBatch();
+    await indexedDBService.queueTaskMutation(task, op, { title: 'edited' });
+    const [retry] = await indexedDBService.takeSyncBatch();
+    expect(retry).toEqual(sent); // The first response may have been lost.
+    await indexedDBService.acknowledgeInsert(sent, 55, 4);
+    expect(await indexedDBService.getTaskByLocalId(task.local_id)).toMatchObject({ server_id: 55, server_version: 4 });
+    expect(await indexedDBService.getPendingDeltas()).toMatchObject([
+      { op, client_version: 4, payload: op === 'update' ? { id: 55, title: 'edited' } : { id: 55 } },
+    ]);
+    await indexedDBService.acknowledgeInsert(sent, 55, 4);
+    expect(await indexedDBService.getPendingDeltas()).toHaveLength(1);
+  });
 
-    await indexedDBService.updateDelta(id, { status: 'done', priority: 'high' });
-    const [delta] = await indexedDBService.getPendingDeltas();
-    expect(delta.payload).toMatchObject({ local_id: 't1', title: '原标题', status: 'done', priority: 'high' });
+  it('folds edits into an unsent insert and cancels it before upload', async () => {
+    const task = await indexedDBService.addTask(makeTask(uniqueUser(), 'original'));
+    await indexedDBService.enqueueDelta({
+      local_id: 'unsent', op: 'insert', client_version: 0,
+      payload: { local_id: task.local_id, title: 'original' },
+    });
+    await indexedDBService.queueTaskMutation(task, 'update', { title: 'edited' });
+    expect(await indexedDBService.getPendingDeltas()).toMatchObject([{ payload: { title: 'edited' } }]);
+    await indexedDBService.queueTaskMutation(task, 'delete', {});
+    expect(await indexedDBService.getPendingDeltas()).toEqual([]);
+  });
+
+  it('uses the latest server id when the receipt is already committed', async () => {
+    const task = await indexedDBService.addTask(makeTask(uniqueUser(), 'original'));
+    await indexedDBService.enqueueDelta({
+      local_id: 'already-confirmed', op: 'insert', client_version: 0,
+      payload: { local_id: task.local_id, title: 'original' },
+    });
+    const [sent] = await indexedDBService.takeSyncBatch();
+    await indexedDBService.acknowledgeInsert(sent, 55, 4);
+    await indexedDBService.queueTaskMutation(task, 'update', { title: 'edited' });
+    expect(await indexedDBService.getPendingDeltas()).toMatchObject([
+      { op: 'update', client_version: 4, payload: { id: 55, title: 'edited' } },
+    ]);
   });
 
   it('syncMeta 合并更新且保留未覆盖字段', async () => {

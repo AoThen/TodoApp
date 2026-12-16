@@ -58,7 +58,7 @@ class SyncManager {
         // 密钥不可用（离线或存储不可用）：本轮加密同步将失败，delta 保留
       }
 
-      const pendingDeltas = await indexedDBService.getPendingDeltas();
+      const pendingDeltas = await indexedDBService.takeSyncBatch();
 
       // 即使没有本地待发变更，也要携带游标拉取其他设备产生的服务端变更，
       // 避免被动设备（只看不改）永远收不到同步过来的新任务
@@ -84,26 +84,12 @@ class SyncManager {
       }
 
       for (const clientChange of response.client_changes) {
-        const delta = pendingDeltas.find(d => d.local_id === clientChange.local_id);
-        if (delta) {
-          // insert 回执：把服务端 ID/初始版本回写本地任务，
-          // 后续对该任务的修改/删除才能携带正确的 id 与 client_version
-          if (clientChange.op === 'insert' && clientChange.server_id > 0) {
-            const taskLocalId = typeof delta.payload.local_id === 'string' ? delta.payload.local_id : '';
-            if (taskLocalId) {
-              try {
-                await indexedDBService.updateTask(taskLocalId, {
-                  server_id: clientChange.server_id,
-                  // 幂等重发回执携带既有任务当前版本（可能 >1）；硬编码 1 会把本地版本
-                  // 打回，导致后续 update 的 CV 永远失配、反复产生虚假冲突
-                  server_version: clientChange.server_version ?? 1,
-                });
-              } catch {
-                // 本地任务已不存在（如撤销），跳过回写
-              }
-            }
-          }
-          await indexedDBService.clearDelta(delta.id!);
+        const delta = pendingDeltas.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
+        if (!delta || delta.id == null) continue;
+        if (delta.op === 'insert') {
+          await indexedDBService.acknowledgeInsert(delta, clientChange.server_id, clientChange.server_version ?? 1);
+        } else {
+          await indexedDBService.clearDelta(delta.id);
         }
       }
 
@@ -147,6 +133,11 @@ class SyncManager {
     } finally {
       this.syncInProgress = false;
     }
+  }
+
+  async enqueueTaskMutation(task: Task, op: 'update' | 'delete', payload: Record<string, unknown>): Promise<void> {
+    await indexedDBService.queueTaskMutation(task, op, payload);
+    this.scheduleDebouncedSync();
   }
 
   async enqueueLocalChange(
