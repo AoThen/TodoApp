@@ -2,6 +2,10 @@ package websocket
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,33 +27,6 @@ func authedTestClient(t *testing.T, hub *Hub, userID int64) *Client {
 	c.authed = true
 	c.encryptor = NewWebSocketEncryptor(false, "a@b.com", nil)
 	return c
-}
-
-func TestSafeSend_Normal(t *testing.T) {
-	ch := make(chan []byte, 1)
-	if !safeSend(ch, []byte("hello")) {
-		t.Error("expected sent=true for normal channel")
-	}
-	if got := string(<-ch); got != "hello" {
-		t.Errorf("received %q, want hello", got)
-	}
-}
-
-func TestSafeSend_BufferFull(t *testing.T) {
-	ch := make(chan []byte, 1)
-	ch <- []byte("occupied")
-	if safeSend(ch, []byte("extra")) {
-		t.Error("expected sent=false when buffer is full")
-	}
-}
-
-func TestSafeSend_ClosedChannel(t *testing.T) {
-	ch := make(chan []byte, 1)
-	close(ch)
-	// 向已关闭通道发送会 panic，safeSend 应恢复并返回 false，不得拖垮进程
-	if safeSend(ch, []byte("x")) {
-		t.Error("expected sent=false on closed channel")
-	}
 }
 
 func TestNewClient_UnauthenticatedDefaults(t *testing.T) {
@@ -74,16 +51,18 @@ func TestNewClient_UnauthenticatedDefaults(t *testing.T) {
 }
 
 // setupWebsocketTestDB 为 authenticate 的黑名单查询提供内存库
-func setupWebsocketTestDB(t *testing.T) {
+func setupWebsocketTestDB(t *testing.T) string {
 	t.Helper()
 	t.Setenv("ENVIRONMENT", "development")
-	if err := db.InitDB(":memory:"); err != nil {
+	if err := db.InitDB(t.TempDir() + "/test.db"); err != nil {
 		t.Fatalf("初始化测试数据库失败: %v", err)
 	}
-	db.DB.Close()
-	if err := db.InitDB(":memory:"); err != nil {
-		t.Fatalf("重新初始化测试数据库失败: %v", err)
+	t.Cleanup(func() { _ = db.CloseDB() })
+	uid, err := db.CreateUser("a@b.com", "Test-Pass!123", "user")
+	if err != nil {
+		t.Fatal(err)
 	}
+	return strconv.FormatInt(uid, 10)
 }
 
 func TestAuthenticate_InvalidToken(t *testing.T) {
@@ -98,8 +77,8 @@ func TestAuthenticate_InvalidToken(t *testing.T) {
 }
 
 func TestAuthenticate_RequiresDeviceKeyForEncryption(t *testing.T) {
-	setupWebsocketTestDB(t)
-	tok, err := auth.GenerateAccessToken("7", "a@b.com", time.Hour)
+	uid := setupWebsocketTestDB(t)
+	tok, err := auth.GenerateAccessToken(uid, "a@b.com", time.Hour)
 	if err != nil {
 		t.Fatalf("生成令牌失败: %v", err)
 	}
@@ -113,8 +92,9 @@ func TestAuthenticate_RequiresDeviceKeyForEncryption(t *testing.T) {
 }
 
 func TestAuthenticate_SuccessRegistersAndSetsIdentity(t *testing.T) {
-	setupWebsocketTestDB(t)
-	tok, err := auth.GenerateAccessToken("7", "a@b.com", time.Hour)
+	uid := setupWebsocketTestDB(t)
+	id, _ := strconv.ParseInt(uid, 10, 64)
+	tok, err := auth.GenerateAccessToken(uid, "a@b.com", time.Hour)
 	if err != nil {
 		t.Fatalf("生成令牌失败: %v", err)
 	}
@@ -125,22 +105,22 @@ func TestAuthenticate_SuccessRegistersAndSetsIdentity(t *testing.T) {
 	if err := c.authenticate(HandshakeReq{Type: "handshake", Token: tok}); err != nil {
 		t.Fatalf("鉴权应成功: %v", err)
 	}
-	if !c.authed || c.userID != 7 || c.email != "a@b.com" {
+	if !c.authed || c.userID != id || c.email != "a@b.com" {
 		t.Errorf("鉴权后身份未正确填充: authed=%v uid=%d email=%q", c.authed, c.userID, c.email)
 	}
 	// 注册经 hub 主循环异步生效，轮询等待
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !hub.IsUserConnected(7) {
+	for time.Now().Before(deadline) && !hub.IsUserConnected(id) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !hub.IsUserConnected(7) {
+	if !hub.IsUserConnected(id) {
 		t.Error("鉴权成功后客户端应注册到 hub")
 	}
 }
 
 func TestAuthenticate_EnforceEncryptionRejectsPlain(t *testing.T) {
-	setupWebsocketTestDB(t)
-	tok, err := auth.GenerateAccessToken("7", "a@b.com", time.Hour)
+	uid := setupWebsocketTestDB(t)
+	tok, err := auth.GenerateAccessToken(uid, "a@b.com", time.Hour)
 	if err != nil {
 		t.Fatalf("生成令牌失败: %v", err)
 	}
@@ -325,8 +305,9 @@ func TestHandleHandshake_WrongType(t *testing.T) {
 // TestHandleMessage_FirstHandshakeAuthenticatesThenNegotiates 验证首条握手消息
 // 同时完成鉴权与加密协商
 func TestHandleMessage_FirstHandshakeAuthenticatesThenNegotiates(t *testing.T) {
-	setupWebsocketTestDB(t)
-	tok, err := auth.GenerateAccessToken("7", "a@b.com", time.Hour)
+	uid := setupWebsocketTestDB(t)
+	id, _ := strconv.ParseInt(uid, 10, 64)
+	tok, err := auth.GenerateAccessToken(uid, "a@b.com", time.Hour)
 	if err != nil {
 		t.Fatalf("生成令牌失败: %v", err)
 	}
@@ -339,7 +320,7 @@ func TestHandleMessage_FirstHandshakeAuthenticatesThenNegotiates(t *testing.T) {
 	if err := c.handleMessage(gorillawebsocket.TextMessage, data); err != nil {
 		t.Fatalf("首条握手鉴权+协商应成功: %v", err)
 	}
-	if !c.authed || c.userID != 7 {
+	if !c.authed || c.userID != id {
 		t.Errorf("首条握手后应已鉴权: authed=%v uid=%d", c.authed, c.userID)
 	}
 	// 握手响应已投递
@@ -347,5 +328,56 @@ func TestHandleMessage_FirstHandshakeAuthenticatesThenNegotiates(t *testing.T) {
 	case <-c.send:
 	default:
 		t.Error("应已发送握手响应")
+	}
+}
+
+func TestServeReleasesWriterOnPeerCloseBeforeHandshake(t *testing.T) {
+	hub := NewHub()
+	stopped := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(stopped)
+		conn, err := Upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		NewClient(hub, conn).Serve()
+	}))
+	defer srv.Close()
+	conn, _, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection pumps did not exit after the peer closed")
+	}
+}
+
+func TestPongDoesNotSetDeadlineBeforeAuthentication(t *testing.T) {
+	c := NewClient(NewHub(), nil)
+	if err := c.handlePong(""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPongRechecksSessionRevocation(t *testing.T) {
+	uid := setupWebsocketTestDB(t)
+	tok, err := auth.GenerateAccessToken(uid, "a@b.com", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(NewHub(), nil)
+	c.token = tok
+	if _, err := db.DB.Exec("UPDATE users SET token_valid_before = ? WHERE id = ?", time.Now().UTC().Add(time.Second), uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.handlePong(""); err != auth.ErrInvalidAccess {
+		t.Fatalf("pong validation did not reject a revoked session: %v", err)
+	}
+	if err := c.authenticate(HandshakeReq{Type: "handshake", Token: tok}); err != auth.ErrInvalidAccess {
+		t.Fatalf("handshake did not reject a revoked session: %v", err)
 	}
 }

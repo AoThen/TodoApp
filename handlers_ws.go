@@ -10,13 +10,17 @@ import (
 	"todoapp/internal/crypto"
 	"todoapp/internal/db"
 	"todoapp/internal/websocket"
-	wsclient "todoapp/internal/websocket"
 )
 
 func handleWebSocket(w http.ResponseWriter, r *http.Request, wsHub *websocket.Hub, enforceWSEncryption bool) {
 	// URL 零凭证：token/device_id/encryption 全部随首条明文握手消息送达，
 	// 浏览器/原生客户端均无法也不得把令牌放进 URL 或自定义头（会进访问日志/代理）
-	conn, err := wsclient.Upgrader.Upgrade(w, r, nil)
+	if !wsHub.Acquire() {
+		http.Error(w, "实时连接已达容量上限", http.StatusServiceUnavailable)
+		return
+	}
+	defer wsHub.Release()
+	conn, err := websocket.Upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("WebSocket upgrade failed: %v", err)
 		return
@@ -44,6 +48,5 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, wsHub *websocket.Hu
 	})
 
 	// 启动读写循环；令牌鉴权在首条握手消息内完成（超时/失败即断开）
-	go client.WritePump()
-	client.ReadPump()
+	client.Serve()
 }

@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -15,14 +16,13 @@ import (
 
 	"todoapp/internal/auth"
 	"todoapp/internal/crypto"
-	"todoapp/internal/db"
 )
 
 const (
 	writeWait        = 10 * time.Second
 	pongWait         = 60 * time.Second
 	pingPeriod       = (pongWait * 9) / 10
-	maxMessageSize   = 1024 * 1024 // 1MB
+	maxMessageSize   = 1024 * 1024      // 1MB
 	handshakeTimeout = 10 * time.Second // 首条握手鉴权超时：未按时认证即断开，防未鉴权连接滞留
 )
 
@@ -36,8 +36,9 @@ func SetAllowedOrigins(origins []string) {
 
 // Upgrader WebSocket升级器（导出供外部使用）
 var Upgrader = gorillawebsocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
+	HandshakeTimeout: handshakeTimeout,
+	ReadBufferSize:   1024,
+	WriteBufferSize:  1024,
 	CheckOrigin: func(r *http.Request) bool {
 		origin := r.Header.Get("Origin")
 		// 无 Origin 头:非浏览器客户端(如安卓 OkHttp),不存在跨站 CSRF 面,放行
@@ -58,21 +59,6 @@ var Upgrader = gorillawebsocket.Upgrader{
 	},
 }
 
-// safeSend 向发送通道非阻塞投递消息；通道已关闭（连接正被清理）时恢复 panic，避免拖垮进程
-func safeSend(ch chan []byte, data []byte) (sent bool) {
-	defer func() {
-		if recover() != nil {
-			sent = false
-		}
-	}()
-	select {
-	case ch <- data:
-		return true
-	default:
-		return false
-	}
-}
-
 // Message WebSocket消息结构
 type Message struct {
 	Type      string                 `json:"type"`
@@ -84,20 +70,23 @@ type Message struct {
 
 // Client WebSocket客户端连接
 type Client struct {
-	hub     *Hub
-	conn    *gorillawebsocket.Conn
-	send    chan []byte
+	hub       *Hub
+	conn      *gorillawebsocket.Conn
+	send      chan []byte
+	done      chan struct{}
+	stop      sync.Once
+	expires   time.Time
 	encryptor *WebSocketEncryptor
 
 	// 首条消息鉴权（URL 零凭证）：token/device_id/encryption 随首条 handshake 消息送达，
 	// 认证成功后填充身份并注册到 hub。encryptor/token/authed 会在 ReadPump 与
 	// WritePump/PongHandler 间并发读写，统一由 stateMu 保护
-	stateMu   sync.RWMutex
-	userID    int64
-	email     string
-	deviceID  string
-	token     string
-	authed    bool
+	stateMu  sync.RWMutex
+	userID   int64
+	email    string
+	deviceID string
+	token    string
+	authed   bool
 
 	// resolveDeviceKey 由处理器注入：按 (用户, 设备) 解析该设备密钥管理器（fail-closed）
 	resolveDeviceKey func(userID int, deviceID string) (*crypto.CryptoManager, error)
@@ -113,6 +102,7 @@ func NewClient(hub *Hub, conn *gorillawebsocket.Conn) *Client {
 		hub:       hub,
 		conn:      conn,
 		send:      make(chan []byte, 256),
+		done:      make(chan struct{}),
 		encryptor: NewWebSocketEncryptor(false, "", nil),
 	}
 }
@@ -133,15 +123,11 @@ func (c *Client) authenticate(req HandshakeReq) error {
 	if req.Token == "" {
 		return errors.New("握手缺少令牌")
 	}
-	claims, err := auth.ValidateToken(req.Token)
-	if err != nil || claims.TokenType != "access" {
-		return errors.New("无效的令牌")
-	}
-	// 登出/吊销的令牌在握手阶段即拒绝，不留长连接
-	if blacklisted, blErr := db.IsTokenBlacklisted(req.Token); blErr != nil {
-		return blErr
-	} else if blacklisted {
-		return errors.New("令牌已失效")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	claims, _, err := auth.ValidateAccess(ctx, req.Token)
+	if err != nil {
+		return err
 	}
 	userID, err := strconv.Atoi(claims.UserID)
 	if err != nil {
@@ -170,6 +156,7 @@ func (c *Client) authenticate(req HandshakeReq) error {
 	c.email = claims.Email
 	c.deviceID = req.DeviceID
 	c.token = req.Token
+	c.expires = claims.ExpiresAt.Time
 	c.encryptor = NewWebSocketEncryptor(req.Encryption, claims.Email, cm)
 	c.authed = true
 	c.stateMu.Unlock()
@@ -194,13 +181,6 @@ func (c *Client) isAuthed() bool {
 	return c.authed
 }
 
-// getEmail 返回所属用户邮箱（并发读保护）
-func (c *Client) getEmail() string {
-	c.stateMu.RLock()
-	defer c.stateMu.RUnlock()
-	return c.email
-}
-
 // getEncryptor 返回当前加密通道（WritePump 发送前调用）
 func (c *Client) getEncryptor() *WebSocketEncryptor {
 	c.stateMu.RLock()
@@ -208,82 +188,117 @@ func (c *Client) getEncryptor() *WebSocketEncryptor {
 	return c.encryptor
 }
 
-// ReadPump 读取消息循环
-func (c *Client) ReadPump() {
-	defer func() {
-		c.hub.Unregister(c)
-		c.conn.Close()
-	}()
-
-	c.conn.SetReadLimit(maxMessageSize)
-	// 握手鉴权超时：首条消息必须在 handshakeTimeout 内完成，随后放宽到心跳周期
-	_ = c.conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	c.conn.SetPongHandler(func(string) error {
-		// 未鉴权连接收到 Pong 不得放宽到心跳周期，否则攻击者可用 Pong 帧无限续命、
-		// 架空握手超时（预鉴权 DoS）：未鉴权时维持握手窗口
-		authenticated := c.isAuthed()
-		extend := handshakeTimeout
-		if authenticated {
-			extend = pongWait
+// close stops both pumps without closing the message queue, which has concurrent senders.
+func (c *Client) close() {
+	c.stop.Do(func() {
+		close(c.done)
+		if c.conn != nil {
+			_ = c.conn.Close()
 		}
-		_ = c.conn.SetReadDeadline(time.Now().Add(extend))
-		// 周期性复验令牌:登出/拉黑后命中的长连接应立即断开
-		// (每收到一次 pong 触发一次,pongWait*0.9≈54s)
-		if token := c.getToken(); token != "" {
-			if revoked, err := db.IsTokenBlacklisted(token); err == nil && revoked {
-				log.Printf("websocket 令牌已失效,主动断开: user=%s", c.getEmail())
-				_ = c.conn.Close()
-			}
-		}
-		return nil
 	})
+}
+
+func (c *Client) enqueue(data []byte) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	select {
+	case c.send <- data:
+		return true
+	default:
+		return false
+	}
+}
+
+// Serve runs both pumps and waits for their exit before releasing the connection slot.
+func (c *Client) Serve() {
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		c.writePump()
+	}()
+	c.readPump(handshakeTimeout)
+	<-writerDone
+}
+
+func (c *Client) setSessionReadDeadline() error {
+	return c.conn.SetReadDeadline(minTime(time.Now().Add(pongWait), c.expires))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func (c *Client) handlePong(string) error {
+	token := c.getToken()
+	if token == "" {
+		return nil // Do not move the original handshake deadline.
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := auth.ValidateAccess(ctx, token); err != nil {
+		return err
+	}
+	return c.setSessionReadDeadline()
+}
+
+func (c *Client) readPump(authTimeout time.Duration) {
+	defer func() {
+		c.close()
+		if c.isAuthed() {
+			c.hub.Unregister(c)
+		}
+	}()
+	c.conn.SetReadLimit(maxMessageSize)
+	deadline := time.Now().Add(authTimeout)
+	if err := c.conn.SetReadDeadline(deadline); err != nil {
+		return
+	}
+	c.conn.SetPongHandler(c.handlePong)
 
 	for {
 		messageType, message, err := c.conn.ReadMessage()
 		if err != nil {
-			// 读取失败（含意外关闭、握手超时）仅记录，不中断流程
-			log.Printf("websocket 读取错误: %v", err)
-			break
+			return
 		}
-
-		// 处理消息
+		if !c.isAuthed() && !time.Now().Before(deadline) {
+			return
+		}
 		if err := c.handleMessage(messageType, message); err != nil {
+			if !c.isAuthed() {
+				return
+			}
 			c.sendError("消息处理失败")
 		}
 	}
 }
 
-// WritePump 发送消息循环
-func (c *Client) WritePump() {
+func (c *Client) writePump() {
 	ticker := time.NewTicker(pingPeriod)
-	defer func() {
-		ticker.Stop()
-		c.conn.Close()
-	}()
-
+	defer ticker.Stop()
+	defer c.close()
 	for {
 		select {
-		case message, ok := <-c.send:
+		case <-c.done:
+			return
+		case message := <-c.send:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if !ok {
-				_ = c.conn.WriteMessage(gorillawebsocket.CloseMessage, []byte{})
+			encrypted, err := c.getEncryptor().EncryptMessage(message)
+			if err != nil {
 				return
 			}
-
-			// 加密后发送（鉴权前为明文就绪态，authenticate 后切换为设备密钥加密）
-			encryptor := c.getEncryptor()
-			encrypted, err := encryptor.EncryptMessage(message)
-			if err != nil {
-				// Log error
-				continue
-			}
-
 			if err := c.conn.WriteMessage(gorillawebsocket.BinaryMessage, encrypted); err != nil {
 				return
 			}
-
 		case <-ticker.C:
-			c.sendPing()
+			if err := c.conn.WriteControl(gorillawebsocket.PingMessage, nil, time.Now().Add(writeWait)); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -320,12 +335,13 @@ func (c *Client) handleMessage(messageType int, data []byte) error {
 		}
 		if err := c.authenticate(req); err != nil {
 			log.Printf("websocket 鉴权失败: %v", err)
-			_ = c.conn.Close()
 			return err
 		}
 		// 鉴权成功：读超时从握手窗口放宽到心跳周期（conn 为 nil 的单测环境跳过）
 		if c.conn != nil {
-			_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+			if err := c.setSessionReadDeadline(); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -368,16 +384,9 @@ func (c *Client) handleHandshake(data []byte) error {
 	}
 
 	// 握手消息不加密（或可选加密）；缓冲满时丢弃，客户端会重试握手
-	safeSend(c.send, respData)
+	c.enqueue(respData)
 
 	return nil
-}
-
-// sendPing 发送ping
-func (c *Client) sendPing() {
-	_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	// 发送失败仅忽略，连接生命周期由读写循环管理
-	_ = c.conn.WriteMessage(gorillawebsocket.PingMessage, nil)
 }
 
 // sendPong 发送pong
@@ -406,8 +415,8 @@ func (c *Client) SendMessage(msg Message) error {
 		return err
 	}
 
-	// 非阻塞发送，缓冲满或通道已关闭时静默丢弃
-	safeSend(c.send, data)
+	// 非阻塞发送，缓冲满或连接已关闭时静默丢弃
+	c.enqueue(data)
 
 	return nil
 }

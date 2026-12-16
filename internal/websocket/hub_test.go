@@ -118,31 +118,30 @@ func TestHubRemoveLockedIdempotent(t *testing.T) {
 	hub.removeLocked(c)
 }
 
-func TestSafeSend(t *testing.T) {
-	// 正常投递
-	ch := make(chan []byte, 1)
-	if !safeSend(ch, []byte("a")) {
-		t.Fatal("正常投递应返回 true")
+func TestHubLimitsTrackedConnectionsAndReleasesCapacity(t *testing.T) {
+	hub := NewHub()
+	for i := 0; i < maxConnections; i++ {
+		if !hub.Acquire() {
+			t.Fatalf("acquire failed at slot %d", i)
+		}
 	}
-	// 缓冲已满
-	if safeSend(ch, []byte("b")) {
-		t.Fatal("缓冲已满应返回 false")
+	if hub.Acquire() {
+		t.Fatal("connection limit not enforced")
 	}
-	// 通道已关闭：应恢复 panic 并返回 false，而非崩溃
-	closed := make(chan []byte, 1)
-	close(closed)
-	if safeSend(closed, []byte("c")) {
-		t.Fatal("向已关闭通道投递应返回 false")
+	hub.Release()
+	if !hub.Acquire() {
+		t.Fatal("released slot not reusable")
 	}
 }
 
-func TestSendMessageOnClosedChannelDoesNotPanic(t *testing.T) {
-	hub := NewHub()
-	c := newTestClient(hub, 9)
-	close(c.send)
-	// send 通道已关闭：safeSend 恢复 panic，SendMessage 静默丢弃
+func TestSendMessageOnClosedConnectionIsDropped(t *testing.T) {
+	c := newTestClient(NewHub(), 9)
+	c.close()
 	if err := c.SendMessage(Message{Type: "ping"}); err != nil {
-		t.Fatalf("SendMessage 不应返回错误: %v", err)
+		t.Fatal(err)
+	}
+	if len(c.send) != 0 {
+		t.Fatal("message enqueued after closing connection")
 	}
 }
 

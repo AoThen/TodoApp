@@ -7,7 +7,10 @@ import (
 )
 
 // Hub WebSocket连接管理器（同一用户允许多条连接，如多设备/多标签页同时在线）
+const maxConnections = 512
+
 type Hub struct {
+	slots      chan struct{}
 	clients    map[int64]map[*Client]struct{} // userID -> 该用户的连接集合
 	register   chan *Client
 	unregister chan *Client
@@ -18,6 +21,7 @@ type Hub struct {
 // NewHub 创建新的Hub
 func NewHub() *Hub {
 	return &Hub{
+		slots:      make(chan struct{}, maxConnections),
 		clients:    make(map[int64]map[*Client]struct{}),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
@@ -25,8 +29,20 @@ func NewHub() *Hub {
 	}
 }
 
-// removeLocked 从指定用户的连接集合中移除客户端并关闭其发送通道（须持有写锁）。
-// 重复移除（已不在集合中）时直接跳过，避免重复 close。
+// Acquire reserves capacity even before the connection is authenticated.
+func (h *Hub) Acquire() bool {
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Hub) Release() { <-h.slots }
+
+// removeLocked 从指定用户的连接集合中移除客户端并关闭连接（须持有写锁）。
+// 重复移除（已不在集合中）时直接跳过，避免重复关闭。
 func (h *Hub) removeLocked(client *Client) {
 	set, exists := h.clients[client.userID]
 	if !exists {
@@ -34,7 +50,7 @@ func (h *Hub) removeLocked(client *Client) {
 	}
 	if _, ok := set[client]; ok {
 		delete(set, client)
-		close(client.send)
+		client.close()
 	}
 	if len(set) == 0 {
 		delete(h.clients, client.userID)
@@ -65,7 +81,7 @@ func (h *Hub) Run() {
 			var failed []*Client
 			for _, set := range h.clients {
 				for client := range set {
-					if !safeSend(client.send, message) {
+					if !client.enqueue(message) {
 						failed = append(failed, client)
 					}
 				}
@@ -100,7 +116,7 @@ func (h *Hub) BroadcastToUser(userID int64, msg Message) error {
 
 	delivered := 0
 	for client := range set {
-		if safeSend(client.send, data) {
+		if client.enqueue(data) {
 			delivered++
 		}
 	}
@@ -122,7 +138,7 @@ func (h *Hub) CloseDevice(userID int64, deviceID string) {
 	h.mu.RUnlock()
 
 	for _, client := range targets {
-		_ = client.conn.Close()
+		client.close()
 	}
 }
 

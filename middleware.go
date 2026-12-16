@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -17,7 +16,6 @@ import (
 
 import (
 	"todoapp/internal/auth"
-	"todoapp/internal/db"
 	"todoapp/internal/response"
 )
 
@@ -286,59 +284,15 @@ func authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		token := parts[1]
-		claims, err := auth.ValidateToken(token)
-		if err != nil {
-			log.Printf("Token validation failed: %v", err)
-			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
-			return
-		}
-
-		// 访问接口仅接受 access token：refresh token 长效（7 天），若放行则登出后
-		// 客户端持有的 refresh token 仍可当访问凭证调用全部受保护接口
-		if claims.TokenType != "access" {
-			http.Error(w, "token type not allowed", http.StatusUnauthorized)
-			return
-		}
-
-		// 重置密码后，此前签发的 access token 即使签名未过期也应失效。
-		// 查询失败时拒绝（与黑名单一致 fail-closed）：避免时间校验被绕过
-		validBefore, err := db.GetTokenValidBefore(claims.UserID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				// 用户已不存在（被删除）：凭证直接失效
-				http.Error(w, "用户不存在", http.StatusUnauthorized)
-				return
-			}
-			log.Printf("凭证生效时间查询失败: %v", err)
-			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
-			return
-		}
-		if validBefore != nil && claims.IssuedAt != nil && claims.IssuedAt.Time.Before(*validBefore) {
-			http.Error(w, "凭证已失效，请重新登录", http.StatusUnauthorized)
-			return
-		}
-
-		// 登出即失效：命中黑名单的访问令牌直接拒绝。
-		// 查询失败同样拒绝（fail-closed）：黑名单查询异常时若放行，已登出的令牌
-		// 仍可继续访问全部受保护接口最长 15 分钟；与 WebSocket 路径（handlers_ws.go
-		// 的 fail-closed）保持一致。代价是数据库抖动时短暂 503，换取安全语义不被削弱
-		blacklisted, err := db.IsTokenBlacklisted(token)
-		if err != nil {
-			log.Printf("黑名单查询失败: %v", err)
-			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
-			return
-		}
-		if blacklisted {
+		claims, role, err := auth.ValidateAccess(r.Context(), parts[1])
+		if errors.Is(err, auth.ErrInvalidAccess) {
 			http.Error(w, "令牌已失效，请重新登录", http.StatusUnauthorized)
 			return
 		}
-
-		// Get user role from database
-		role, err := db.GetUserRole(claims.UserID)
 		if err != nil {
-			log.Printf("Failed to get user role: %v", err)
-			role = "user"
+			log.Printf("凭证校验失败: %v", err)
+			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
+			return
 		}
 
 		// Store user ID, email and role in context for handlers to use

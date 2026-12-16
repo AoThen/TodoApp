@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -37,6 +38,23 @@ func IsTokenBlacklisted(token string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// CheckAccess reads the role and all persistent access restrictions in one snapshot.
+func CheckAccess(ctx context.Context, userID string, issuedAt time.Time, token string) (string, bool, error) {
+	now := time.Now().UTC()
+	var role string
+	var validBefore, lockedUntil sql.NullTime
+	var revoked bool
+	err := DB.QueryRowContext(ctx, `SELECT COALESCE(role, 'user'), token_valid_before, locked_until,
+		EXISTS(SELECT 1 FROM token_blacklist WHERE token_hash = ? AND expires_at > ?)
+		FROM users WHERE id = ?`, hashToken(token), now, userID).Scan(&role, &validBefore, &lockedUntil, &revoked)
+	if err != nil {
+		return "", false, err
+	}
+	valid := !revoked && (!validBefore.Valid || !issuedAt.Before(validBefore.Time)) &&
+		(!lockedUntil.Valid || !lockedUntil.Time.After(now))
+	return role, valid, nil
 }
 
 // cleanupExpiredBlacklistedTokens 清理已过期的黑名单记录，防止表无限增长
