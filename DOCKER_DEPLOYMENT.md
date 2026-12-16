@@ -116,12 +116,12 @@ docker compose logs --tail=100 todoapp
 Dockerfile 使用多阶段构建来最小化最终镜像体积：
 
 #### 阶段 1: 前端构建器
-- 使用 `node:18-alpine` 基础镜像
-- 安装依赖并构建 React 应用
+- 使用 `node:22-alpine` 基础镜像
+- 用 `npm ci`（锁定文件）安装依赖并构建 React 应用
 - 输出：`/app/web/build` 目录
 
 #### 阶段 2: 后端构建器
-- 使用 `golang:1.21-alpine` 基础镜像
+- 使用 `golang:1.23-bookworm` 基础镜像
 - 安装 GCC 和 SQLite 开发库
 - 编译 Go 应用（静态链接）
 - 输出：`todoapp-server` 可执行文件
@@ -140,6 +140,24 @@ Dockerfile 使用多阶段构建来最小化最终镜像体积：
 4. **UPX 压缩** - 可选的进一步压缩
 5. **非 root 用户** - 提高安全性
 6. **健康检查** - 自动监控容器状态
+
+---
+
+## CI 发布门禁
+
+服务器镜像不再由 `push` 直接构建推送，而是受 CI 门禁保护：
+
+- `.github/workflows/ci.yml`（`name: CI`）在 `main` 分支 push 上运行 Go 单元/竞态、
+  Web 单测与构建、Android 单测与 lint、Web E2E 等全部测试与门禁。
+- `.github/workflows/docker.yml` 通过 `workflow_run` 在 **CI 成功（conclusion = success）
+  且 head 分支为 `main`、来自主仓库**（排除 fork 的 PR）时触发，基于 CI 验证过的
+  那个提交（`head_sha`）构建并推送 `ghcr.io/<repo>:latest`。
+- 因此只有测试/门禁全绿的代码才会产出镜像；CI 失败则不会发布。
+- 需要手动补发（如 CI 配置本身改动后）时，可在 Actions 页对
+  "Publish Server Container Image" 使用 `workflow_dispatch`，基于当前 `main` HEAD 发布。
+
+> 说明：`workflow_run` 与 `push` 属于不同 workflow，无法用 `needs` 直接串联，
+> 故采用 `workflow_run + conclusion` 判定作为跨 workflow 的发布门禁。
 
 ---
 

@@ -1,18 +1,26 @@
 name: "Publish Server Container Image"
+
+# 发布门禁：本 workflow 不再由 push 直接触发，而是由 CI（ci.yml，name: CI）
+# 在同一提交上成功跑完（conclusion == success）后经 workflow_run 触发，
+# 保证只有测试/门禁全绿的代码才会被构建并推为镜像。
+# 限定条件：head_branch == main 且 head_repository 为主仓库（排除 fork 的 PR），
+# 因此 PR 触发的 CI 不会发布，仅 main 分支的 CI 成功后发布。
 on:
-  push:
-    # 除文档/Android/原型外的改动均触发镜像构建（含根目录 Go 源码、go.mod、Dockerfile）
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'android/**'
-      - 'prototype/**'
-      - '.gitignore'
-      - 'LICENSE'
-  workflow_dispatch: # 添加手动触发
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch: # 手动重发（基于 main HEAD）
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    # 手动 dispatch 直接发布；CI 门禁仅在其成功、为 main 且来自主仓库时发布
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
       actions: write
       contents: read
@@ -20,6 +28,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 发布必须基于 CI 验证的那个提交（CI 的 head_sha）；
+          # 手动 dispatch 时 head_sha 为空，回退到当前 main HEAD（github.sha）。
+          # fetch-depth: 0 确保能取到任意历史提交。
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
 
       - name: Delete workflow runs
         uses: Mattraks/delete-workflow-runs@v2
@@ -31,12 +45,11 @@ jobs:
 
       - name: Set Vars
         run: |
-          CONTAINER_NAME="${{ github.event.repository.name }}"
-          echo "CONTAINER_NAME=$CONTAINER_NAME" >> $GITHUB_ENV
+          # github.event.repository 仅在 push/PR 事件存在；workflow_run / workflow_dispatch
+          # 下不可用。ghcr 包名恒为小写的 owner/repo，直接用 github.repository 小写化。
           LOWER_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "LOWER_NAME=$LOWER_NAME" >> $GITHUB_ENV
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "CONTAINER_NAME=$LOWER_NAME" >> $GITHUB_ENV
 
       - name: GitHub Container Registry
         uses: docker/login-action@v3

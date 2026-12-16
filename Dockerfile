@@ -1,13 +1,13 @@
 # 构建阶段 1: 前端 (React)
-FROM node:18-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 
 WORKDIR /app
 
 # 复制前端依赖文件
 COPY web/package*.json ./
 
-# 安装依赖（使用 npm install，因为没有 package-lock.json）
-RUN npm install && npm cache clean --force
+# 用锁定文件做可复现安装（package-lock.json 已提交，未被 .dockerignore 排除）
+RUN npm ci && npm cache clean --force
 
 # 复制前端源代码
 COPY web/ ./
@@ -16,7 +16,8 @@ COPY web/ ./
 RUN npm run build
 
 # 构建阶段 2: 后端 (Go)
-FROM golang:1.21-bookworm AS backend-builder
+# go.mod 声明 go 1.20，选用更新的稳定基础镜像以获得安全补丁与工具链更新
+FROM golang:1.23-bookworm AS backend-builder
 
 # 安装必要的构建工具
 RUN apt-get update && apt-get install -y --no-install-recommends \
