@@ -3,7 +3,6 @@ package validator
 import (
 	"fmt"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -15,18 +14,6 @@ func IsValidEmail(email string) bool {
 
 	emailRegex := regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
 	return emailRegex.MatchString(email)
-}
-
-// SanitizeInput 移除危险字符
-func SanitizeInput(input string) string {
-	var result strings.Builder
-	for i := 0; i < len(input); i++ {
-		b := input[i]
-		if b >= 32 && b != 127 {
-			result.WriteByte(b)
-		}
-	}
-	return result.String()
 }
 
 // ValidatePassword 检查密码强度

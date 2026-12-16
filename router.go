@@ -144,11 +144,12 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	corsHandler := handlers.CORS(
 		handlers.AllowedOrigins(getAllowedOrigins(serverPort)),
 		handlers.AllowedMethods([]string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}),
-		handlers.AllowedHeaders([]string{"Content-Type", "Authorization", "X-User-ID", "X-Request-ID", "X-Device-ID", "X-Encrypted", "X-Accept-Encrypted"}),
+		handlers.AllowedHeaders([]string{"Content-Type", "Authorization", "X-Request-ID", "X-Device-ID", "X-Encrypted", "X-Accept-Encrypted"}),
 		handlers.AllowCredentials(),
 	)(router)
 
-	return corsHandler
+	// panic 恢复：handler 异常时统一返回 500 而非让客户端收到连接重置，并保留堆栈日志
+	return handlers.RecoveryHandler()(corsHandler)
 }
 
 // getAllowedOrigins 读取 CORS 来源白名单。

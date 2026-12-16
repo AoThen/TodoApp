@@ -100,6 +100,13 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 		return
 	}
 
+	// 单批 delta 数量上限（与批量删除的 500 条对齐）：单事务持有 SQLite 写锁过久会
+	// 阻塞其他用户全部写请求（busy_timeout 耗尽后开始报错），客户端须分批发送
+	if len(s.Changes) > 500 {
+		response.ErrorResponse(w, "单次同步最多 500 条变更，请分批同步", http.StatusBadRequest)
+		return
+	}
+
 	now := time.Now().UTC()
 
 	// ✅ 使用事务保护同步操作：所有 insert/update/delete 均在事务内执行，任一失败整体回滚

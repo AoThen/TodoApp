@@ -30,14 +30,33 @@ func rollbackOnExit(tx *sql.Tx) {
 	}()
 }
 
+// dummyPasswordHash 用户不存在时执行的哑 bcrypt 比较：
+// 让"账号不存在"与"密码错误"两条路径耗时一致，防响应时间枚举账号
+var dummyPasswordHash = func() string {
+	h, err := bcrypt.GenerateFromPassword([]byte("todoapp-timing-equalizer"), 12)
+	if err != nil {
+		// 兜底串须为合法 60 字符 bcrypt 哈希形态（$2a$12$ + 53 字符），
+		// 否则 CompareHashAndPassword 立即返回错误、计时对齐失效
+		return "$2a$12$00000000000000000000000000000000000000000000000000000"
+	}
+	return string(h)
+}()
+
 // InitDB initializes the SQLite database and creates core tables if not existing.
 func InitDB(dataSourceName string) error {
-	// WAL 模式下并发写会遇到 SQLITE_BUSY，设置 busy_timeout 让写操作短暂等待而非立即失败
-	if !strings.Contains(dataSourceName, "_busy_timeout") {
+	// WAL 模式下并发写会遇到 SQLITE_BUSY：busy_timeout 让写操作短暂等待而非立即失败。
+	// 三个连接级 PRAGMA 走 DSN 参数而非 Exec：Exec 只作用于池中一条连接，
+	// 池内其他连接仍回落默认值（synchronous=FULL）。
+	// 逐项判存补齐：运维自定义 DSN 只带其中一项时其余两项仍应生效
+	for _, param := range []string{"_busy_timeout=5000", "_journal_mode=WAL", "_synchronous=NORMAL"} {
+		name := strings.SplitN(param, "=", 2)[0]
+		if strings.Contains(dataSourceName, name) {
+			continue
+		}
 		if strings.Contains(dataSourceName, "?") {
-			dataSourceName += "&_busy_timeout=5000"
+			dataSourceName += "&" + param
 		} else {
-			dataSourceName += "?_busy_timeout=5000"
+			dataSourceName += "?" + param
 		}
 	}
 	var err error
@@ -46,20 +65,10 @@ func InitDB(dataSourceName string) error {
 		return err
 	}
 
-	// Enable WAL to improve concurrency
-	if _, err = DB.Exec("PRAGMA journal_mode = WAL;"); err != nil {
-		log.Println("warning: failed to set WAL mode:", err)
-	}
-
 	// Configure connection pool
 	DB.SetMaxOpenConns(25)
 	DB.SetMaxIdleConns(5)
 	DB.SetConnMaxLifetime(5 * time.Minute)
-
-	// Set synchronous mode to NORMAL for better performance
-	if _, err = DB.Exec("PRAGMA synchronous = NORMAL;"); err != nil {
-		log.Println("warning: failed to set synchronous mode:", err)
-	}
 
 	// Create tables
 	stmts := []string{
@@ -634,7 +643,9 @@ func ValidateUserCredentials(email, password string) (userID, passwordHash strin
 
 	err = DB.QueryRow("SELECT id, password_hash FROM users WHERE email = ?", email).Scan(&userID, &passwordHash)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
+			// 用户不存在也执行一次同等成本的 bcrypt 比较，对齐响应时间
+			_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
 			return "", "", fmt.Errorf("用户不存在")
 		}
 		return "", "", err
@@ -1525,6 +1536,17 @@ func LockUserAccount(userID int64, durationMinutes int) error {
 		lockedUntil, time.Now().UTC(), userID,
 	)
 	return err
+}
+
+// CountAdmins 统计当前有效（未锁定）的管理员数量（用于"最后一名管理员"保护类校验）：
+// 已被锁定的管理员剔除在外，否则两名管理员其一被锁定时计数为 2，锁掉另一名后无人能解锁
+func CountAdmins() (int, error) {
+	var count int
+	err := DB.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin' AND (locked_until IS NULL OR datetime(locked_until) <= datetime('now'))").Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // UnlockUserAccount 解锁用户账户

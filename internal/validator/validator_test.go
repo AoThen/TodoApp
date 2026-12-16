@@ -51,15 +51,6 @@ func TestValidatePassword(t *testing.T) {
 	}
 }
 
-func TestSanitizeInput(t *testing.T) {
-	if got := SanitizeInput("hello\x00world"); got != "helloworld" {
-		t.Errorf("SanitizeInput 应移除控制字符，got %q", got)
-	}
-	if got := SanitizeInput("正常文本"); got != "正常文本" {
-		t.Errorf("SanitizeInput 不应改变正常文本，got %q", got)
-	}
-}
-
 func TestIsValidTaskTitle(t *testing.T) {
 	if !IsValidTaskTitle("任务") {
 		t.Error("合法标题应通过")

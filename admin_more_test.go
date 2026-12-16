@@ -297,3 +297,40 @@ func TestAdminDeleteNonexistentUser(t *testing.T) {
 		t.Errorf("删除不存在用户应 404, got %d", resp.StatusCode)
 	}
 }
+
+func TestAdminLockSelfDenied(t *testing.T) {
+	cleanTables(t)
+	id := userIDByEmail(t, "admin@test.local")
+	resp, out := doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/lock", id), adminTok,
+		map[string]interface{}{"duration_minutes": 30})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("锁定当前管理员账户应被拒绝: %d %v", resp.StatusCode, out)
+	}
+	var locked string
+	if err := db.DB.QueryRow("SELECT COALESCE(locked_until, '') FROM users WHERE id = ?", id).Scan(&locked); err != nil || locked != "" {
+		t.Fatalf("自锁不应生效: locked_until=%q err=%v", locked, err)
+	}
+}
+
+func TestAdminLockOtherAdminAllowedWhenNotLast(t *testing.T) {
+	cleanTables(t)
+	// 创建第二名管理员：此时锁定首个管理员不应被"最后一名管理员"保护拦截
+	resp, out := doJSON(t, http.MethodPost, "/api/v1/admin/users", adminTok,
+		map[string]string{"email": "admin2@test.local", "password": testPassword, "role": "admin"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("创建 admin2 失败: %d %v", resp.StatusCode, out)
+	}
+	admin2Tok := mustLogin("admin2@test.local")
+	targetID := userIDByEmail(t, "admin@test.local")
+
+	resp, out = doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/lock", targetID), admin2Tok,
+		map[string]interface{}{"duration_minutes": 10})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("锁定非最后一名管理员应成功: %d %v", resp.StatusCode, out)
+	}
+
+	// 恢复现场：解锁目标并清理 admin2
+	doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/unlock", targetID), adminTok, nil)
+	admin2ID := findUserIDByEmail(t, "admin2@test.local")
+	doJSON(t, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%d", admin2ID), adminTok, nil)
+}

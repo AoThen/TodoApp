@@ -267,13 +267,15 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}); err != nil {
-			response.ErrorResponse(w, "导出错误", http.StatusInternalServerError)
+			// "[" 已先行写出（流式与非流式均是）：此时再调 ErrorResponse 会把第二个
+			// 状态行写进响应体，客户端拿到损坏文件。只记日志并中止流，客户端可检测截断重试
+			log.Printf("JSON 导出中途失败 user_id=%d: %v", userIDInt, err)
 			return
 		}
 		if !streaming {
 			for _, task := range buffered {
 				if err := writeJSONTask(task); err != nil {
-					response.ErrorResponse(w, "导出错误", http.StatusInternalServerError)
+					log.Printf("JSON 导出写出失败 user_id=%d: %v", userIDInt, err)
 					return
 				}
 			}
@@ -313,7 +315,8 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			"sort_order", "recurrence_type", "recurrence_series_id",
 		}
 		if err := streamer.WriteHeader(headers); err != nil {
-			response.ErrorResponse(w, "导出错误", http.StatusInternalServerError)
+			// BOM 已先行写出：写响应头错误已无意义，只记日志并中止流（与中途失败一致）
+			log.Printf("CSV 导出表头写入失败 user_id=%d: %v", userIDInt, err)
 			return
 		}
 
@@ -332,14 +335,15 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			totalExported += len(batch)
 			return nil
 		}); err != nil {
-			response.ErrorResponse(w, "导出错误", http.StatusInternalServerError)
+			// BOM 与表头已先行写出：中途失败只记日志并中止流，避免把第二个状态行写进响应体
+			log.Printf("CSV 导出中途失败 user_id=%d: %v", userIDInt, err)
 			return
 		}
 		if !streaming {
 			for _, task := range buffered {
 				normalizeTask(task)
 				if err := streamer.WriteRow(task); err != nil {
-					response.ErrorResponse(w, "导出错误", http.StatusInternalServerError)
+					log.Printf("CSV 导出写出失败 user_id=%d: %v", userIDInt, err)
 					return
 				}
 			}

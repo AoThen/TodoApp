@@ -31,12 +31,13 @@ const (
 
 // pruneExpiredLoginAttempts 清理过期的登录失败 IP 条目（后台定时调用，亦可单测）
 func pruneExpiredLoginAttempts(now time.Time) {
+	_, window, _ := rtConfig.Values()
 	attemptsMutex.Lock()
 	defer attemptsMutex.Unlock()
 	for ip, attempts := range loginAttempts {
 		active := false
 		for _, t := range attempts {
-			if now.Sub(t) < loginAttemptWindow {
+			if now.Sub(t) < window {
 				active = true
 				break
 			}
@@ -49,6 +50,7 @@ func pruneExpiredLoginAttempts(now time.Time) {
 
 // 过期项的全表清理由后台定时清理完成，避免每次登录都遍历所有 IP
 func loginAllowed(ip string) bool {
+	maxAttempts, window, _ := rtConfig.Values()
 	attemptsMutex.Lock()
 	defer attemptsMutex.Unlock()
 
@@ -57,13 +59,13 @@ func loginAllowed(ip string) bool {
 	// 清理该 IP 的过期尝试记录
 	var validAttempts []time.Time
 	for _, t := range loginAttempts[ip] {
-		if now.Sub(t) < loginAttemptWindow {
+		if now.Sub(t) < window {
 			validAttempts = append(validAttempts, t)
 		}
 	}
 	loginAttempts[ip] = validAttempts
 
-	return len(validAttempts) < maxLoginAttempts
+	return len(validAttempts) < maxAttempts
 }
 
 // recordLoginFailure 记录一次失败的登录尝试（占用该 IP 的登录额度）
@@ -230,7 +232,7 @@ func securityMiddleware(next http.Handler) http.Handler {
 		if r.Method != "GET" && r.Method != "DELETE" && !encryptedBody {
 			contentType := r.Header.Get("Content-Type")
 			if !strings.Contains(contentType, "application/json") && !strings.Contains(contentType, "multipart/form-data") {
-				http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+				http.Error(w, "不支持的媒体类型", http.StatusUnsupportedMediaType)
 				return
 			}
 		}
@@ -249,7 +251,6 @@ func headersMiddleware(next http.Handler) http.Handler {
 		// Security headers
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("X-XSS-Protection", "1; mode=block")
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'")
 
@@ -274,13 +275,13 @@ func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "未授权", http.StatusUnauthorized)
 			return
 		}
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
-			http.Error(w, "invalid authorization header format", http.StatusUnauthorized)
+			http.Error(w, "授权头格式无效", http.StatusUnauthorized)
 			return
 		}
 

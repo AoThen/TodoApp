@@ -311,8 +311,9 @@ func TestLoginFailures(t *testing.T) {
 func TestLoginRateLimitPerIP(t *testing.T) {
 	cleanTables(t)
 	resetRateLimitState()
+	limit, _, _ := rtConfig.Values()
 	var lastCode int
-	for i := 0; i < maxLoginAttempts+2; i++ {
+	for i := 0; i < limit+2; i++ {
 		body, _ := json.Marshal(map[string]string{"email": "user@test.local", "password": "WrongP@ss1"})
 		resp, err := http.Post(testTS.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(body))
 		if err != nil {
@@ -322,7 +323,7 @@ func TestLoginRateLimitPerIP(t *testing.T) {
 		resp.Body.Close()
 	}
 	if lastCode != http.StatusTooManyRequests {
-		t.Errorf("连续失败 %d 次后应触发 IP 限流 429, got %d", maxLoginAttempts, lastCode)
+		t.Errorf("连续失败 %d 次后应触发 IP 限流 429, got %d", limit, lastCode)
 	}
 }
 

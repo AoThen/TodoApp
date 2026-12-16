@@ -465,3 +465,30 @@ func TestSyncConflictCarriesOptionsAndFields(t *testing.T) {
 		t.Errorf("字段级冲突应含双方值, got %v", f0)
 	}
 }
+
+func TestSyncRejectsBatchOverLimit(t *testing.T) {
+	cleanTables(t)
+	// 超过单批上限（500 条）的同步必须整体拒绝，且不得写库
+	changes := make([]map[string]interface{}, 0, 501)
+	for i := 0; i < 501; i++ {
+		changes = append(changes, insertChange(fmt.Sprintf("bulk-%d", i), fmt.Sprintf("bulk %d", i)))
+	}
+	resp, out := syncChanges(t, userTok, 0, changes)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("超批上限应 400, got %d: %v", resp.StatusCode, out)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT COUNT(*) FROM tasks WHERE title LIKE 'bulk%'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("被拒批次不应写库: count=%d err=%v", count, err)
+	}
+
+	// 客户端分批后上限内的请求正常受理
+	resp, out = syncChanges(t, userTok, 0, changes[:200])
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("分批后应受理: %d %v", resp.StatusCode, out)
+	}
+	var okCount int
+	if err := db.DB.QueryRow("SELECT COUNT(*) FROM tasks WHERE title LIKE 'bulk%'").Scan(&okCount); err != nil || okCount != 200 {
+		t.Fatalf("分批写入未落库: count=%d err=%v", okCount, err)
+	}
+}

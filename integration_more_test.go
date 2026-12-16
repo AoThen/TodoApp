@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"todoapp/internal/db"
@@ -135,6 +139,59 @@ func TestExportCSV(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("CSV任务")) {
 		t.Errorf("CSV 导出缺少任务数据: %q", buf.String())
+	}
+}
+
+// failAfterWriter 在第 failAt 次 Write 起返回错误，模拟导出中途写失败
+type failAfterWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	calls  int
+	failAt int
+}
+
+func (w *failAfterWriter) Header() http.Header         { return w.header }
+func (w *failAfterWriter) WriteHeader(int)             {}
+func (w *failAfterWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls >= w.failAt {
+		return 0, errors.New("模拟写失败")
+	}
+	return w.body.Write(p)
+}
+
+func exportRequestFor(t *testing.T, format string) *http.Request {
+	t.Helper()
+	var uid int
+	if err := db.DB.QueryRow("SELECT id FROM users WHERE email = ?", "user@test.local").Scan(&uid); err != nil {
+		t.Fatalf("查询测试用户失败: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/export?type=tasks&format="+format, nil)
+	return req.WithContext(context.WithValue(req.Context(), ctxKeyUserID, strconv.Itoa(uid)))
+}
+
+// 导出写流中途失败：响应头已发出后不得再追加 ErrorResponse 的 JSON 状态行，
+// 只记日志中止流（回归用例：防 500 行拼进响应体损坏导出文件）
+func TestExportJSONMidStreamFailure(t *testing.T) {
+	cleanTables(t)
+	createTaskViaAPI(t, userTok, "流故障任务")
+
+	w := &failAfterWriter{header: http.Header{}, failAt: 2}
+	handleExport(w, exportRequestFor(t, "json"))
+	if bytes.Contains(w.body.Bytes(), []byte(`"error"`)) {
+		t.Errorf("中途失败不应把错误 JSON 拼进导出体: %q", w.body.String())
+	}
+}
+
+func TestExportCSVMidStreamFailure(t *testing.T) {
+	cleanTables(t)
+	createTaskViaAPI(t, userTok, "流故障任务")
+
+	// 第 1 次 Write 为 BOM、第 2 次为表头行：表头写入失败同样不得追加错误响应
+	w := &failAfterWriter{header: http.Header{}, failAt: 2}
+	handleExport(w, exportRequestFor(t, "csv"))
+	if bytes.Contains(w.body.Bytes(), []byte(`"error"`)) {
+		t.Errorf("表头写失败不应把错误 JSON 拼进导出体: %q", w.body.String())
 	}
 }
 

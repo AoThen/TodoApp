@@ -32,9 +32,6 @@ const (
 var (
 	accessTokenDuration  = config.EnvDuration("ACCESS_TOKEN_DURATION", 15*time.Minute)
 	refreshTokenDuration = config.EnvDuration("REFRESH_TOKEN_DURATION", 7*24*time.Hour)
-	maxLoginAttempts     = config.EnvInt("MAX_LOGIN_ATTEMPTS", 5)
-	loginAttemptWindow   = config.EnvDuration("LOGIN_ATTEMPT_WINDOW", 15*time.Minute)
-	lockoutDuration      = config.EnvDuration("LOCKOUT_DURATION", 30*time.Minute)
 )
 
 // Rate limiting structures
@@ -138,6 +135,13 @@ func main() {
 		log.Fatalf("failed to init db: %v", err)
 	}
 	log.Printf("Database initialized (%s).", dbPath)
+
+	// 应用数据库中保存的运行时配置（管理面板历史改动的持久化值优先于环境变量默认值）
+	if cfg, err := db.GetSystemConfig(); err != nil {
+		log.Printf("加载运行时配置失败: %v", err)
+	} else {
+		rtConfig.Apply(cfg)
+	}
 
 	// Initialize WebSocket Hub
 	wsHub := websocket.NewHub()

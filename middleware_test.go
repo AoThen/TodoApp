@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,9 +12,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/handlers"
+
 	"todoapp/internal/auth"
 	"todoapp/internal/db"
 )
+
+// recoveryTestLogger 适配 gorilla/handlers 的 RecoveryHandlerLogger 接口，
+// 把恢复日志收集进 strings.Builder 供断言
+type recoveryTestLogger struct{ b *strings.Builder }
+
+func (l recoveryTestLogger) Println(v ...interface{}) { fmt.Fprintln(l.b, v...) }
+
+// TestRecoveryWrapper 与 buildRouter 末端一致：panic 的 handler 被恢复为 500 而非重置连接
+func TestRecoveryWrapper(t *testing.T) {
+	panicker := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})
+	var errLog strings.Builder
+	wrapped := handlers.RecoveryHandler(handlers.RecoveryLogger(recoveryTestLogger{&errLog}))(panicker)
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("panic 应被恢复为 500, got %d", rec.Code)
+	}
+	if !strings.Contains(errLog.String(), "boom") {
+		t.Errorf("recovery 日志应含 panic 信息: %q", errLog.String())
+	}
+}
 
 // resetRateLimitState 清空包级限流状态，保证测试互不影响
 func resetRateLimitState() {
@@ -106,8 +133,9 @@ func TestGetClientIPHandlesIPv6(t *testing.T) {
 
 func TestLoginAllowedWithinWindow(t *testing.T) {
 	resetRateLimitState()
+	limit, _, _ := rtConfig.Values()
 	ip := "1.2.3.4"
-	for i := 0; i < maxLoginAttempts; i++ {
+	for i := 0; i < limit; i++ {
 		if !loginAllowed(ip) {
 			t.Fatalf("第 %d 次失败尝试不应被限流", i+1)
 		}
@@ -118,7 +146,7 @@ func TestLoginAllowedWithinWindow(t *testing.T) {
 	}
 	// 成功登录不记录失败：不应消耗额度
 	resetRateLimitState()
-	for i := 0; i < maxLoginAttempts; i++ {
+	for i := 0; i < limit; i++ {
 		if !loginAllowed(ip) {
 			t.Fatalf("仅检查不记录时第 %d 次不应被限流", i+1)
 		}
@@ -127,12 +155,13 @@ func TestLoginAllowedWithinWindow(t *testing.T) {
 
 func TestLoginAllowedWindowExpiry(t *testing.T) {
 	resetRateLimitState()
+	_, window, _ := rtConfig.Values()
 	ip := "5.6.7.8"
 	// 注入窗口外的旧尝试记录
 	attemptsMutex.Lock()
 	loginAttempts[ip] = []time.Time{
-		time.Now().Add(-2 * loginAttemptWindow),
-		time.Now().Add(-2 * loginAttemptWindow),
+		time.Now().Add(-2 * window),
+		time.Now().Add(-2 * window),
 	}
 	attemptsMutex.Unlock()
 
@@ -145,9 +174,10 @@ func TestLoginAllowedWindowExpiry(t *testing.T) {
 // 不在每次 loginAllowed 中全表遍历
 func TestLoginAllowedPrunesExpiredIPEntries(t *testing.T) {
 	resetRateLimitState()
+	_, window, _ := rtConfig.Values()
 	expiredIP := "expired.example"
 	attemptsMutex.Lock()
-	loginAttempts[expiredIP] = []time.Time{time.Now().Add(-2 * loginAttemptWindow)}
+	loginAttempts[expiredIP] = []time.Time{time.Now().Add(-2 * window)}
 	attemptsMutex.Unlock()
 
 	pruneExpiredLoginAttempts(time.Now())
@@ -163,7 +193,8 @@ func TestLoginAllowedPrunesExpiredIPEntries(t *testing.T) {
 
 func TestLoginRateLimitIsolationByIP(t *testing.T) {
 	resetRateLimitState()
-	for i := 0; i < maxLoginAttempts; i++ {
+	limit, _, _ := rtConfig.Values()
+	for i := 0; i < limit; i++ {
 		recordLoginFailure("9.9.9.9")
 	}
 	if !loginAllowed("8.8.8.8") {
@@ -267,7 +298,6 @@ func TestHeadersMiddleware(t *testing.T) {
 	expected := map[string]string{
 		"X-Content-Type-Options":    "nosniff",
 		"X-Frame-Options":           "DENY",
-		"X-XSS-Protection":          "1; mode=block",
 		"Content-Security-Policy":   "default-src 'self'",
 		"Cache-Control":             "no-store, no-cache, must-revalidate",
 		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -276,6 +306,10 @@ func TestHeadersMiddleware(t *testing.T) {
 		if got := rec.Header().Get(k); got != v {
 			t.Errorf("安全头 %s = %q, want %q", k, got, v)
 		}
+	}
+	// X-XSS-Protection 已废弃且现代浏览器忽略，不再设置
+	if got := rec.Header().Get("X-XSS-Protection"); got != "" {
+		t.Errorf("不应再设置废弃的 X-XSS-Protection 头, got %q", got)
 	}
 
 	// 非 /api/v1/ 路径不应带 Cache-Control: no-store

@@ -168,7 +168,13 @@ func handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			response.ErrorResponse(w, "无法降级系统最后一个管理员，请先创建新的管理员", http.StatusBadRequest)
 			return
 		}
-		response.ErrorResponse(w, "更新用户失败: "+err.Error(), http.StatusBadRequest)
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: users.email") {
+			response.ErrorResponse(w, "该邮箱已被使用", http.StatusBadRequest)
+			return
+		}
+		// 底层错误（含表结构细节）只进日志，不随响应外泄
+		log.Printf("更新用户失败: user_id=%d %v", userID, err)
+		response.ErrorResponse(w, "更新用户失败", http.StatusInternalServerError)
 		return
 	}
 
@@ -244,6 +250,30 @@ func handleAdminLockUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
 		return
+	}
+
+	// 自我保护：锁当前管理员账户会导致管理面板无人可用
+	if toInt(getUserIDFromContext(r.Context())) == int(userID) {
+		response.ErrorResponse(w, "无法锁定当前管理员账户", http.StatusBadRequest)
+		return
+	}
+	// 最后一名（未锁定的）管理员被锁定时无其他管理员可执行解锁，禁止；
+	// 角色/计数查询失败时 fail-closed 返回 500，绝不因瞬时 DB 错误跳过保护继续锁定
+	if role, roleErr := db.GetUserRole(userIDStr); roleErr != nil {
+		log.Printf("锁定用户前检查角色失败 user_id=%d: %v", userID, roleErr)
+		response.ErrorResponse(w, "检查用户角色失败", http.StatusInternalServerError)
+		return
+	} else if role == "admin" {
+		adminCount, countErr := db.CountAdmins()
+		if countErr != nil {
+			log.Printf("锁定用户前统计管理员数失败: %v", countErr)
+			response.ErrorResponse(w, "检查管理员数量失败", http.StatusInternalServerError)
+			return
+		}
+		if adminCount <= 1 {
+			response.ErrorResponse(w, "无法锁定系统最后一个管理员", http.StatusBadRequest)
+			return
+		}
 	}
 
 	var req adminLockUserRequest
@@ -400,6 +430,8 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 		response.ErrorResponse(w, "设置配置失败", http.StatusInternalServerError)
 		return
 	}
+	// 登录防护类配置即时生效：写库成功后同步热更新进程内运行值（单实例部署前提）
+	rtConfig.Apply(map[string]string{req.Key: req.Value})
 
 	adminEmail := getEmailFromContext(r.Context())
 	ip := getClientIP(r)

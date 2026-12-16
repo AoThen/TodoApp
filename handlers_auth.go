@@ -28,6 +28,21 @@ func maskEmail(email string) string {
 	return email[:1] + "***" + email[at:]
 }
 
+// clearLegacyRefreshCookie 清理旧版本在 Path "/" 下写入的同名 refresh_token cookie：
+// cookie 路径由 "/" 收窄到 /api/v1/auth 后，旧 cookie 不会被新登出指令命中，
+// 浏览器可能长期同时持有两枚（请求会双带同名 cookie）。登录/刷新/登出时顺带过期旧路径那枚。
+func clearLegacyRefreshCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "refresh_token",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   os.Getenv("ENVIRONMENT") == "production",
+		MaxAge:   -1,
+		SameSite: cookieSameSite,
+	})
+}
+
 func handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req loginReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
@@ -61,7 +76,8 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
 		// 记录失败的登录尝试（仅失败消耗 IP 限额，成功登录不计数）
 		recordLoginFailure(ip)
-		if err := db.RecordFailedLogin(req.Email, maxLoginAttempts, lockoutDuration); err != nil {
+		maxAttempts, _, lockout := rtConfig.Values()
+		if err := db.RecordFailedLogin(req.Email, maxAttempts, lockout); err != nil {
 			log.Printf("记录失败登录尝试错误: %v", err)
 		}
 		if err := db.LogLoginAttempt(req.Email, ip, false); err != nil {
@@ -122,12 +138,14 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    refreshToken,
-		Path:     "/",
+		// 收窄到 /api/v1/auth：刷新/登出端点均在该前缀下，避免令牌随无关请求回传
+		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		Secure:   isSecure,
 		Expires:  expiresAt,
 		SameSite: cookieSameSite,
 	})
+	clearLegacyRefreshCookie(w)
 
 	response.SuccessResponse(w, map[string]interface{}{
 		"access_token": accessToken,
@@ -193,12 +211,13 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    newRefresh,
-		Path:     "/",
+		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		Secure:   isSecure,
 		Expires:  expiresAt,
 		SameSite: cookieSameSite,
 	})
+	clearLegacyRefreshCookie(w)
 
 	response.SuccessResponse(w, map[string]interface{}{
 		"access_token": newAccess,
@@ -234,16 +253,17 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 清除 cookie
+	// 清除 cookie（含旧 Path "/" 下的历史同名 cookie）
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    "",
-		Path:     "/",
+		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		Secure:   os.Getenv("ENVIRONMENT") == "production",
 		MaxAge:   -1,
 		SameSite: cookieSameSite,
 	})
+	clearLegacyRefreshCookie(w)
 
 	response.SuccessResponse(w, map[string]string{"status": "已登出"}, http.StatusOK)
 }
