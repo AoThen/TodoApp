@@ -107,7 +107,8 @@ describe('TaskEditModal', () => {
     // 标题保留，备注与截止日期为空值
     expect(screen.getByDisplayValue('旧标题')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('补充说明…')).toHaveValue('');
-    expect(document.querySelector('input[type="date"]')?.value).toBe('');
+    const dateInput = document.querySelector('input[type="date"]') as HTMLInputElement | null;
+    expect(dateInput?.value).toBe('');
     // 循环下拉回到"不重复"（value 为空串）
     const selects = screen.getAllByRole('combobox');
     expect((selects[2] as HTMLSelectElement).value).toBe('');
@@ -125,6 +126,7 @@ describe('TaskEditModal', () => {
     expect(screen.getByDisplayValue('任务B')).toBeInTheDocument();
     expect(screen.getByDisplayValue('备注B')).toBeInTheDocument();
     expect((screen.getAllByRole('combobox')[0] as HTMLSelectElement).value).toBe('done');
-    expect(document.querySelector('input[type="date"]')?.value).toBe('');
+    const dateInput2 = document.querySelector('input[type="date"]') as HTMLInputElement | null;
+    expect(dateInput2?.value).toBe('');
   });
 });
