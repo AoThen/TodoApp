@@ -67,7 +67,7 @@ func TestCSVStreamerWriteAndCount(t *testing.T) {
 	if err := cs.WriteRow(task); err != nil {
 		t.Fatal(err)
 	}
-	_ = cs.Close()
+	cs.Close()
 	if cs.RowsWritten() != 1 {
 		t.Errorf("RowsWritten = %d, want 1", cs.RowsWritten())
 	}
@@ -85,7 +85,7 @@ func TestCSVStreamerEscapesSpecialChars(t *testing.T) {
 	if err := cs.WriteRow(task); err != nil {
 		t.Fatal(err)
 	}
-	_ = cs.Close()
+	cs.Close()
 
 	parsed, err := csv.NewReader(strings.NewReader(buf.String())).Read()
 	if err != nil {
@@ -102,7 +102,7 @@ func TestCSVStreamerEscapesSpecialChars(t *testing.T) {
 	if err := cs2.WriteRow(map[string]interface{}{"id": 2, "title": "=SUM(A1)", "status": "todo"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = cs2.Close()
+	cs2.Close()
 	if !strings.Contains(buf2.String(), "'=SUM(A1)") {
 		t.Errorf("公式字符串应被前缀单引号防护: %q", buf2.String())
 	}
@@ -212,7 +212,7 @@ func TestCSVStreamerManyRowsFlush(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = cs.Close()
+	cs.Close()
 	if cs.RowsWritten() != 250 {
 		t.Errorf("RowsWritten = %d, want 250", cs.RowsWritten())
 	}

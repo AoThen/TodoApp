@@ -325,12 +325,9 @@ func TestAdminLockOtherAdminAllowedWhenNotLast(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("创建 admin2 失败: %d %v", resp.StatusCode, out)
 	}
-	// 无论断言在哪一步失败都清理 admin2，避免污染后续用例
+	// 无论断言在哪一步失败都直接经 DB 清理 admin2（不依赖 admin 列表 API，避免被锁状态影响）
 	t.Cleanup(func() {
-		admin2ID := findUserIDByEmail(t, "admin2@test.local")
-		if admin2ID > 0 {
-			_, _ = db.DB.Exec("DELETE FROM users WHERE email = 'admin2@test.local'")
-		}
+		_, _ = db.DB.Exec("DELETE FROM users WHERE email = 'admin2@test.local'")
 	})
 	admin2Tok := mustLogin("admin2@test.local")
 	targetID := userIDByEmail(t, "admin@test.local")
@@ -341,8 +338,9 @@ func TestAdminLockOtherAdminAllowedWhenNotLast(t *testing.T) {
 		t.Fatalf("锁定非最后一名管理员应成功: %d %v", resp.StatusCode, out)
 	}
 
-	// 恢复现场：解锁目标并清理 admin2
-	doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/unlock", targetID), adminTok, nil)
-	admin2ID := findUserIDByEmail(t, "admin2@test.local")
-	doJSON(t, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%d", admin2ID), adminTok, nil)
+	// 恢复现场：admin 已被锁，必须用未锁定的 admin2 令牌解锁（adminTok 属被锁者，可能失效）
+	unlockResp, unlockOut := doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/users/%d/unlock", targetID), admin2Tok, nil)
+	if unlockResp.StatusCode != http.StatusOK {
+		t.Fatalf("解锁目标管理员失败: %d %v", unlockResp.StatusCode, unlockOut)
+	}
 }
