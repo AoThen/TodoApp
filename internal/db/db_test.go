@@ -19,7 +19,7 @@ func setupTestDB(t *testing.T) {
 		t.Fatalf("初始化测试数据库失败: %v", err)
 	}
 	// 关闭并清空，避免 seed 影响
-	DB.Close()
+	_ = DB.Close()
 	if err := InitDB(":memory:"); err != nil {
 		t.Fatalf("重新初始化测试数据库失败: %v", err)
 	}

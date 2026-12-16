@@ -27,7 +27,7 @@ func tryLoginFromIP(email, ip string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("登录 %s 失败: %d", email, resp.StatusCode)
 	}
@@ -58,7 +58,7 @@ func TestRefreshReplayAfterLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logoutResp.Body.Close()
+	_ = logoutResp.Body.Close()
 	if logoutResp.StatusCode != http.StatusOK {
 		t.Fatalf("登出应 200, got %d", logoutResp.StatusCode)
 	}
@@ -108,7 +108,7 @@ func loginStatusForDebug(email string) int {
 	if err != nil {
 		return -1
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return resp.StatusCode
 }
 
@@ -165,7 +165,7 @@ func TestLogoutWriteFailureDoesNotClearCookieOrRevokeAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != want {
 			t.Fatalf("logout status = %d; want %d", resp.StatusCode, want)
 		}

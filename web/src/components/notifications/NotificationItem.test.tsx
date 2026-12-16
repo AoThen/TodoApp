@@ -36,6 +36,17 @@ describe('NotificationItem', () => {
     expect(screen.getByText('⚪')).toBeInTheDocument();
   });
 
+  it('urgent 与 low 优先级分别显示 🔴 / 🟢 图标', () => {
+    const { rerender } = render(
+      <NotificationItem notification={makeNotification({ priority: 'urgent' })} onMarkAsRead={vi.fn()} onDelete={vi.fn()} />
+    );
+    expect(screen.getByText('🔴')).toBeInTheDocument();
+    rerender(
+      <NotificationItem notification={makeNotification({ priority: 'low' })} onMarkAsRead={vi.fn()} onDelete={vi.fn()} />
+    );
+    expect(screen.getByText('🟢')).toBeInTheDocument();
+  });
+
   it('未读通知点击后标记已读', () => {
     const onMarkAsRead = vi.fn();
     render(

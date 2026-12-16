@@ -227,7 +227,9 @@ func requireHTTPS(next http.Handler) http.Handler {
 		host := remoteHost(r)
 		localProbe := r.Method == http.MethodGet && r.URL.Path == "/api/v1/ready" &&
 			(host == "127.0.0.1" || host == "::1")
-		if !localProbe && r.TLS == nil && !(isTrustedProxy(host) && r.Header.Get("X-Forwarded-Proto") == "https") {
+		// 放行条件：本地健康探测、请求已带 TLS、或受信代理转发的 https
+		secure := r.TLS != nil || (isTrustedProxy(host) && r.Header.Get("X-Forwarded-Proto") == "https")
+		if !localProbe && !secure {
 			http.Error(w, "请使用 HTTPS 访问", http.StatusUpgradeRequired)
 			return
 		}

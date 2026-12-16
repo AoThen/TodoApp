@@ -102,7 +102,7 @@ func TestExportJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("导出应 200, got %d", resp.StatusCode)
 	}
@@ -128,7 +128,7 @@ func TestExportCSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CSV 导出应 200, got %d", resp.StatusCode)
 	}
@@ -210,7 +210,7 @@ func importFile(t *testing.T, token, filename, content, format string) (*http.Re
 	fw, _ := mw.CreateFormFile("file", filename)
 	_, _ = fw.Write([]byte(content))
 	_ = mw.WriteField("format", format)
-	mw.Close()
+	_ = mw.Close()
 	req, _ := http.NewRequest(http.MethodPost, testTS.URL+"/api/v1/import", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -218,7 +218,7 @@ func importFile(t *testing.T, token, filename, content, format string) (*http.Re
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]interface{}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp, out
@@ -315,7 +315,7 @@ func TestAdminCreateAndListUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusOK {
 		t.Errorf("新建用户应能登录, got %d", loginResp.StatusCode)
 	}
@@ -402,7 +402,7 @@ func TestSecurityHeadersViaServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	checks := map[string]string{
 		"X-Content-Type-Options":  "nosniff",
 		"X-Frame-Options":         "DENY",

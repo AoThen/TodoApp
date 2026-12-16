@@ -34,7 +34,7 @@ func loginWithRefresh(t *testing.T, email string) (string, *http.Cookie) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Data struct {
 			AccessToken string `json:"access_token"`
@@ -63,7 +63,7 @@ func refreshWithCookie(cookie *http.Cookie) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode, nil
 }
 
@@ -86,7 +86,7 @@ func TestAdminLockUnlockLoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusLocked {
 		t.Errorf("锁定期间登录应 423, got %d", loginResp.StatusCode)
 	}
@@ -101,7 +101,7 @@ func TestAdminLockUnlockLoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusOK {
 		t.Errorf("解锁后登录应 200, got %d", loginResp.StatusCode)
 	}
@@ -135,7 +135,7 @@ func TestAdminResetPasswordRevokesRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accessResp.Body.Close()
+	_ = accessResp.Body.Close()
 	if accessResp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("重置密码后旧 access token 应失效(401), got %d", accessResp.StatusCode)
 	}
@@ -146,7 +146,7 @@ func TestAdminResetPasswordRevokesRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusOK {
 		t.Errorf("新密码登录应 200, got %d", loginResp.StatusCode)
 	}
@@ -191,7 +191,7 @@ func TestAdminDeleteUserCascades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("已删除用户登录应 401, got %d", loginResp.StatusCode)
 	}
@@ -273,6 +273,10 @@ func TestAdminUpdateUserDemotionAllowedWhenOtherAdminsExist(t *testing.T) {
 	if _, err := db.CreateUser("admin2@test.local", testPassword, "admin"); err != nil {
 		t.Fatalf("创建第二名管理员失败: %v", err)
 	}
+	// 测试结束即清理 admin2，避免污染后续用例（如"锁定非最后一名管理员"会创建同名账户）
+	t.Cleanup(func() {
+		_, _ = db.DB.Exec("DELETE FROM users WHERE email = 'admin2@test.local'")
+	})
 	var secondAdminUID int64
 	if err := db.DB.QueryRow("SELECT id FROM users WHERE email = 'admin2@test.local'").Scan(&secondAdminUID); err != nil {
 		t.Fatalf("查询第二名管理员失败: %v", err)
@@ -321,6 +325,13 @@ func TestAdminLockOtherAdminAllowedWhenNotLast(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("创建 admin2 失败: %d %v", resp.StatusCode, out)
 	}
+	// 无论断言在哪一步失败都清理 admin2，避免污染后续用例
+	t.Cleanup(func() {
+		admin2ID := findUserIDByEmail(t, "admin2@test.local")
+		if admin2ID > 0 {
+			_, _ = db.DB.Exec("DELETE FROM users WHERE email = 'admin2@test.local'")
+		}
+	})
 	admin2Tok := mustLogin("admin2@test.local")
 	targetID := userIDByEmail(t, "admin@test.local")
 

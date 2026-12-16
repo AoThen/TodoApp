@@ -59,7 +59,7 @@ const (
 
 func TestMain(m *testing.M) {
 	// 集成测试全部走明文请求，显式关闭服务端强制加密开关，避免本地环境变量污染
-	os.Setenv("REQUIRE_HTTP_ENCRYPTION", "false")
+	_ = os.Setenv("REQUIRE_HTTP_ENCRYPTION", "false")
 	// init() 在测试二进制启动时已校验 JWT_SECRET / DEVICE_KEY_KEK，必须由外部环境提供
 	if os.Getenv("JWT_SECRET") == "" || os.Getenv("DEVICE_KEY_KEK") == "" {
 		fmt.Println("集成测试需要设置 JWT_SECRET 与 DEVICE_KEY_KEK 环境变量")
@@ -73,18 +73,18 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	dsn := tmpFile.Name()
-	tmpFile.Close()
+	_ = tmpFile.Close()
 	cleanupDBFiles := func() {
-		os.Remove(dsn)
-		os.Remove(dsn + "-wal")
-		os.Remove(dsn + "-shm")
+		_ = os.Remove(dsn)
+		_ = os.Remove(dsn + "-wal")
+		_ = os.Remove(dsn + "-shm")
 	}
 	// 两次初始化绕过 seed：首次建表+seed 后删除文件重开
 	for i := 0; i < 2; i++ {
 		if err := db.InitDB(dsn); err != nil {
 			panic(err)
 		}
-		db.DB.Close()
+		_ = db.DB.Close()
 		cleanupDBFiles()
 	}
 	if err := db.InitDB(dsn); err != nil {
@@ -107,7 +107,7 @@ func TestMain(m *testing.M) {
 
 	// 测试不依赖本地是否恰好存在 web/build 构建产物：显式指向不存在的静态目录，
 	// 保证"未知 API 路径返回 404"的断言在任何环境下都成立
-	os.Setenv("STATIC_DIR", "/nonexistent-static-dir-for-tests")
+	_ = os.Setenv("STATIC_DIR", "/nonexistent-static-dir-for-tests")
 
 	testTS = httptest.NewServer(buildRouter(wsHub, false, "8080"))
 
@@ -117,8 +117,8 @@ func TestMain(m *testing.M) {
 	user2Tok = mustLogin("user2@test.local")
 
 	code := m.Run()
-	testTS.Close()
-	db.DB.Close()
+	_ = testTS.Close()
+	_ = db.DB.Close()
 	cleanupDBFiles()
 	os.Exit(code)
 }
@@ -129,7 +129,7 @@ func mustLogin(email string) string {
 	if err != nil {
 		panic(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Data struct {
 			AccessToken string `json:"access_token"`
@@ -191,7 +191,7 @@ func doJSON(t *testing.T, method, path, token string, body interface{}) (*http.R
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]interface{}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp, out
@@ -250,7 +250,7 @@ func TestLoginSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Success bool `json:"success"`
 		Data    struct {
@@ -300,7 +300,7 @@ func TestLoginFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != c.want {
 				t.Errorf("%s: 状态码 = %d, want %d", c.name, resp.StatusCode, c.want)
 			}
@@ -320,7 +320,7 @@ func TestLoginRateLimitPerIP(t *testing.T) {
 			t.Fatal(err)
 		}
 		lastCode = resp.StatusCode
-		resp.Body.Close()
+		_ = resp.Body.Close()
 	}
 	if lastCode != http.StatusTooManyRequests {
 		t.Errorf("连续失败 %d 次后应触发 IP 限流 429, got %d", limit, lastCode)
@@ -341,7 +341,7 @@ func TestAccountLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusLocked {
 		t.Errorf("锁定账户登录应 423, got %d", resp.StatusCode)
 	}
@@ -363,7 +363,7 @@ func TestRefreshTokenRotation(t *testing.T) {
 			refreshCookie = c
 		}
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if refreshCookie == nil {
 		t.Fatal("登录应返回 refresh_token cookie")
 	}
@@ -375,7 +375,7 @@ func TestRefreshTokenRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusUnauthorized {
 		t.Errorf("无 cookie 刷新应 401, got %d", resp2.StatusCode)
 	}
@@ -388,7 +388,7 @@ func TestRefreshTokenRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp3.Body.Close()
+	defer func() { _ = resp3.Body.Close() }()
 	if resp3.StatusCode != http.StatusOK {
 		t.Errorf("有效 refresh 应 200, got %d", resp3.StatusCode)
 	}
@@ -419,7 +419,7 @@ func TestRefreshTokenRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp4.Body.Close()
+	_ = resp4.Body.Close()
 	if resp4.StatusCode != http.StatusUnauthorized {
 		t.Errorf("已吊销的 refresh 应 401, got %d", resp4.StatusCode)
 	}
@@ -445,7 +445,7 @@ func TestRefreshTokenRejectedWhenAccountLocked(t *testing.T) {
 			refreshCookie = c
 		}
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if refreshCookie == nil {
 		t.Fatal("登录应返回 refresh_token cookie")
 	}
@@ -463,7 +463,7 @@ func TestRefreshTokenRejectedWhenAccountLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusLocked {
 		t.Errorf("锁定账户刷新应 423, got %d", resp2.StatusCode)
 	}

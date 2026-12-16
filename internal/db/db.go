@@ -510,7 +510,7 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {
@@ -733,7 +733,7 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 			var recurrenceType, recurrenceSeriesID sql.NullString
 			if err := rows.Scan(&id, &localID, &serverVersion, &title, &description, &status, &priority, &dueAt, &createdAt, &updatedAt, &completedAt, &isDeleted, &lastModified,
 				&sortOrderVal, &recurrenceType, &recurrenceSeriesID); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			row := map[string]interface{}{
@@ -767,10 +767,10 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 			batch = append(batch, row)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
-		rows.Close()
+		_ = rows.Close()
 
 		if len(batch) == 0 {
 			break
@@ -846,9 +846,10 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 		orderBy = "sort_order ASC, created_at DESC"
 	} else {
 		sortField := "created_at"
-		if sortBy == "updated_at" {
+		switch sortBy {
+		case "updated_at":
 			sortField = "updated_at"
-		} else if sortBy == "priority" {
+		case "priority":
 			sortField = "CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
 		}
 
@@ -874,7 +875,7 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {
@@ -1284,7 +1285,7 @@ func GetAllUsers() ([]map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {
@@ -1373,7 +1374,7 @@ func GetUsersPaginated(page, pageSize int, email, role string) ([]map[string]int
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var userResults []map[string]interface{}
 	for rows.Next() {
@@ -1679,7 +1680,7 @@ func GetAdminLogs(filters map[string]string) ([]map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {
@@ -1748,7 +1749,7 @@ func GetLoginLogsWithFilters(filters map[string]string) ([]map[string]interface{
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {
@@ -1778,7 +1779,7 @@ func GetSystemConfig() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	config := make(map[string]string)
 	for rows.Next() {
@@ -1871,7 +1872,7 @@ func GetNotificationsPaginated(userID int, page, pageSize int, filters map[strin
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
 	for rows.Next() {

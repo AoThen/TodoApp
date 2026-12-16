@@ -24,7 +24,7 @@ func loginTokens(t *testing.T, email string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Data struct {
 			AccessToken  string `json:"access_token"`
@@ -112,7 +112,7 @@ func assertAuthRejected(t *testing.T, token string) {
 	if err != nil {
 		t.Fatalf("WS 建连应成功（鉴权在首条消息阶段）: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	hs, _ := json.Marshal(map[string]interface{}{"type": "handshake", "token": token})
 	if err := conn.WriteMessage(gorillawebsocket.TextMessage, hs); err != nil {
 		return
@@ -130,16 +130,16 @@ func TestWSHandshakeAuth(t *testing.T) {
 
 	// 首条握手消息通道：token 随握手送达（URL/子协议/自定义头均不再携带凭证）
 	conn1 := dialAndAuth(t, userTok)
-	defer conn1.Close()
+	defer func() { _ = conn1.Close() }()
 	waitConnected(t, uid, true)
 
 	conn2 := dialAndAuth(t, userTok)
-	defer conn2.Close()
+	defer func() { _ = conn2.Close() }()
 	waitClientCount(t, uid, 2)
 
 	// 连接全部关闭后用户离线
-	conn1.Close()
-	conn2.Close()
+	_ = conn1.Close()
+	_ = conn2.Close()
 	waitConnected(t, uid, false)
 }
 
@@ -171,7 +171,7 @@ func TestWSNotificationDelivery(t *testing.T) {
 	uid := int64(userIDByEmail(t, "user@test.local"))
 
 	conn := dialAndAuth(t, userTok)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	waitConnected(t, uid, true)
 
 	msg := wsclient.Message{
@@ -202,9 +202,9 @@ func TestWSMultiConnectionFanout(t *testing.T) {
 	uid := int64(userIDByEmail(t, "user@test.local"))
 
 	conn1 := dialAndAuth(t, userTok)
-	defer conn1.Close()
+	defer func() { _ = conn1.Close() }()
 	conn2 := dialAndAuth(t, userTok)
-	defer conn2.Close()
+	defer func() { _ = conn2.Close() }()
 	waitClientCount(t, uid, 2)
 
 	msg := wsclient.Message{Type: "notification", Data: map[string]interface{}{"title": "多端推送"}, Timestamp: time.Now().Format(time.RFC3339)}
@@ -218,7 +218,7 @@ func TestWSMultiConnectionFanout(t *testing.T) {
 	}
 
 	// 关闭一条连接后，其余连接仍能收到广播（同用户多连接互不影响）
-	conn1.Close()
+	_ = conn1.Close()
 	waitClientCount(t, uid, 1)
 	if err := testWSHub.BroadcastToUser(uid, msg); err != nil {
 		t.Fatalf("剩余连接广播失败: %v", err)

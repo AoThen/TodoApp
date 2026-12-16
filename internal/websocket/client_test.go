@@ -343,7 +343,7 @@ func TestServeReleasesWriterOnPeerCloseBeforeHandshake(t *testing.T) {
 		}
 		NewClient(hub, conn).Serve()
 	}))
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 	conn, _, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)

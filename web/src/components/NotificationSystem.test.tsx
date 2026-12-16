@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import NotificationSystem from './NotificationSystem';
 
-const { mockService, MockNotificationService, mockWs, mockApiService, mockToast } = vi.hoisted(() => {
+const { mockService, MockNotificationService, mockWs, mockApiService, mockToast, mockEnsureDeviceKey } = vi.hoisted(() => {
   const mockService = {
     getNotifications: vi.fn(),
     getUnreadCount: vi.fn(),
@@ -29,6 +29,7 @@ const { mockService, MockNotificationService, mockWs, mockApiService, mockToast 
       error: vi.fn(),
       warning: vi.fn(),
     },
+    mockEnsureDeviceKey: vi.fn(async () => true),
   };
 });
 
@@ -42,7 +43,7 @@ vi.mock('../services/api', () => ({
   apiService: mockApiService,
 }));
 vi.mock('../services/deviceKey', () => ({
-  ensureDeviceKey: vi.fn(async () => true),
+  ensureDeviceKey: (args: unknown[]) => mockEnsureDeviceKey(...args),
   getOrCreateWebDeviceId: () => 'web-device-1',
   clearWebDeviceId: vi.fn(),
 }));
@@ -166,6 +167,19 @@ describe('NotificationSystem', () => {
     render(<NotificationSystem token="token-1" />);
     await waitFor(() => expect(mockWs.connect).toHaveBeenCalled());
     expect(screen.getByTitle('通知中心')).toBeInTheDocument();
+  });
+
+  it('设备密钥领取失败时记录日志并继续建立加密连接', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockEnsureDeviceKey.mockRejectedValueOnce(new Error('key unavailable'));
+    try {
+      render(<NotificationSystem token="token-1" />);
+      await waitFor(() => expect(mockEnsureDeviceKey).toHaveBeenCalled());
+      await waitFor(() => expect(mockWs.connect).toHaveBeenCalledWith('token-1', true, false, 'web-device-1'));
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('device key'), expect.any(Error));
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('点击铃铛打开通知中心并刷新未读数', async () => {

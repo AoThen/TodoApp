@@ -47,7 +47,7 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	// 收集需要删除的任务
 	type taskData struct {

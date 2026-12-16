@@ -45,6 +45,22 @@ describe('UndoToast', () => {
     });
   });
 
+  it('撤销失败时记录错误且不触发完成回调（按钮恢复可点）', async () => {
+    mockedRestore.mockRejectedValueOnce(new Error('网络故障'));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onUndoComplete = vi.fn();
+    render(<UndoToast taskIds={[9]} onClose={vi.fn()} onUndoComplete={onUndoComplete} />);
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+
+    await waitFor(() => {
+      expect(errSpy).toHaveBeenCalledWith('撤销失败', expect.any(Error));
+    });
+    expect(onUndoComplete).not.toHaveBeenCalled();
+    // loading 结束后按钮恢复，可再次尝试
+    expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument();
+    errSpy.mockRestore();
+  });
+
   it('点击关闭按钮触发 onClose', () => {
     render(<UndoToast taskIds={[1]} onClose={vi.fn()} onUndoComplete={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));

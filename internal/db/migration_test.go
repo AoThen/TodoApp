@@ -21,7 +21,7 @@ func TestLegacySyncMigration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer legacy.Close()
+			defer func() { _ = legacy.Close() }()
 			_, err = legacy.Exec(`
 				CREATE TABLE tasks (id INTEGER PRIMARY KEY, user_id INTEGER,
 					local_id TEXT, server_version INTEGER, title TEXT, description TEXT,

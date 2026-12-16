@@ -78,7 +78,7 @@ func (em *EncryptionMiddleware) DecryptRequest(next http.Handler) http.Handler {
 			response.ErrorResponse(w, "failed to read request body", http.StatusBadRequest)
 			return
 		}
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 
 		cm, err := em.resolve(r)
 		if err != nil {

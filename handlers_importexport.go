@@ -68,7 +68,7 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 		response.ErrorResponse(w, "未找到文件", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	if file == nil {
 		response.ErrorResponse(w, "文件不能为空", http.StatusBadRequest)
@@ -306,7 +306,7 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		streamer := utils.NewCSVStreamer(w)
-		defer streamer.Close()
+		defer func() { _ = streamer.Close() }()
 
 		headers := []string{
 			"id", "local_id", "server_version", "title", "description",
