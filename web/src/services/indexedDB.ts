@@ -91,13 +91,25 @@ interface TodoAppDB extends DBSchema {
 const DB_NAME = 'todoapp-db';
 const DB_VERSION = 1;
 
-class IndexedDBService {
+export class IndexedDBService {
   private db: IDBPDatabase<TodoAppDB> | null = null;
 
-  async init(): Promise<void> {
-    if (this.db) return;
+  private name: string | null = null;
+  private openRevision = 0;
 
-    this.db = await openDB<TodoAppDB>(DB_NAME, DB_VERSION, {
+  close(): void {
+    this.openRevision++;
+    this.db?.close();
+    this.db = null;
+    this.name = null;
+  }
+
+  async init(scope?: string): Promise<void> {
+    const name = scope === undefined ? DB_NAME : `${DB_NAME}:account:${scope}`;
+    if (this.db && name === this.name) return;
+    this.close();
+    const revision = this.openRevision;
+    const db = await openDB<TodoAppDB>(name, DB_VERSION, {
       upgrade(db) {
         // Tasks store
         if (!db.objectStoreNames.contains('tasks')) {
@@ -125,6 +137,12 @@ class IndexedDBService {
         }
       },
     });
+    if (revision !== this.openRevision) {
+      db.close();
+      throw new Error('本地数据库所属会话已变更');
+    }
+    this.db = db;
+    this.name = name;
   }
 
   // Task operations

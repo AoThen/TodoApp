@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { indexedDBService, Task } from './services/indexedDB';
-import { apiService } from './services/api';
+import { apiService, accountScopeFor } from './services/api';
 import { syncManager } from './services/syncManager';
 import { websocketService } from './services/websocket';
 import AdminPanel from './components/admin/AdminPanel';
@@ -20,9 +20,9 @@ import Pagination from './components/tasks/Pagination';
 import BatchActionBar from './components/tasks/BatchActionBar';
 import ConflictsModal from './components/tasks/ConflictsModal';
 import NotificationSystem from './components/NotificationSystem';
-import { clearDeviceKey } from './utils/crypto';
+import { safeStorage } from './utils/safeStorage';
+import { getAccountRevision, setAccountScope, tokenUserId } from './utils/accountScope';
 import { makeUniqueId } from './utils/uniqueId';
-import { clearWebDeviceId } from './services/deviceKey';
 import { toast, ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import './App.css';
@@ -52,6 +52,7 @@ const AppContent: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const activation = useRef(0);
   const [isAdmin, setIsAdmin] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [showPairing, setShowPairing] = useState(false);
@@ -72,42 +73,40 @@ const AppContent: React.FC = () => {
     sortOrder: 'desc',
   });
 
-  // Initialize IndexedDB and load data
+  const activateAccount = useCallback(async (token: string) => {
+    const attempt = ++activation.current;
+    const user = await apiService.getCurrentUser();
+    if (attempt !== activation.current) return false;
+    if (!Number.isSafeInteger(user.id) || user.id <= 0) throw new Error('无法验证账号身份');
+    const currentToken = safeStorage.get('access_token') ?? token;
+    const subject = tokenUserId(currentToken);
+    if (subject !== null && subject !== String(user.id)) throw new Error('会话已切换');
+    const scope = accountScopeFor(user.id);
+    setAccountScope(scope, String(user.id));
+    await indexedDBService.init(scope);
+    if (attempt !== activation.current) return false;
+    const localTasks = await indexedDBService.getTasksByUser('current-user');
+    if (attempt !== activation.current) return false;
+    setTasks(localTasks.filter(t => !t.is_deleted));
+    safeStorage.set('user_email', user.email);
+    setIsAdmin(user.role === 'admin');
+    setAuthToken(currentToken);
+    syncManager.startAutoSync(30000);
+    return true;
+  }, []);
+
   useEffect(() => {
-    const initializeApp = async () => {
-      try {
-        await indexedDBService.init();
-
-        // Check for existing auth token
-        const token = localStorage.getItem('access_token');
-        if (token) {
-          setAuthToken(token);
-          // 刷新/二次进入时也要恢复管理员标识，否则管理入口在已登录刷新后消失
-          checkAdminStatus();
-        }
-
-        // 离线兜底：先用本机已保存的任务渲染首屏（离线刷新/弱网时服务端拉取会失败），
-        // 服务端结果到达后再覆盖
-        try {
-          const localTasks = await indexedDBService.getTasksByUser('current-user');
-          const visible = localTasks.filter(t => !t.is_deleted);
-          if (visible.length > 0) {
-            setTasks(visible);
-          }
-        } catch (err) {
-          console.error('读取本地任务失败:', err);
-        }
-
-        // Start auto-sync
-        syncManager.startAutoSync(30000);
-      } catch (error) {
-        console.error('Failed to initialize app:', error);
-      } finally {
-        setIsLoading(false);
+    let cancelled = false;
+    const token = safeStorage.get('access_token');
+    const start = token ? activateAccount(token) : Promise.resolve(false);
+    void start.catch(error => {
+      if (!cancelled) {
+        console.error('无法恢复账号会话:', error);
+        setAccountScope(null);
+        indexedDBService.close();
+        safeStorage.clearAppSession();
       }
-    };
-
-    initializeApp();
+    }).finally(() => { if (!cancelled) setIsLoading(false); });
 
     // Online/offline listeners
     const handleOnline = () => setIsOnline(true);
@@ -117,10 +116,15 @@ const AppContent: React.FC = () => {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      cancelled = true;
+      activation.current++;
+      setAccountScope(null);
+      syncManager.stopAutoSync();
+      indexedDBService.close();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [activateAccount]);
 
   // 服务端任务列表：随登录态、分页与筛选条件自动拉取
   const tasksQuery = useQuery({
@@ -156,9 +160,10 @@ const AppContent: React.FC = () => {
       // 服务端本页为空但本地有未上报变更时，保留启动时的本地回读，
       // 避免离线任务在等待同步期间被空列表抹掉（≤30s 白屏闪烁）
       if (mapped.length === 0) {
+        const revision = getAccountRevision();
         indexedDBService.getPendingDeltas().then((pending) => {
-          if (pending.length === 0) setTasks([]);
-        }).catch(() => setTasks([]));
+          if (revision === getAccountRevision() && pending.length === 0) setTasks([]);
+        }).catch(() => {});
       } else {
         setTasks(mapped);
       }
@@ -184,35 +189,13 @@ const AppContent: React.FC = () => {
   };
 
   const handleLoginSuccess = async (token: string) => {
-    setAuthToken(token);
-    const usersResponse = await apiService.getCurrentUser().catch(() => null);
-    if (usersResponse) {
-      // 账号切换检测：强制登出（被动 401）保留本地数据，其归属标记为上一账号的
-      // user_email；切换到其他账号时残留数据会污染新账号，确认后清理
-      // （用户取消确认则自行承担风险；同一账号重新登录 localEmail 相等，数据无缝续传）
-      const localEmail = localStorage.getItem('user_email');
-      if (usersResponse.email !== localEmail && (await indexedDBService.hasLocalData())) {
-        if (window.confirm('检测到属于其他账号的本地数据，将清理后继续。是否继续？')) {
-          await indexedDBService.clearAllLocalData();
-        }
-      }
-      localStorage.setItem('user_email', usersResponse.email);
-      setIsAdmin(usersResponse.email.includes('admin') || usersResponse.email === 'admin@example.com');
-    } else {
-      setIsAdmin(false);
-    }
-    // 登出会停止后台同步；同页重新登录后必须重启，否则离线数据不再自动上报
-    syncManager.startAutoSync(30000);
-    await syncManager.sync();
-  };
-
-  const checkAdminStatus = async () => {
     try {
-      const usersResponse = await apiService.getCurrentUser();
-      localStorage.setItem('user_email', usersResponse.email);
-      setIsAdmin(usersResponse.email.includes('admin') || usersResponse.email === 'admin@example.com');
+      if (await activateAccount(token)) void syncManager.sync().catch(console.error);
     } catch (error) {
-      setIsAdmin(false);
+      setAccountScope(null);
+      indexedDBService.close();
+      safeStorage.clearAppSession();
+      throw error;
     }
   };
 
@@ -225,6 +208,7 @@ const AppContent: React.FC = () => {
   }, [authToken]);
 
   const handleAddTaskFromForm = useCallback(async (title: string) => {
+    const revision = getAccountRevision();
     if (!title.trim()) return;
 
     const now = new Date().toISOString();
@@ -244,6 +228,7 @@ const AppContent: React.FC = () => {
     };
 
     await indexedDBService.addTask(localTask);
+    if (revision !== getAccountRevision()) return;
     setTasks(prev => [...prev, localTask as Task]);
 
     if (authToken) {
@@ -257,6 +242,7 @@ const AppContent: React.FC = () => {
   }, [authToken]);
 
   const handleToggleStatus = async (task: Task) => {
+    const revision = getAccountRevision();
     const newStatus = task.status === 'done' ? 'todo' : 'done';
     const now = new Date().toISOString();
     // 完成时间以服务端为唯一事实源：本地乐观更新按同语义（done→记录，取消→清除）
@@ -266,6 +252,7 @@ const AppContent: React.FC = () => {
       status: newStatus,
       completed_at: completedAt,
     });
+    if (revision !== getAccountRevision()) return;
 
     setTasks(prev => prev.map(t => 
       t.local_id === task.local_id 
@@ -280,6 +267,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleSaveTask = async (updates: Partial<Task>) => {
+    const revision = getAccountRevision();
     if (!editingTask) return;
     const now = new Date().toISOString();
 
@@ -292,6 +280,7 @@ const AppContent: React.FC = () => {
 
     // 本地立即生效（offline-first），再入 delta 队列同步
     await indexedDBService.updateTask(editingTask.local_id, patch);
+    if (revision !== getAccountRevision()) return;
     setTasks(prev => prev.map(t =>
       t.local_id === editingTask.local_id ? { ...t, ...patch } : t
     ));
@@ -305,6 +294,7 @@ const AppContent: React.FC = () => {
   // 手动排序：拖拽落点以中点插入法计算新 sort_order，仅产生一条 update delta；
   // 服务端分页/筛选下取可视相邻项中点仍等价于全局正确位置
   const handleReorderTasks = useCallback(async (draggedLocalId: string, targetLocalId: string) => {
+    const revision = getAccountRevision();
     if (draggedLocalId === targetLocalId) return;
     const fromIndex = tasks.findIndex(t => t.local_id === draggedLocalId);
     const toIndex = tasks.findIndex(t => t.local_id === targetLocalId);
@@ -332,18 +322,21 @@ const AppContent: React.FC = () => {
 
     // 本地立即生效（offline-first），再入 delta 队列同步
     await indexedDBService.updateTask(moved.local_id, { sort_order: newSortOrder });
+    if (revision !== getAccountRevision()) return;
     if (authToken) {
       await enqueueTaskChange(patched, 'update', { sort_order: newSortOrder });
     }
   }, [tasks, authToken, enqueueTaskChange]);
 
   const handleDeleteTask = async (task: Task) => {
+    const revision = getAccountRevision();
     const confirmed = window.confirm(`确定要删除任务"${task.title}"吗？`);
     if (!confirmed) {
       return;
     }
     
     await indexedDBService.deleteTask(task.local_id);
+    if (revision !== getAccountRevision()) return;
     setTasks(prev => prev.filter(t => t.local_id !== task.local_id));
 
     if (authToken) {
@@ -373,6 +366,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleBatchDelete = async () => {
+    const revision = getAccountRevision();
     if (!authToken) {
       alert('Please login first');
       setShowBatchConfirm(false);
@@ -397,13 +391,16 @@ const AppContent: React.FC = () => {
         chunks.push(taskIds.slice(i, i + CHUNK));
       }
       await Promise.all(chunks.map(chunk => apiService.batchDeleteTasks(chunk)));
+      if (revision !== getAccountRevision()) return;
       setShowBatchConfirm(false);
 
       // 从IndexedDB和state中移除任务
       await Promise.all(tasksToDelete.map(t => indexedDBService.deleteTask(t.local_id)));
+      if (revision !== getAccountRevision()) return;
       // 只有服务端已经删除的任务可以直接清理待发队列。
       // 本地新任务的 insert 可能已发出但尚未收到回执，须保留后续 delete。
       await Promise.all(tasksToDelete.filter(t => !t.server_id).map(t => enqueueTaskChange(t, 'delete', {})));
+      if (revision !== getAccountRevision()) return;
       try {
         await indexedDBService.clearDeltasByTask({
           localIds: tasksToDelete.filter(t => t.server_id).map(t => t.local_id),
@@ -412,6 +409,7 @@ const AppContent: React.FC = () => {
       } catch (err) {
         console.error('清理待同步增量失败:', err);
       }
+      if (revision !== getAccountRevision()) return;
       setTasks(prev => prev.filter(t => !selectedTasksArr.includes(t.local_id)));
 
       // 设置可撤销的taskIds
@@ -472,6 +470,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    setIsLoading(true);
     // 先停止自动同步，避免后台同步与登出清理竞争；实时连接暂保留，
     // 用户取消登出时连接仍可用，无需重连
     syncManager.stopAutoSync();
@@ -491,28 +490,28 @@ const AppContent: React.FC = () => {
       clearTimeout(syncTimer);
     }
 
-    // 冲刷未清空时仍有未同步增量，直接清理会静默丢数据：确认后再登出，
-    // 取消则恢复自动同步保持会话
-    const pending = await indexedDBService.getPendingDeltas();
-    if (pending.length > 0 && !window.confirm(`有 ${pending.length} 条本地变更尚未同步，登出后丢失。继续登出？`)) {
-      syncManager.startAutoSync(30000);
-      return;
-    }
-
+    // The account-scoped queue remains available after the same user signs in again.
+    setAccountScope(null);
+    syncManager.stopAutoSync();
     websocketService.disconnect();
+    indexedDBService.close();
+    await queryClient.cancelQueries();
+    queryClient.clear();
     await apiService.logout();
-    clearDeviceKey();
-    clearWebDeviceId();
-
-    // 清空本地全部任务/增量/冲突/同步元数据，避免下一个账号看到上一账号残留数据
-    await indexedDBService.clearAllLocalData();
-    // user_email 是本地数据归属标记，主动登出清除本地数据后必须一并移除
-    localStorage.removeItem('user_email');
-
+    safeStorage.clearAppSession();
+    setEditingTask(null);
+    setSelectedTasks(new Set());
+    setSelectAll(false);
+    setUndoTaskIds([]);
+    setShowPairing(false);
+    setShowImport(false);
+    setShowBatchConfirm(false);
+    setPagination(null);
     setAuthToken(null);
     setTasks([]);
     setIsAdmin(false);
     setShowAdminPanel(false);
+    setIsLoading(false);
   };
 
   if (isLoading) {

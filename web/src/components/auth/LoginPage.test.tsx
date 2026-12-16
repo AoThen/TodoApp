@@ -41,7 +41,7 @@ describe('LoginPage', () => {
     expect(onSuccess).toHaveBeenCalledWith('token-abc');
     // user_email 是本地数据归属标记，必须在账号切换检测完成后由 App 层以
     // 服务端邮箱写入；LoginPage 提前写会覆盖旧标记使检测失效
-    expect(localStorage.getItem('user_email')).toBeNull();
+    expect(sessionStorage.getItem('user_email')).toBeNull();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -53,7 +53,7 @@ describe('LoginPage', () => {
     await fillAndSubmit('user@test.local', 'wrong');
 
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('登录失败，请检查邮箱和密码');
+    expect(alert).toHaveTextContent('登录失败，请检查账号、密码和网络连接');
     expect(onSuccess).not.toHaveBeenCalled();
   });
 

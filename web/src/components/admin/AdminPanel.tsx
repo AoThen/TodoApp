@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { safeStorage } from '../../utils/safeStorage';
 import { adminService, User } from '../../services/admin';
 import UserManagement from './UserManagement';
 import SystemLogs from './SystemLogs';
@@ -24,7 +25,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onBack }) => {
   const checkAdminStatus = async () => {
     try {
       const users = await adminService.getUsers();
-      const currentUserEmail = localStorage.getItem('user_email');
+      const currentUserEmail = safeStorage.get('user_email');
       const currentUser = users.users.find((u: User) => u.email === currentUserEmail);
       
       if (currentUser && currentUser.role === 'admin') {

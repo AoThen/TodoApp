@@ -1,11 +1,20 @@
 import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { Task, DeltaChange } from './indexedDB';
 
+import { accountStorageKey, getAccountRevision, getVerifiedUserId, tokenUserId } from '../utils/accountScope';
 import { safeStorage } from '../utils/safeStorage';
 import { encrypt, decryptRaw, isEncryptionConfigured } from '../utils/crypto';
 // 默认同源相对路径：Go 静态托管 / Vite dev 代理 / Nginx 反代下均指向当前站点，
 // 避免把 localhost 烧进生产构建；分离部署时显式设置 VITE_API_URL 覆盖
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
+export function accountScopeFor(userId: number): string {
+  const api = new URL(API_BASE_URL, window.location.origin);
+  return JSON.stringify([api.origin, api.pathname.replace(/\/+$/, ''), userId]);
+}
+
+type ScopedRequest = AxiosRequestConfig & { accountRevision?: number };
+const sessionChanged = () => new Error('会话已切换');
+
 const REQUEST_TIMEOUT = 30000;
 
 // 网页设备编号（与 deviceKey.ts 的 getOrCreateWebDeviceId 同键；不能直接导入——
@@ -31,6 +40,7 @@ function isAuthRejection(error: unknown): boolean {
 class ApiService {
   private client: AxiosInstance;
   private refreshPromise: Promise<void> | null = null;
+  private refreshRevision: number | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -44,6 +54,10 @@ class ApiService {
 
     this.client.interceptors.request.use(
       async (config) => {
+        const revision = getAccountRevision();
+        const scoped = config as ScopedRequest;
+        if (scoped.accountRevision !== undefined && scoped.accountRevision !== revision) throw sessionChanged();
+        scoped.accountRevision = revision;
         const token = this.getAccessToken();
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
@@ -53,7 +67,7 @@ class ApiService {
         // 统一携带设备标识，服务端据此选择该设备密钥（与 Android CryptoInterceptor 对齐）
         let deviceId = '';
         try {
-          deviceId = localStorage.getItem(DEVICE_ID_STORAGE_KEY) || '';
+          deviceId = localStorage.getItem(accountStorageKey(DEVICE_ID_STORAGE_KEY)) || '';
         } catch {
           // 隐私模式下 localStorage 不可用：跳过设备头，不影响明文请求
         }
@@ -81,6 +95,7 @@ class ApiService {
           config.responseType = 'arraybuffer';
         }
 
+        if (revision !== getAccountRevision()) throw sessionChanged();
         return config;
       },
       (error) => Promise.reject(error)
@@ -88,6 +103,8 @@ class ApiService {
 
     this.client.interceptors.response.use(
       async (response) => {
+        const revision = (response.config as ScopedRequest | undefined)?.accountRevision;
+        if (revision !== undefined && revision !== getAccountRevision()) throw sessionChanged();
         // 加密响应：原始字节 nonce(12B)||GCM 密文 → 解回 JSON，再进入统一解包
         if (
           response.headers?.['x-encrypted'] === 'true' &&
@@ -96,6 +113,7 @@ class ApiService {
           response.data = JSON.parse(await decryptRaw(new Uint8Array(response.data)));
         }
         // 后端统一返回 {success, data} 包裹结构；此处解包，使调用方直接拿到业务数据
+        if (revision !== undefined && revision !== getAccountRevision()) throw sessionChanged();
         const body = response.data;
         if (
           body &&
@@ -109,7 +127,12 @@ class ApiService {
         return response;
       },
       async (error: AxiosError) => {
-        const originalRequest = error.config as unknown as { _retry?: boolean; _retryCount?: number; url?: string } & Record<string, unknown>;
+        const originalRequest = error.config as (ScopedRequest & { _retry?: boolean; _retryCount?: number }) | undefined;
+        if (!originalRequest) throw error;
+        const revision = getAccountRevision();
+        if (originalRequest.accountRevision !== undefined && originalRequest.accountRevision !== revision) throw sessionChanged();
+        // Credentials endpoints must not fall through to generic automatic refresh.
+        if (originalRequest.url?.endsWith('/auth/login')) throw error;
 
         // 刷新请求自身 401：refresh cookie 已失效，直接终止，避免刷新递归死锁
         if (error.response?.status === 401 && originalRequest.url?.includes('/auth/refresh')) {
@@ -129,15 +152,17 @@ class ApiService {
           try {
             // 并发 401 时所有等待者共享同一次刷新；
             // 只有创建者负责清理引用，避免某个等待者提前置 null 导致重复刷新
-            if (!this.refreshPromise) {
+            if (!this.refreshPromise || this.refreshRevision !== revision) {
               const refresh = this.performTokenRefresh();
               this.refreshPromise = refresh;
+              this.refreshRevision = revision;
               void refresh.finally(() => {
                 if (this.refreshPromise === refresh) this.refreshPromise = null;
               }).catch(() => { /* 拒绝由下方 await 统一处理 */ });
             }
 
             await this.refreshPromise;
+            if (revision !== getAccountRevision()) throw sessionChanged();
 
             const newToken = safeStorage.get('access_token');
             if (newToken) {
@@ -150,7 +175,7 @@ class ApiService {
             return this.client(originalRequest as AxiosRequestConfig);
           } catch (refreshError) {
             // 仅服务端明确拒绝(401/403/423)时登出;瞬态错误保留会话,避免弱网强制登出
-            if (isAuthRejection(refreshError)) {
+            if (revision === getAccountRevision() && isAuthRejection(refreshError)) {
               this.forceLogout();
             }
             throw refreshError;
@@ -184,8 +209,7 @@ class ApiService {
   }
 
   // 强制登出（被动 401）：仅清凭据并跳转登录页，本地任务数据保留——
-  // 同一账号重新登录可无缝续传离线数据；数据归属由 user_email 标识，
-  // 切换其他账号登录时由 App 层检测并确认清理
+  // 账号专属本地数据库保留，重新验证同一身份后才可恢复。
   private forceLogout(): void {
     this.clearTokens();
     window.location.href = '/login';
@@ -226,7 +250,10 @@ class ApiService {
   }
 
   private async performTokenRefresh(): Promise<void> {
-    // 刷新令牌在 HttpOnly cookie 中随请求自动携带
+    // 刷新 Cookie 跨标签共享。只有与本标签原凭据或已验证身份相同的响应才可使用。
+    const revision = getAccountRevision();
+    const previous = this.getAccessToken();
+    const expected = getVerifiedUserId() ?? (previous ? tokenUserId(previous) : null);
     try {
       const response = await this.client.post('/auth/refresh');
       const { access_token, expires_in } = response.data;
@@ -237,12 +264,17 @@ class ApiService {
         throw new Error('No access token received from refresh');
       }
 
+      if (revision !== getAccountRevision()) throw sessionChanged();
+      if (expected !== null && tokenUserId(access_token) !== expected) {
+        this.forceLogout();
+        throw sessionChanged();
+      }
       safeStorage.set('access_token', access_token);
       safeStorage.remove('refresh_token');
       safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
     } catch (error) {
       // 仅服务端明确拒绝时清理令牌;瞬态错误保留会话,交由上层重试
-      if (isAuthRejection(error)) {
+      if (revision === getAccountRevision() && isAuthRejection(error)) {
         this.clearTokens();
       }
       throw error;
@@ -375,7 +407,7 @@ class ApiService {
   }
 
   // User operations
-  async getCurrentUser(): Promise<{ id: number; email: string }> {
+  async getCurrentUser(): Promise<{ id: number; email: string; role?: string }> {
     const response = await this.client.get('/users/me');
     return response.data;
   }

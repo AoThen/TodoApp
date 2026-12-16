@@ -1,10 +1,12 @@
+import { accountStorageKey } from './accountScope';
+
 const STORAGE_KEY = 'todoapp_device_key_v2';
 const LEGACY_STORAGE_KEY = 'todoapp_device_key';
 const DEVICE_KEY_INFO_PREFIX = 'todoapp/device-key-v2';
 
 function getStoredKey(): string | null {
   try {
-    const key = localStorage.getItem(STORAGE_KEY);
+    const key = localStorage.getItem(accountStorageKey(STORAGE_KEY));
     // 仅接受合法 64 位 hex 的每设备密钥；旧全局密钥/脏数据一律视为未配置
     if (key && /^[0-9a-fA-F]{64}$/.test(key)) {
       return key;
@@ -17,7 +19,7 @@ function getStoredKey(): string | null {
 
 export function setDeviceKey(key: string): void {
   try {
-    localStorage.setItem(STORAGE_KEY, key);
+    localStorage.setItem(accountStorageKey(STORAGE_KEY), key);
     // 迁移：清理可能残留的旧版全局密钥
     localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch (e) {
@@ -27,7 +29,7 @@ export function setDeviceKey(key: string): void {
 
 export function clearDeviceKey(): void {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(accountStorageKey(STORAGE_KEY));
     localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch (e) {
     console.error('Failed to clear device key:', e);

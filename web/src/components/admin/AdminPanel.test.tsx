@@ -30,7 +30,7 @@ const mockedGetUsers = vi.mocked(adminService.getUsers);
 describe('AdminPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.setItem('user_email', 'admin@example.com');
+    sessionStorage.setItem('user_email', 'admin@example.com');
   });
 
   it('权限校验期间显示加载中', () => {
@@ -49,7 +49,7 @@ describe('AdminPanel', () => {
   });
 
   it('当前用户非管理员时显示无权限提示', async () => {
-    localStorage.setItem('user_email', 'user@example.com');
+    sessionStorage.setItem('user_email', 'user@example.com');
     mockedGetUsers.mockResolvedValue({
       users: [makeUser(), makeUser({ id: 2, email: 'user@example.com', role: 'user' })],
       pagination: {} as never,

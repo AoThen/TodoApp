@@ -253,7 +253,7 @@ describe('websocketService', () => {
     await flushAsync();
 
     // 模拟断线期间 access_token 已被刷新
-    localStorage.setItem('access_token', 'tok-new');
+    sessionStorage.setItem('access_token', 'tok-new');
     MockWebSocket.instances[0].onclose?.();
     await vi.advanceTimersByTimeAsync(2000);
 
@@ -267,6 +267,6 @@ describe('websocketService', () => {
     );
     expect(JSON.parse(hs as string).token).toBe('tok-new');
 
-    localStorage.removeItem('access_token');
+    sessionStorage.removeItem('access_token');
   });
 });

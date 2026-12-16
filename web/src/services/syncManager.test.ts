@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { apiService } from './api';
 import { indexedDBService } from './indexedDB';
 import { ensureDeviceKey } from './deviceKey';
+import { setAccountScope } from '../utils/accountScope';
 import { syncManager } from './syncManager';
 
 vi.mock('./api', () => ({
@@ -38,7 +39,7 @@ function makeDelta(id: number, localId: string) {
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.setItem('access_token', 'test-token');
+    sessionStorage.setItem('access_token', 'test-token');
     mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_cursor: 1 });
     mockedDb.takeSyncBatch.mockResolvedValue([]);
     mockedDb.getSyncMeta.mockResolvedValue(undefined);
@@ -47,7 +48,8 @@ describe('syncManager', () => {
 
   afterEach(() => {
     syncManager.stopAutoSync();
-    localStorage.removeItem('access_token');
+    setAccountScope(null);
+    sessionStorage.removeItem('access_token');
   });
 
   it('无待同步增量时也调用服务端拉取其他设备变更', async () => {
@@ -62,7 +64,7 @@ describe('syncManager', () => {
   });
 
   it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {
-    localStorage.removeItem('access_token');
+    sessionStorage.removeItem('access_token');
     // 仅示意"存在待同步数据"；守卫在读取增量前即返回，真正的判别断言是下方不调用服务端
     mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'l1')]);
     await syncManager.sync();
@@ -205,6 +207,20 @@ describe('syncManager', () => {
     resolveSync({ server_changes: [], client_changes: [{ local_id: 'local-a', server_id: 1, op: 'update' }], conflicts: [], last_cursor: 1 });
     await Promise.all([first, second]);
     expect(mockedSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not apply old receipts or cursor after an account change', async () => {
+    setAccountScope('first', '1');
+    mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'old-change')]);
+    let finish!: (response: Awaited<ReturnType<typeof apiService.sync>>) => void;
+    mockedSync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const oldSync = syncManager.sync();
+    await vi.waitFor(() => expect(mockedSync).toHaveBeenCalledTimes(1));
+    setAccountScope('second', '2');
+    finish({ server_changes: [], client_changes: [{ local_id: 'old-change', server_id: 1, op: 'update' }], conflicts: [], last_cursor: 123 });
+    await oldSync;
+    expect(mockedDb.clearDelta).not.toHaveBeenCalled();
+    expect(mockedDb.updateSyncMeta).not.toHaveBeenCalled();
   });
 
   it('insert 回执把服务端 ID 与初始版本回写到本地任务', async () => {

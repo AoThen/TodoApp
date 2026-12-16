@@ -1,3 +1,4 @@
+import { getAccountRevision } from '../utils/accountScope';
 import { indexedDBService, Task, DeltaChange, Conflict } from './indexedDB';
 import { apiService } from './api';
 import { ensureDeviceKey } from './deviceKey';
@@ -7,7 +8,7 @@ import { makeUniqueId } from '../utils/uniqueId';
 type ConflictCallback = (conflicts: Conflict[]) => void;
 
 class SyncManager {
-  private syncInProgress = false;
+  private syncRevision: number | null = null;
   private syncIntervalId: number | null = null;
   private pendingSyncTimer: number | null = null;
   private conflictListeners: ConflictCallback[] = [];
@@ -35,7 +36,9 @@ class SyncManager {
   }
 
   async sync(): Promise<void> {
-    if (this.syncInProgress) {
+    const revision = getAccountRevision();
+    const isCurrent = () => revision === getAccountRevision();
+    if (this.syncRevision === revision) {
       console.log('同步已在进行中，跳过');
       return;
     }
@@ -47,7 +50,7 @@ class SyncManager {
     }
 
     // 重入保护须在任何 await 之前建立，否则并发调用会在密钥领取窗口内双双进入
-    this.syncInProgress = true;
+    this.syncRevision = revision;
     try {
       // 加密同步依赖每设备密钥：已配置则立即返回；在线缺失时完成一次性配对领取。
       // 离线时领取会失败——捕获后继续，加密接口本轮 fail-closed，delta 保留待下轮重试，
@@ -58,21 +61,26 @@ class SyncManager {
         // 密钥不可用（离线或存储不可用）：本轮加密同步将失败，delta 保留
       }
 
+      if (!isCurrent()) return;
       const pendingDeltas = await indexedDBService.takeSyncBatch();
 
       // 即使没有本地待发变更，也要携带游标拉取其他设备产生的服务端变更，
       // 避免被动设备（只看不改）永远收不到同步过来的新任务
+      if (!isCurrent()) return;
       const syncMeta = await indexedDBService.getSyncMeta('current-user');
       // 变更序列游标：per-user 单调递增水位，0 表示尚无基线（服务端拉全量历史）
       const lastCursor = syncMeta?.last_cursor ?? 0;
 
+      if (!isCurrent()) return;
       const response = await apiService.sync(lastCursor, pendingDeltas);
 
+      if (!isCurrent()) return;
       for (const serverChange of response.server_changes) {
         // 按服务器 ID 匹配本地任务并回写同步元数据（版本号等）。
         // 注意：不回写 title 等内容字段——本地任务可能带有待同步的未确认编辑，
         // "保留本地"重放依赖这份本地快照，被服务端内容覆盖会导致重放错误数据。
         const localTask = await indexedDBService.getTaskByServerId(serverChange.id);
+        if (!isCurrent()) return;
         if (localTask) {
           await indexedDBService.updateTask(localTask.local_id, {
             server_id: serverChange.id,
@@ -84,6 +92,7 @@ class SyncManager {
       }
 
       for (const clientChange of response.client_changes) {
+        if (!isCurrent()) return;
         const delta = pendingDeltas.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
         if (!delta || delta.id == null) continue;
         if (delta.op === 'insert') {
@@ -95,6 +104,7 @@ class SyncManager {
 
       const conflicts: Conflict[] = [];
       for (const conflict of response.conflicts) {
+        if (!isCurrent()) return;
         await indexedDBService.addConflict({
           local_id: conflict.local_id,
           server_id: conflict.server_id,
@@ -115,6 +125,7 @@ class SyncManager {
         } as Conflict);
       }
 
+      if (!isCurrent()) return;
       if (conflicts.length > 0) {
         this.notifyConflicts(conflicts);
       }
@@ -125,13 +136,15 @@ class SyncManager {
       });
 
       // 通知 UI 层刷新列表（如服务端生成的循环任务、其他设备变更需要重新拉取）
+      if (!isCurrent()) return;
       window.dispatchEvent(new CustomEvent('todoapp:synced'));
       console.log('同步成功完成');
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('同步失败:', error);
       throw error;
     } finally {
-      this.syncInProgress = false;
+      if (this.syncRevision === revision) this.syncRevision = null;
     }
   }
 
@@ -162,7 +175,9 @@ class SyncManager {
    * 调用方需已完成 id → server_id 的映射。
    */
   async reconcileServerTasks(serverTasks: Task[]): Promise<void> {
+    const revision = getAccountRevision();
     for (const task of serverTasks) {
+      if (getAccountRevision() !== revision) return;
       if (task.is_deleted) continue;
       const normalized: Task = {
         ...task,

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
-import { indexedDBService } from './indexedDB';
+import { indexedDBService, IndexedDBService } from './indexedDB';
 
 let seq = 0;
 function uniqueUser() {
@@ -280,4 +280,32 @@ describe('indexedDBService', () => {
     expect(await indexedDBService.getConflicts()).toHaveLength(0);
     expect(await indexedDBService.getSyncMeta('current-user')).toBeUndefined();
   });
+});
+
+it('isolates task data, queue and cursor by server/account and preserves the legacy store', async () => {
+  const db = new IndexedDBService();
+  const legacy = makeTask('legacy', 'unverified origin');
+  try {
+    await db.init();
+    await db.addTask(legacy);
+    await db.init('server-a:1');
+    expect(await db.getAllTasks()).toEqual([]);
+    const task = await db.addTask(makeTask('current-user', 'owner one'));
+    await db.enqueueDelta({ local_id: 'private', op: 'insert', client_version: 0, payload: { local_id: task.local_id } });
+    await db.updateSyncMeta('current-user', { last_cursor: 23, last_server_version: 0 });
+    for (const scope of ['server-a:2', 'server-b:1']) {
+      await db.init(scope);
+      expect(await db.getAllTasks()).toEqual([]);
+      expect(await db.getPendingDeltas()).toEqual([]);
+      expect(await db.getSyncMeta('current-user')).toBeUndefined();
+    }
+    await db.init('server-a:1');
+    expect(await db.getTaskByLocalId(task.local_id)).toBeDefined();
+    expect(await db.getPendingDeltas()).toHaveLength(1);
+    expect(await db.getSyncMeta('current-user')).toMatchObject({ last_cursor: 23 });
+    await db.init();
+    expect(await db.getTaskByLocalId(legacy.local_id)).toBeDefined();
+  } finally {
+    db.close();
+  }
 });

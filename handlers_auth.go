@@ -265,6 +265,7 @@ func handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	user["role"] = getRoleFromContext(r.Context())
 	response.SuccessResponse(w, user, http.StatusOK)
 }
 

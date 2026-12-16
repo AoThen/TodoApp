@@ -31,6 +31,7 @@ const NotificationSystem: React.FC<NotificationSystemProps> = ({ token }) => {
   useEffect(() => {
     if (!token) return;
 
+    let cancelled = false;
     // 初始化WebSocket连接
     const initWebSocket = async () => {
       try {
@@ -40,8 +41,10 @@ const NotificationSystem: React.FC<NotificationSystemProps> = ({ token }) => {
         } catch (keyErr) {
           console.error('Failed to provision device key:', keyErr);
         }
+        if (cancelled) return;
         await websocketService.connect(token, true, false, getOrCreateWebDeviceId());
 
+        if (cancelled) return;
         // 注册通知消息处理器
         websocketService.onMessage('notification', handleNotificationMessage);
 
@@ -60,6 +63,7 @@ const NotificationSystem: React.FC<NotificationSystemProps> = ({ token }) => {
     const countInterval = setInterval(fetchUnreadCount, 60000);
 
     return () => {
+      cancelled = true;
       websocketService.offMessage('notification');
       websocketService.disconnect();
       clearInterval(countInterval);
