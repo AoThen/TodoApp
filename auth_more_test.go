@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"todoapp/internal/db"
 )
 
 // tryLoginFromIP 以指定 X-Forwarded-For 登录（空 IP 使用真实地址）。
@@ -131,4 +133,69 @@ func TestConcurrentRefreshRotation(t *testing.T) {
 	if okCount != 1 {
 		t.Errorf("并发刷新同一 refresh 应恰好成功 1 次, 实际 %d", okCount)
 	}
+}
+
+func TestRefreshWriteFailureLeavesOriginalTokenUsable(t *testing.T) {
+	cleanTables(t)
+	_, cookie := loginWithRefresh(t, "user@test.local")
+	removeFailure := failSessionWrite(t, "INSERT")
+	if status, err := refreshWithCookie(cookie); err != nil || status != http.StatusServiceUnavailable {
+		t.Fatalf("failed rotation must return 503: %d, %v", status, err)
+	}
+	removeFailure()
+	if status, err := refreshWithCookie(cookie); err != nil || status != http.StatusOK {
+		t.Fatalf("rolled-back rotation must allow retry: %d, %v", status, err)
+	}
+}
+
+func TestLogoutWriteFailureDoesNotClearCookieOrRevokeAccess(t *testing.T) {
+	cleanTables(t)
+	access, cookie := loginWithRefresh(t, "user@test.local")
+	removeFailure := failSessionWrite(t, "UPDATE")
+	logout := func(want int) []*http.Cookie {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, testTS.URL+"/api/v1/auth/logout", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+access)
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("logout status = %d; want %d", resp.StatusCode, want)
+		}
+		return resp.Cookies()
+	}
+	if cookies := logout(http.StatusServiceUnavailable); len(cookies) != 0 {
+		t.Fatal("failed logout must not clear the refresh cookie")
+	}
+	removeFailure()
+	resp, _ := doJSON(t, http.MethodGet, "/api/v1/users/me", access, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("access revoke was not rolled back: %d", resp.StatusCode)
+	}
+	logout(http.StatusOK)
+	if status, err := refreshWithCookie(cookie); err != nil || status != http.StatusUnauthorized {
+		t.Fatalf("successful logout must revoke refresh: %d, %v", status, err)
+	}
+}
+
+func failSessionWrite(t *testing.T, operation string) func() {
+	t.Helper()
+	if _, err := db.DB.Exec(`CREATE TRIGGER test_session_write_failure BEFORE ` + operation + ` ON tokens
+		BEGIN SELECT RAISE(ABORT, 'test session write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	remove := func() {
+		if _, err := db.DB.Exec(`DROP TRIGGER IF EXISTS test_session_write_failure`); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(remove)
+	return remove
 }

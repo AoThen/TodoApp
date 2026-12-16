@@ -55,7 +55,7 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 验证用户凭据
-	userID, err := db.ValidateUserCredentials(req.Email, req.Password)
+	userID, verifiedHash, err := db.ValidateUserCredentials(req.Email, req.Password)
 	if err != nil {
 		log.Printf("登录失败 %s: %v", maskEmail(req.Email), err)
 
@@ -104,8 +104,16 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// 持久化刷新令牌
 	expiresAt := time.Now().Add(refreshTokenDuration)
-	if err := db.SaveRefreshToken(userID, refreshToken, expiresAt); err != nil {
+	saved, err := db.SaveLoginSession(r.Context(), userID, verifiedHash, refreshToken, expiresAt)
+	if err != nil {
 		log.Printf("保存刷新令牌失败: %v", err)
+		response.ErrorResponse(w, "登录暂不可用，请稍后重试", http.StatusServiceUnavailable)
+		return
+	}
+
+	if !saved {
+		response.ErrorResponse(w, "账户状态已变更，请重新登录", http.StatusUnauthorized)
+		return
 	}
 
 	// 在生产环境设置安全 cookie
@@ -135,54 +143,49 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims, err := auth.ValidateToken(c.Value)
-	if err != nil || claims.TokenType != "refresh" {
+	if err != nil || claims.TokenType != "refresh" || claims.IssuedAt == nil || claims.ExpiresAt == nil {
 		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
 		return
 	}
 
-	// 账户被锁定时拒绝换发令牌，避免锁定期间继续获得访问凭证。
-	// 查询失败必须拒绝（fail-closed）：否则数据库抖动时锁定状态被跳过，锁定形同虚设
-	locked, lockedUntil, lerr := db.IsAccountLockedByUserID(claims.UserID)
-	if lerr != nil {
-		// 用户不存在（已删除）不是"查询失败"：旧 refresh token 应正常返回 401
-		if !errors.Is(lerr, sql.ErrNoRows) {
-			log.Printf("查询账户锁定状态失败: %v", lerr)
-			response.ErrorResponse(w, "暂时无法验证账户状态，请稍后重试", http.StatusServiceUnavailable)
-			return
-		}
-	} else if locked {
-		response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
-		return
-	}
-
-	// 原子认领刷新令牌：校验 + 撤销一步完成，防止并发重放同一令牌多次换发
-	claimed, err := db.ConsumeRefreshToken(claims.UserID, c.Value)
-	if err != nil || !claimed {
-		response.ErrorResponse(w, "无效的刷新令牌", http.StatusUnauthorized)
-		return
-	}
-
-	// 轮换令牌（时长与登录接口一致，均来自可配置环境变量）
-	newAccess, err := auth.GenerateAccessToken(claims.UserID, claims.Email, accessTokenDuration)
-	if err != nil {
-		log.Printf("生成访问令牌失败: %v", err)
-		response.ErrorResponse(w, "内部服务器错误", http.StatusInternalServerError)
-		return
-	}
-
+	// Sign before taking the database write lock. If a password reset commits
+	// after rotation, both newly issued credentials must predate that reset.
 	newRefresh, err := auth.GenerateRefreshToken(claims.UserID, refreshTokenDuration)
 	if err != nil {
 		log.Printf("生成刷新令牌失败: %v", err)
 		response.ErrorResponse(w, "内部服务器错误", http.StatusInternalServerError)
 		return
 	}
-
+	// Refresh JWTs have no email. Read the current address for identity metadata;
+	// the rotation transaction authoritatively checks the account and old token.
+	var email string
+	err = db.DB.QueryRowContext(r.Context(), "SELECT email FROM users WHERE id = ?", claims.UserID).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		log.Printf("查询刷新账户失败: %v", err)
+		response.ErrorResponse(w, "刷新暂不可用，请稍后重试", http.StatusServiceUnavailable)
+		return
+	}
+	newAccess, err := auth.GenerateAccessToken(claims.UserID, email, accessTokenDuration)
+	if err != nil {
+		log.Printf("生成访问令牌失败: %v", err)
+		response.ErrorResponse(w, "内部服务器错误", http.StatusInternalServerError)
+		return
+	}
 	expiresAt := time.Now().Add(refreshTokenDuration)
-	if err := db.SaveRefreshToken(claims.UserID, newRefresh, expiresAt); err != nil {
-		// 旧令牌已被 ConsumeRefreshToken 撤销，若此时仍下发新 access token，
-		// 用户会在 15 分钟后陷入"有 access 但无法续期"的静默失效状态
-		log.Printf("保存刷新令牌失败: %v", err)
-		response.ErrorResponse(w, "刷新失败，请重新登录", http.StatusInternalServerError)
+	switch err := db.RotateRefreshToken(r.Context(), claims.UserID, c.Value, newRefresh, claims.IssuedAt.Time, expiresAt); {
+	case errors.Is(err, db.ErrRefreshRejected):
+		response.ErrorResponse(w, "无效的刷新令牌", http.StatusUnauthorized)
+		return
+	case errors.Is(err, db.ErrAccountLocked):
+		response.ErrorResponse(w, "账户已被锁定", http.StatusLocked)
+		return
+	case err != nil:
+		log.Printf("轮换刷新令牌失败: %v", err)
+		response.ErrorResponse(w, "刷新暂不可用，请稍后重试", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -211,29 +214,24 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 将当前访问令牌加入黑名单：登出后立即失效，而非等待自然过期（至多 15 分钟）
-	if authHeader := r.Header.Get("Authorization"); authHeader != "" {
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") {
-			if claims, err := auth.ValidateToken(parts[1]); err == nil && claims.TokenType == "access" {
-				expiry := time.Now().Add(accessTokenDuration)
-				if claims.ExpiresAt != nil {
-					expiry = claims.ExpiresAt.Time
-				}
-				if err := db.BlacklistToken(parts[1], expiry); err != nil {
-					log.Printf("加入令牌黑名单失败: %v", err)
-				}
-			}
-		}
+	parts := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
 	}
-
-	// 从 cookie 获取刷新令牌
-	c, err := r.Cookie("refresh_token")
-	if err == nil {
-		// 在数据库中撤销令牌
-		if err := db.RevokeRefreshToken(userID, c.Value); err != nil {
-			log.Printf("撤销刷新令牌错误: %v", err)
-		}
+	claims, err := auth.ValidateToken(parts[1])
+	if err != nil || claims.TokenType != "access" || claims.ExpiresAt == nil || claims.UserID != userID {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
+	var refreshToken string
+	if c, err := r.Cookie("refresh_token"); err == nil {
+		refreshToken = c.Value
+	}
+	if err := db.RevokeSessionTokens(r.Context(), userID, parts[1], refreshToken, claims.ExpiresAt.Time); err != nil {
+		log.Printf("撤销会话失败: %v", err)
+		response.ErrorResponse(w, "登出暂不可用，请稍后重试", http.StatusServiceUnavailable)
+		return
 	}
 
 	// 清除 cookie

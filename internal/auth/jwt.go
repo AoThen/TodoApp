@@ -15,6 +15,9 @@ import (
 var jwtSecret []byte
 
 func init() {
+	// Preserve issue order when new credentials are signed in the same second as a reset.
+	jwt.TimePrecision = time.Microsecond
+
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
 		log.Fatal("错误: 必须设置 JWT_SECRET 环境变量")
@@ -46,6 +49,7 @@ func GenerateAccessToken(userID, email string, duration time.Duration) (string, 
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(duration)),
 			Subject:   userID,
+			ID:        randomJTI(),
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

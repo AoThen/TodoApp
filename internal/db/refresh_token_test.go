@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
+	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,5 +44,44 @@ func TestRefreshTokenStoredHashed(t *testing.T) {
 	consumedAgain, err := ConsumeRefreshToken(uid, token)
 	if err != nil || consumedAgain {
 		t.Fatalf("已撤销令牌二次认领应失败: consumed=%v err=%v", consumedAgain, err)
+	}
+}
+
+func TestPasswordResetSerializesWithRotation(t *testing.T) {
+	setupTestDB(t)
+	t.Cleanup(func() { _ = CloseDB() })
+	DB.SetMaxOpenConns(1) // the test database is connection-local
+	id := createTestUser(t, "rotation-reset@test.local", "user")
+	uid, verifiedHash, err := ValidateUserCredentials("rotation-reset@test.local", "StrongP@ss123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := SaveRefreshToken(uid, "old-refresh", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var rotateErr, resetErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		rotateErr = RotateRefreshToken(ctx, uid, "old-refresh", "replacement-refresh", now, now.Add(time.Hour))
+	}()
+	go func() {
+		defer wg.Done()
+		resetErr = ResetUserPassword(id, "New-Strong-Pass!73")
+	}()
+	wg.Wait()
+	if resetErr != nil || (rotateErr != nil && !errors.Is(rotateErr, ErrRefreshRejected)) {
+		t.Fatalf("reset=%v, rotation=%v", resetErr, rotateErr)
+	}
+	for _, token := range []string{"old-refresh", "replacement-refresh"} {
+		if valid, err := ValidateRefreshToken(uid, token); err != nil || valid {
+			t.Fatalf("refresh token survived password reset: valid=%v, err=%v", valid, err)
+		}
+	}
+	if saved, err := SaveLoginSession(ctx, uid, verifiedHash, "stale-login", now.Add(time.Hour)); err != nil || saved {
+		t.Fatalf("login using pre-reset proof must not issue a session: saved=%v, err=%v", saved, err)
 	}
 }

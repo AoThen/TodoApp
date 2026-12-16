@@ -615,31 +615,29 @@ func GetFailedAttemptsCount(email string) (int, error) {
 
 // ValidateUserCredentials 验证用户邮箱和密码
 // 使用 bcrypt 比较哈希密码，包含账户锁定检查
-func ValidateUserCredentials(email, password string) (string, error) {
-	var userID string
-	var passwordHash string
+func ValidateUserCredentials(email, password string) (userID, passwordHash string, err error) {
 
 	// 检查账户是否被锁定
 	locked, lockedUntil, err := IsAccountLocked(email)
 	if err == nil && locked {
-		return "", fmt.Errorf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05"))
+		return "", "", fmt.Errorf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
 	err = DB.QueryRow("SELECT id, password_hash FROM users WHERE email = ?", email).Scan(&userID, &passwordHash)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return "", fmt.Errorf("用户不存在")
+			return "", "", fmt.Errorf("用户不存在")
 		}
-		return "", err
+		return "", "", err
 	}
 
 	// 使用 bcrypt 比较哈希密码
 	err = bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password))
 	if err != nil {
-		return "", fmt.Errorf("密码错误")
+		return "", "", fmt.Errorf("密码错误")
 	}
 
-	return userID, nil
+	return userID, passwordHash, nil
 }
 
 // GetUserByID 根据 ID 获取用户信息
@@ -1472,30 +1470,25 @@ func ResetUserPassword(userID int64, newPassword string) error {
 		return err
 	}
 
-	now := time.Now().UTC()
 	tx, err := DB.Begin()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		} else {
-			_ = tx.Commit()
-		}
-	}()
+	defer tx.Rollback()
 
+	// 密码重置后旧刷新令牌全部作废，防止凭据泄露后持续换发访问令牌
+	if _, err = tx.Exec("DELETE FROM tokens WHERE user_id = ?", userID); err != nil {
+		return err
+	}
+	// 取得写锁后取时间，避免等待同时进行的轮换时提前记录撤销水位。
+	now := time.Now().UTC()
 	// 密码重置后旧刷新令牌全部作废；同时记录凭证生效时间点：
 	// 此前签发的 access token 即使未过期也立即失效（只看 refresh 表会留下最长 15 分钟窗口）
 	if _, err = tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, token_valid_before = ?, updated_at = ? WHERE id = ?",
 		string(hash), true, now, now, userID); err != nil {
 		return err
 	}
-	// 密码重置后旧刷新令牌全部作废，防止凭据泄露后持续换发访问令牌
-	if _, err = tx.Exec("DELETE FROM tokens WHERE user_id = ?", userID); err != nil {
-		return err
-	}
-	return err
+	return tx.Commit()
 }
 
 // GetTokenValidBefore 返回用户的凭证最早生效时间；NULL 表示不做时间校验（历史账号）。
