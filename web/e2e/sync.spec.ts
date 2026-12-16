@@ -136,7 +136,6 @@ test.describe('跨平台同步', () => {
   test('Web 删除任务同步到 B 设备', async ({ page, request }) => {
     const b = await DeviceB.create(request);
     await login(page);
-    page.on('dialog', d => d.accept());
 
     const title = `删除任务-${Date.now()}`;
     const item = await createTaskViaUI(page, title);
@@ -144,6 +143,8 @@ test.describe('跨平台同步', () => {
     expect(await b.findTask(title)).toBeTruthy();
 
     await item.locator('.delete-btn').click();
+    // 应用内确认框：点击确认后删除才生效
+    await page.locator('.modal-content .btn-danger').click();
     await expect(item).not.toBeVisible({ timeout: 15_000 });
     await manualSync(page);
 

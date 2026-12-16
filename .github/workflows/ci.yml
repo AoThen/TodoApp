@@ -41,9 +41,11 @@ jobs:
           go-version-file: go.mod
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        # action v6 只支持 golangci-lint v1（由 go1.24 构建，拒绝 go1.26 的 go.mod）；
+        # 升至 v8 并固定 v2.16.0（go1.26 构建）与 go.mod 的 go 1.26 对齐
+        uses: golangci/golangci-lint-action@v8
         with:
-          version: latest
+          version: v2.16.0
           args: --timeout=5m
 
   web-test:

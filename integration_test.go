@@ -358,7 +358,8 @@ func TestRefreshTokenRotation(t *testing.T) {
 	}
 	var refreshCookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "refresh_token" {
+		// 同名 cookie 可能多枚（旧路径清除枚在登出时下发）:取非空的有效枚
+		if c.Name == "refresh_token" && c.Value != "" {
 			refreshCookie = c
 		}
 	}
@@ -439,7 +440,8 @@ func TestRefreshTokenRejectedWhenAccountLocked(t *testing.T) {
 	}
 	var refreshCookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "refresh_token" {
+		// 同名 cookie 可能多枚（旧路径清除枚在登出时下发）:取非空的有效枚
+		if c.Name == "refresh_token" && c.Value != "" {
 			refreshCookie = c
 		}
 	}

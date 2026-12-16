@@ -29,8 +29,9 @@ func maskEmail(email string) string {
 }
 
 // clearLegacyRefreshCookie 清理旧版本在 Path "/" 下写入的同名 refresh_token cookie：
-// cookie 路径由 "/" 收窄到 /api/v1/auth 后，旧 cookie 不会被新登出指令命中，
-// 浏览器可能长期同时持有两枚（请求会双带同名 cookie）。登录/刷新/登出时顺带过期旧路径那枚。
+// cookie 路径由 "/" 收窄到 /api/v1/auth 后，旧 cookie 不会被新路径的登出指令命中。
+// 仅在登出时调用：登录/刷新时下发清除枚会让"取最后一枚同名 cookie"的朴素客户端拿到空值；
+// 会话期内双枚共存由浏览器按路径长度排序（长路径优先）正确处理，登出即可一并清除。
 func clearLegacyRefreshCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
@@ -145,7 +146,6 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		Expires:  expiresAt,
 		SameSite: cookieSameSite,
 	})
-	clearLegacyRefreshCookie(w)
 
 	response.SuccessResponse(w, map[string]interface{}{
 		"access_token": accessToken,
@@ -217,7 +217,6 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 		Expires:  expiresAt,
 		SameSite: cookieSameSite,
 	})
-	clearLegacyRefreshCookie(w)
 
 	response.SuccessResponse(w, map[string]interface{}{
 		"access_token": newAccess,

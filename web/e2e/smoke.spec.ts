@@ -7,12 +7,6 @@ const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'admin@e2e.local';
 const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'E2eAdmin@2026';
 
 test('登录 → 创建任务 → 状态流转 → 删除 → 登出', async ({ page }) => {
-  const dialogs: string[] = [];
-  page.on('dialog', async (d) => {
-    dialogs.push(d.message());
-    await d.accept();
-  });
-
   // 1. 登录
   await page.goto('/');
   const emailInput = page.locator('input[name="email"]');
@@ -38,10 +32,12 @@ test('登录 → 创建任务 → 状态流转 → 删除 → 登出', async ({ 
   await statusBadge.click();
   await expect(statusBadge).toHaveText('done', { timeout: 15_000 });
 
-  // 5. 删除任务（window.confirm 已自动接受）
+  // 5. 删除任务（应用内确认框：核对文案后点击确认）
   await item.locator('.delete-btn').click();
+  const confirmDialog = page.locator('.modal-content', { hasText: '确定要删除任务' });
+  await expect(confirmDialog).toBeVisible({ timeout: 15_000 });
+  await confirmDialog.locator('.btn-danger').click();
   await expect(item).not.toBeVisible({ timeout: 15_000 });
-  expect(dialogs.join(' ')).toContain('确定要删除任务');
 
   // 6. 登出回到登录页
   await page.click('.logout-btn');

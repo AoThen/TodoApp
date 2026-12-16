@@ -43,7 +43,8 @@ func loginWithRefresh(t *testing.T, email string) (string, *http.Cookie) {
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "refresh_token" {
+		// 同名 cookie 可能多枚（旧路径清除枚在登出时下发）:取非空的有效枚
+		if c.Name == "refresh_token" && c.Value != "" {
 			cookie = c
 		}
 	}

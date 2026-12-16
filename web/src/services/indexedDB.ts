@@ -112,7 +112,7 @@ export class IndexedDBService {
     this.close();
     const revision = this.openRevision;
     const db = await openDB<TodoAppDB>(name, DB_VERSION, {
-      upgrade(db) {
+      upgrade(db, _oldVersion, _newVersion, transaction) {
         // Tasks store
         if (!db.objectStoreNames.contains('tasks')) {
           const taskStore = db.createObjectStore('tasks', { keyPath: 'local_id' });
@@ -123,7 +123,8 @@ export class IndexedDBService {
           taskStore.createIndex('by-server-id', 'server_id');
         } else {
           // 既有库升级：幂等补建索引（索引已存在时跳过）
-          const taskStore = db.objectStore('tasks');
+          // 升级期间须用回调提供的 versionchange 事务取 store（新开事务会被浏览器拒绝）
+          const taskStore = transaction.objectStore('tasks');
           if (!taskStore.indexNames.contains('by-server-id')) {
             taskStore.createIndex('by-server-id', 'server_id');
           }
@@ -215,7 +216,7 @@ export class IndexedDBService {
   async getTaskByServerId(serverId: number): Promise<Task | undefined> {
     // 走 by-server-id 索引点查，替代全表扫描（server_id 为 0/负数无匹配任务）
     if (serverId <= 0) return undefined;
-    return this.db!.getIndex('tasks', 'by-server-id').get(serverId);
+    return this.db!.getFromIndex('tasks', 'by-server-id', serverId);
   }
 
   async getAllTasks(): Promise<Task[]> {
