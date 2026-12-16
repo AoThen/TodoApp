@@ -16,6 +16,8 @@ if (typeof Blob !== 'undefined' && !Blob.prototype.arrayBuffer) {
 vi.mock('../utils/crypto', () => ({
   encrypt: vi.fn(async (plain: string) => btoa('enc:' + plain)),
   decrypt: vi.fn(async (b64: string) => atob(b64).replace(/^enc:/, '')),
+  // websocket.ts 解密入帧用的字节编码 helper：测试帧很小，spread 无 65k 上限问题
+  bytesToBase64: (bytes: Uint8Array) => btoa(String.fromCharCode(...Array.from(bytes))),
 }));
 
 class MockWebSocket {
