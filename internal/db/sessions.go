@@ -28,7 +28,7 @@ func RotateRefreshToken(ctx context.Context, userID, oldToken, newToken string, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackOnExit(tx)
 
 	now := time.Now().UTC()
 	// Take the write lock before reading account state. A read followed by a write
@@ -73,7 +73,7 @@ func RevokeSessionTokens(ctx context.Context, userID, accessToken, refreshToken 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackOnExit(tx)
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO token_blacklist (token_hash, expires_at) VALUES (?, ?)`,
 		hashToken(accessToken), expiresAt.UTC()); err != nil {
 		return err

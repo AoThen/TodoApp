@@ -21,6 +21,15 @@ var ErrConflict = errors.New("版本冲突：任务已被其他请求修改")
 
 var DB *sql.DB
 
+// rollbackOnExit 事务兜底回滚：提交成功后 Rollback 返回 sql.ErrTxDone，属正常情况不记日志
+func rollbackOnExit(tx *sql.Tx) {
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			log.Printf("事务回滚失败: %v", err)
+		}
+	}()
+}
+
 // InitDB initializes the SQLite database and creates core tables if not existing.
 func InitDB(dataSourceName string) error {
 	// WAL 模式下并发写会遇到 SQLITE_BUSY，设置 busy_timeout 让写操作短暂等待而非立即失败
@@ -212,7 +221,7 @@ func InitDB(dataSourceName string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackOnExit(tx)
 	for _, s := range stmts {
 		if _, err := tx.Exec(s); err != nil {
 			return err
@@ -352,7 +361,7 @@ func seedIfEmpty() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackOnExit(tx)
 	res, err := tx.Exec("INSERT INTO users (email, password_hash, role, created_at, updated_at) VALUES (?, ?, 'admin', ?, ?)", adminEmail, string(hash), now, now)
 	if err != nil {
 		return fmt.Errorf("创建初始管理员: %w", err)
@@ -1474,7 +1483,7 @@ func ResetUserPassword(userID int64, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackOnExit(tx)
 
 	// 密码重置后旧刷新令牌全部作废，防止凭据泄露后持续换发访问令牌
 	if _, err = tx.Exec("DELETE FROM tokens WHERE user_id = ?", userID); err != nil {
