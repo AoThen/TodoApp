@@ -1,4 +1,4 @@
-import { encrypt as cryptoEncrypt, decrypt as cryptoDecrypt } from '../utils/crypto';
+import { encrypt as cryptoEncrypt, decrypt as cryptoDecrypt, bytesToBase64 } from '../utils/crypto';
 import { safeStorage } from '../utils/safeStorage';
 
 const PING_INTERVAL = 30000;
@@ -212,7 +212,8 @@ class WebSocketService {
       return new TextDecoder().decode(buffer);
     }
 
-    const encrypted = btoa(String.fromCharCode(...Array.from(new Uint8Array(buffer))));
+    // 入帧可达服务端 1MB 上限：必须走循环版编码，spread 超 65k 字节会抛 RangeError
+    const encrypted = bytesToBase64(new Uint8Array(buffer));
     const decrypted = await cryptoDecrypt(encrypted);
     return decrypted;
   }

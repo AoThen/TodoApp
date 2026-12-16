@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
-import { encrypt, decrypt, generateKey, setDeviceKey, clearDeviceKey, isEncryptionConfigured, generateClientEphemeralKey, unwrapDeviceKey } from './crypto';
+import { encrypt, decrypt, generateKey, setDeviceKey, clearDeviceKey, isEncryptionConfigured, generateClientEphemeralKey, unwrapDeviceKey, bytesToBase64 } from './crypto';
 
 const KEY_HEX = 'a'.repeat(64);
 
@@ -28,6 +28,24 @@ describe('crypto (WebCrypto AES-GCM)', () => {
       const ct = await encrypt(pt, KEY_HEX);
       expect(await decrypt(ct, KEY_HEX)).toBe(pt);
     }
+  });
+
+  it('超过 V8 spread 参数上限（65536）的大 payload 加解密往返', async () => {
+    // 回归：旧实现 btoa(String.fromCharCode(...bytes)) 超 65k 字节抛 RangeError，
+    // 同步大 payload 与 1MB WS 帧场景必崩；现走循环版 bytesToBase64
+    const big = 'A'.repeat(70_000) + '中文'.repeat(1_000) + 'B'.repeat(5_000);
+    expect(big.length).toBeGreaterThan(65_536);
+    const ct = await encrypt(big, KEY_HEX);
+    expect(await decrypt(ct, KEY_HEX)).toBe(big);
+  });
+
+  it('bytesToBase64 处理超大字节数组且与 atob 往返一致', () => {
+    const bytes = new Uint8Array(70_000);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
+    const b64 = bytesToBase64(bytes);
+    const round = atob(b64);
+    expect(round.length).toBe(bytes.length);
+    expect(round.charCodeAt(69_999)).toBe(69_999 % 256);
   });
 
   it('同一明文两次加密产生不同密文（随机 IV）', async () => {

@@ -74,7 +74,7 @@ export async function encrypt(plaintext: string, keyHex?: string): Promise<strin
   combined.set(iv);
   combined.set(new Uint8Array(ciphertext), iv.length);
 
-  return btoa(String.fromCharCode(...Array.from(combined)));
+  return bytesToBase64(combined);
 }
 
 export async function decrypt(encryptedBase64: string, keyHex?: string): Promise<string> {
@@ -140,13 +140,20 @@ export interface ClientEphemeralKey {
   publicKeyB64: string;
 }
 
-function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
+/**
+ * 字节转 base64：循环逐字节拼接，禁用 spread（String.fromCharCode(...bytes)）——
+ * V8 函数参数上限约 65536，加密帧超过该长度（同步大 payload、1MB WS 帧）会直接抛 RangeError。
+ */
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  return bytesToBase64(new Uint8Array(buf));
 }
 
 function base64ToBytes(b64: string): Uint8Array {
