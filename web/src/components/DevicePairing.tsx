@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { apiService } from '../services/api';
 import { ensureDeviceKey } from '../services/deviceKey';
+import ConfirmDialog from './common/ConfirmDialog';
 
 interface PairingData {
   v: number;
@@ -37,6 +38,8 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
   const [loading, setLoading] = useState<boolean>(false);
   const [paired, setPaired] = useState<boolean>(false);
   const [showRefreshConfirm, setShowRefreshConfirm] = useState<boolean>(false);
+  // 危险操作确认统一走 ConfirmDialog（原生 confirm 阻塞整页且样式生硬）
+  const [confirmAction, setConfirmAction] = useState<{ type: 'regenerate' | 'revoke'; deviceId: string } | null>(null);
   // 集中管理延迟提示定时器：组件卸载后 setState 会触发 React 警告
   const timersRef = useRef<number[]>([]);
   const schedule = (fn: () => void, ms: number) => {
@@ -146,11 +149,11 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
     }
   };
 
-  const handleRegenerateKey = async (deviceId: string) => {
-    if (!confirm('确定要重新生成该设备的配对密钥吗？旧密钥将失效！')) {
-      return;
-    }
+  const handleRegenerateKey = (deviceId: string) => {
+    setConfirmAction({ type: 'regenerate', deviceId });
+  };
 
+  const executeRegenerateKey = async (deviceId: string) => {
     try {
       setLoading(true);
       const response = await apiService.regenerateKey(deviceId);
@@ -164,11 +167,11 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
     }
   };
 
-  const handleRevokeDevice = async (deviceId: string) => {
-    if (!confirm('确定要撤销该设备吗？撤销后将无法访问数据！')) {
-      return;
-    }
+  const handleRevokeDevice = (deviceId: string) => {
+    setConfirmAction({ type: 'revoke', deviceId });
+  };
 
+  const executeRevokeDevice = async (deviceId: string) => {
     try {
       setLoading(true);
       await apiService.revokeDevice(deviceId);
@@ -362,6 +365,28 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
           </button>
         </div>
       </div>
+
+      {confirmAction && (
+        <ConfirmDialog
+          title={confirmAction.type === 'regenerate' ? '重新生成配对密钥' : '撤销设备'}
+          message={
+            confirmAction.type === 'regenerate'
+              ? '确定要重新生成该设备的配对密钥吗？旧密钥将失效！'
+              : '确定要撤销该设备吗？撤销后将无法访问数据！'
+          }
+          confirmText={confirmAction.type === 'regenerate' ? '重新生成' : '撤销'}
+          onConfirm={() => {
+            const action = confirmAction;
+            setConfirmAction(null);
+            if (action.type === 'regenerate') {
+              void executeRegenerateKey(action.deviceId);
+            } else {
+              void executeRevokeDevice(action.deviceId);
+            }
+          }}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
     </div>
   );
 };

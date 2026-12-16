@@ -166,18 +166,24 @@ describe('UserManagement', () => {
   });
 
   it('确认后删除用户', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await renderPanel();
     fireEvent.click(screen.getAllByText('删除')[0]);
+    // 删除确认走 ConfirmDialog（原生 confirm 已弃用）
+    await waitFor(() => expect(screen.getByText(/确定要删除用户 admin@example.com 吗/)).toBeInTheDocument());
+    fireEvent.click(screen.getByText('删除', { selector: '.modal-actions .btn-danger' }));
     await waitFor(() => expect(mocked.deleteUser).toHaveBeenCalledWith(1));
     await waitFor(() => expect(screen.getByText('用户已删除')).toBeInTheDocument());
   });
 
   it('取消删除时不调用接口', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     await renderPanel();
     fireEvent.click(screen.getAllByText('删除')[0]);
+    await waitFor(() => expect(screen.getByText(/确定要删除用户 admin@example.com 吗/)).toBeInTheDocument());
+    fireEvent.click(screen.getByText('取消'));
     expect(mocked.deleteUser).not.toHaveBeenCalled();
+    // 取消后确认框关闭，可再次点击删除重新拉起
+    fireEvent.click(screen.getAllByText('删除')[0]);
+    await waitFor(() => expect(screen.getByText(/确定要删除用户 admin@example.com 吗/)).toBeInTheDocument());
   });
 
   it('邮箱筛选触发按条件重新加载', async () => {

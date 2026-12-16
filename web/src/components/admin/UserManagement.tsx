@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { adminService, User } from '../../services/admin';
+import ConfirmDialog from '../common/ConfirmDialog';
 
 const UserManagement: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
@@ -13,6 +14,8 @@ const UserManagement: React.FC = () => {
   });
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // 删除用户确认统一走 ConfirmDialog（原生 confirm 阻塞整页且样式生硬）
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
 
   // 分页状态
   const [pagination, setPagination] = useState({
@@ -136,8 +139,11 @@ const UserManagement: React.FC = () => {
     }
   };
 
-  const handleDelete = async (user: User) => {
-    if (!confirm(`确定要删除用户 ${user.email} 吗？`)) return;
+  const handleDelete = (user: User) => {
+    setConfirmDeleteUser(user);
+  };
+
+  const executeDeleteUser = async (user: User) => {
     try {
       await adminService.deleteUser(user.id);
       setSuccess('用户已删除');
@@ -320,6 +326,20 @@ const UserManagement: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {confirmDeleteUser && (
+        <ConfirmDialog
+          title="删除用户"
+          message={`确定要删除用户 ${confirmDeleteUser.email} 吗？`}
+          confirmText="删除"
+          onConfirm={() => {
+            const user = confirmDeleteUser;
+            setConfirmDeleteUser(null);
+            void executeDeleteUser(user);
+          }}
+          onCancel={() => setConfirmDeleteUser(null)}
+        />
       )}
     </div>
   );

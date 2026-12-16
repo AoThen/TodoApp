@@ -231,11 +231,13 @@ describe('DevicePairing', () => {
   it('确认后重新生成设备密钥', async () => {
     mockApiService.getDevices.mockResolvedValue({ devices: [makeDevice()] });
     mockApiService.regenerateKey.mockResolvedValue({ new_key: 'b'.repeat(64) });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPairing();
 
     await waitFor(() => expect(screen.getByText('重新生成密钥')).toBeInTheDocument());
     fireEvent.click(screen.getByText('重新生成密钥'));
+    // 危险操作确认走 ConfirmDialog（原生 confirm 已弃用）
+    await waitFor(() => expect(screen.getByText('确定要重新生成该设备的配对密钥吗？旧密钥将失效！')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('重新生成', { selector: '.modal-actions .btn-danger' }));
 
     await waitFor(() => expect(mockApiService.regenerateKey).toHaveBeenCalledWith('android-abc'));
     await waitFor(() =>
@@ -245,22 +247,25 @@ describe('DevicePairing', () => {
 
   it('取消重新生成时不调用接口', async () => {
     mockApiService.getDevices.mockResolvedValue({ devices: [makeDevice()] });
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     renderPairing();
 
     await waitFor(() => expect(screen.getByText('重新生成密钥')).toBeInTheDocument());
     fireEvent.click(screen.getByText('重新生成密钥'));
+    await waitFor(() => expect(screen.getByText('确定要重新生成该设备的配对密钥吗？旧密钥将失效！')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('取消'));
     expect(mockApiService.regenerateKey).not.toHaveBeenCalled();
   });
 
   it('确认后撤销设备', async () => {
     mockApiService.getDevices.mockResolvedValue({ devices: [makeDevice()] });
     mockApiService.revokeDevice.mockResolvedValue(undefined);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPairing();
 
     await waitFor(() => expect(screen.getByText('撤销')).toBeInTheDocument());
     fireEvent.click(screen.getByText('撤销'));
+    await waitFor(() => expect(screen.getByText('确定要撤销该设备吗？撤销后将无法访问数据！')).toBeInTheDocument());
+    // 操作按钮与确认框按钮文案同为"撤销"，限定确认框内的危险按钮
+    fireEvent.click(screen.getByText('撤销', { selector: '.modal-actions .btn-danger' }));
 
     await waitFor(() => expect(mockApiService.revokeDevice).toHaveBeenCalledWith('android-abc'));
     await waitFor(() => expect(screen.getByText('设备已撤销')).toBeInTheDocument());
@@ -271,11 +276,12 @@ describe('DevicePairing', () => {
     mockApiService.revokeDevice.mockRejectedValue({
       response: { data: { error: '不能撤销最后一个设备' } },
     });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPairing();
 
     await waitFor(() => expect(screen.getByText('撤销')).toBeInTheDocument());
     fireEvent.click(screen.getByText('撤销'));
+    await waitFor(() => expect(screen.getByText('确定要撤销该设备吗？撤销后将无法访问数据！')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('撤销', { selector: '.modal-actions .btn-danger' }));
     await waitFor(() => expect(screen.getByText(/撤销设备失败: 不能撤销最后一个设备/)).toBeInTheDocument());
   });
 
