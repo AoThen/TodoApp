@@ -29,7 +29,7 @@ const { mockService, MockNotificationService, mockWs, mockApiService, mockToast,
       error: vi.fn(),
       warning: vi.fn(),
     },
-    mockEnsureDeviceKey: vi.fn(async () => true),
+    mockEnsureDeviceKey: vi.fn(async (): Promise<boolean> => true),
   };
 });
 
@@ -43,7 +43,8 @@ vi.mock('../services/api', () => ({
   apiService: mockApiService,
 }));
 vi.mock('../services/deviceKey', () => ({
-  ensureDeviceKey: (args: unknown[]) => mockEnsureDeviceKey(...args),
+  // 直接导出 0 参 mock：spread 包装会触发 TS2698（未知长度数组展开进 0 参函数）
+  ensureDeviceKey: mockEnsureDeviceKey,
   getOrCreateWebDeviceId: () => 'web-device-1',
   clearWebDeviceId: vi.fn(),
 }));
