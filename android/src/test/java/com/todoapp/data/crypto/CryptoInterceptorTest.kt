@@ -117,6 +117,18 @@ class CryptoInterceptorTest {
     }
 
     @Test
+    fun `加密失败上抛 LocalCryptoException 而非伪造 500`() {
+        // 本地加密故障：调用方据此区分"本机密钥损坏"与"服务端错误"，不做退避重试
+        mockkObject(AesGcmManager)
+        every { AesGcmManager.encrypt(any(), any()) } throws IllegalStateException("密钥损坏")
+
+        val request = jsonRequest("http://10.0.2.2:8080/api/v1/tasks", "POST", """{"title":"t"}""")
+        org.junit.Assert.assertThrows(CryptoInterceptor.LocalCryptoException::class.java) {
+            interceptor.intercept(mockChain(request))
+        }
+    }
+
+    @Test
     fun `无密钥时未加密接口仍可透传`() {
         every { KeyStorage.getKey(any()) } returns null
         interceptor.refreshKey()

@@ -42,7 +42,7 @@ class NotificationWebSocket(
         val TAG = "NotificationWebSocket"
     }
 
-    private fun getServerAddress(): String {
+    private fun getServerAddress(): String? {
         val baseUrl = com.todoapp.data.remote.RetrofitClient.getBaseUrl()
         return try {
             val url = java.net.URL(baseUrl)
@@ -50,7 +50,10 @@ class NotificationWebSocket(
             val port = if (url.port > 0) url.port else if (url.protocol == "https") 443 else 80
             "$host:$port"
         } catch (e: Exception) {
-            "10.0.2.2:8080"
+            // 不再静默回退到模拟器地址（生产配置异常时会连错目标且难以察觉）：
+            // 返回 null 由调用方显式中止并记日志
+            android.util.Log.e(Config.TAG, "无法解析服务端地址: $baseUrl", e)
+            null
         }
     }
 
@@ -81,6 +84,11 @@ class NotificationWebSocket(
         ready = false
 
         val serverAddress = getServerAddress()
+        if (serverAddress == null) {
+            // 服务端地址不可解析：本次建连中止（重连调度仍会按既有退避节奏重试）
+            handleReconnect()
+            return
+        }
         // 与服务端协议保持一致：https 用 wss，http 用 ws
         val wsProtocol = if (com.todoapp.data.remote.RetrofitClient.getBaseUrl().startsWith("https")) "wss://" else "ws://"
         // 每次建连读取最新令牌：断线期间可能已刷新或重新登录，固定使用构造时的 token 会持续 401

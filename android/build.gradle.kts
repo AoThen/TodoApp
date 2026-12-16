@@ -115,7 +115,8 @@ android {
     }
 }
 
-// Room schema 导出：数据库迁移演进依赖导出的 JSON 做断言校验，随仓库提交
+// Room schema 导出目录：构建时（KSP）按此 location 落盘，默认不入库跟踪
+// （CI 构建产生，不做断言校验；迁移正确性由 @Database version 与 migrations 代码保证）
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }

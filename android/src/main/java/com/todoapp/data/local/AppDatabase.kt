@@ -181,6 +181,10 @@ interface ConflictDao {
     @Query("SELECT COUNT(*) FROM conflicts")
     suspend fun countConflicts(): Int
 
+    /** 按 (localId, serverId) 定位既有冲突记录：同步回执的去重键 */
+    @Query("SELECT * FROM conflicts WHERE localId = :localId AND serverId = :serverId LIMIT 1")
+    suspend fun getConflictByKey(localId: String, serverId: Long): Conflict?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConflict(conflict: Conflict): Long
 

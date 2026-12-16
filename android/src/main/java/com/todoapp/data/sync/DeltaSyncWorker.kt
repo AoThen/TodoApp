@@ -141,7 +141,16 @@ class DeltaSyncWorker(
                 }
             }
 
-            val request = SyncRequest(lastCursor, changes)
+            // 与服务端单批上限对齐：积压超过 500 条时只上传前 500 条，
+            // 其余滞留队列下轮继续（delta 在收到回执前不会被删除）
+            val uploadBatch = if (changes.size > MAX_SYNC_BATCH) {
+                android.util.Log.i("DeltaSyncWorker", "积压 ${changes.size} 条超上限，本轮仅上传前 $MAX_SYNC_BATCH 条")
+                changes.take(MAX_SYNC_BATCH)
+            } else {
+                changes
+            }
+
+            val request = SyncRequest(lastCursor, uploadBatch)
             val response = apiService.sync(request)
 
             val syncBody = response.body()
@@ -282,16 +291,21 @@ class DeltaSyncWorker(
                 }
 
                 for (conflict in syncResponse.conflicts) {
-                    database.conflictDao().insertConflict(
-                        com.todoapp.data.local.Conflict(
-                            localId = conflict.localId,
-                            serverId = conflict.serverId,
-                            reason = conflict.reason,
-                            options = conflict.options?.joinToString(",") ?: "",
-                            serverVersion = conflict.serverVersion ?: 0,
-                            createdAt = java.time.Instant.now().toString()
-                        )
+                    // 按 (localId, serverId) 去重：version_conflict 的 delta 滞留逐轮重放，
+                    // 不去重时同一冲突每轮同步都新增一行，conflicts 表无界增长
+                    val existing = database.conflictDao().getConflictByKey(conflict.localId, conflict.serverId)
+                    val record = com.todoapp.data.local.Conflict(
+                        localId = conflict.localId,
+                        serverId = conflict.serverId,
+                        reason = conflict.reason,
+                        options = conflict.options?.joinToString(",") ?: "",
+                        serverVersion = conflict.serverVersion ?: 0,
+                        createdAt = java.time.Instant.now().toString()
                     )
+                    if (existing != null) {
+                        database.conflictDao().deleteConflict(existing.id)
+                    }
+                    database.conflictDao().insertConflict(record)
                 }
 
                 // 记录服务端变更序列水位与最新版本号，供下一轮增量拉取使用
@@ -312,6 +326,11 @@ class DeltaSyncWorker(
             // 取消是 WorkManager 的正常协作信号（如用户登出/任务被替换），
             // 不能被当成同步失败重试，否则会与新的同步任务互相顶替
             throw e
+        } catch (e: com.todoapp.data.crypto.CryptoInterceptor.LocalCryptoException) {
+            // 本地加密故障（设备密钥损坏/不可用）：服务端退避重试无意义，
+            // 本地密钥状态不会自行恢复，标记终端失败并提示重新配对
+            android.util.Log.e("DeltaSyncWorker", "本地加密故障，需重新配对设备: ${e.message}")
+            Result.failure()
         } catch (e: Exception) {
             if (runAttemptCount < 3) {
                 Result.retry()
@@ -337,6 +356,9 @@ class DeltaSyncWorker(
 
     companion object {
         const val WORK_NAME = "DeltaSyncWorker"
+
+        /** 单轮同步上传上限：与服务端批量校验（500 条）对齐，防积压超限被整批拒绝 */
+        const val MAX_SYNC_BATCH = 500
 
         /** 手动同步专用唯一名：与周期任务分开入队，避免互相顶替 */
         const val MANUAL_WORK_NAME = "DeltaSyncWorker.manual"

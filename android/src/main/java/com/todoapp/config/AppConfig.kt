@@ -55,6 +55,10 @@ object AppConfig {
             .edit()
             .putString(KEY_BASE_URL, baseUrl)
             .apply()
+
+        // 网络层运行态统一由此处驱动：新调用点无需再并行调 RetrofitClient.setBaseUrl，
+        // 避免 AppConfig 已切换而网络层仍指向旧服务器的双状态漂移
+        com.todoapp.data.remote.RetrofitClient.setBaseUrl(baseUrl)
     }
 
     fun isFirstLaunch(context: Context): Boolean {

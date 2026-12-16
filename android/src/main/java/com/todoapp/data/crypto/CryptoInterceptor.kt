@@ -10,6 +10,17 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 
 class CryptoInterceptor private constructor(context: Context) : Interceptor {
 
+    /**
+     * 本地加密/解密故障：与"服务端 5xx"语义区分开。
+     * 网络层抛出后同步任务须按终端失败处理（本地密钥状态不会自行恢复，
+     * 指数退避重试无意义），引导用户重新配对设备获取新密钥。
+     *
+     * 契约：所有经 Retrofit 走本拦截器的调用方必须捕获该异常——仓库层已有的
+     * catch (e: Exception) 统一降级为领域失败可直接覆盖；同步 Worker 另行显式捕获
+     * 并标记终端失败（不退避）。未捕获穿透到协程边界将导致崩溃，新增调用点须注意。
+     */
+    class LocalCryptoException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
     private val keyStorage = KeyStorage
     private var encryptionKey: String? = null
     private val context: Context = context.applicationContext
@@ -61,7 +72,9 @@ class CryptoInterceptor private constructor(context: Context) : Interceptor {
 
                     return proceedWithDecryption(chain, newRequest, key)
                 } catch (e: Exception) {
-                    return createErrorResponse(chain, "Encryption failed: ${e.message}")
+                    // 本地加密故障上抛专用异常：不再伪造 500 响应，
+                    // 调用方据此区分"本机密钥故障"与"服务端错误"
+                    throw LocalCryptoException("Encryption failed", e)
                 }
             }
         }
@@ -120,7 +133,9 @@ class CryptoInterceptor private constructor(context: Context) : Interceptor {
                 .removeHeader("X-Encrypted")
                 .build()
         } catch (e: Exception) {
-            return createErrorResponse(chain, "Decryption failed: ${e.message}")
+            // 服务端响应解密失败：设备密钥与服务端包装密钥不一致（如误删本地密钥后重配新设备），
+            // 与加密路径同样上抛专用异常而非伪造 500
+            throw LocalCryptoException("Decryption failed", e)
         }
     }
 
