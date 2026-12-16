@@ -13,9 +13,9 @@ interface ConfirmDialogProps {
  * 视觉与既有 modal-overlay/modal-content 体系一致
  */
 const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, message, confirmText = '确定', onConfirm, onCancel }) => {
+  // 遮罩点击须阻断冒泡：嵌套在带 onClick={onClose} 的外层 modal-overlay 内时，
+  // 不阻断会连带关闭整个外层弹窗
   return (
-    {/* 遮罩点击须阻断冒泡：嵌套在带 onClick={onClose} 的外层 modal-overlay 内时，
-        不阻断会连带关闭整个外层弹窗 */}
     <div className="modal-overlay" onClick={e => { e.stopPropagation(); onCancel(); }}>
       <div className="modal-content" onClick={e => e.stopPropagation()}>
         <h3>{title}</h3>
