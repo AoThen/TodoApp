@@ -335,6 +335,22 @@ Docker 部署统一使用 [Docker 备份与恢复流程](DOCKER_DEPLOYMENT.md#�
 
 ---
 
+## 部署形态约束（单实例）
+
+本服务为**单实例部署**，以下约束不可违反：
+
+- **不得多副本水平扩展**：使用 SQLite（WAL 模式，单写者）。进程内状态均为单进程持有——登录尝试表、per-IP 限流表、admin 配置热更新的 `rtConfig` 内存副本。多副本将导致限流/锁定互相不一致、配置热更新分叉。如需扩展，须先迁移 PostgreSQL 并将限流/锁改为分布式实现。
+- **SQLite 写吞吐边界**：所有写事务串行执行，吞吐受磁盘 fsync 速率约束（已通过 WAL + `synchronous=NORMAL` + `busy_timeout` 调优）。突发批量写入排队延迟可达秒级；大规模写入场景须评估或迁移 PG。
+- **回滚要点**：回滚前先用 `.backup` 做一致性快照并验证 `PRAGMA integrity_check`（流程见上节）。Web 端 IndexedDB 已升至 DB_VERSION=2（新增 `by-server-id` 索引），**回滚 Web 代码时不得降版本号**，否则 v2 库无法用 v1 代码打开。更换 `DEVICE_KEY_KEK` 会使库内全部已包装设备密钥失效，全部设备须重新配对。
+
+### Web 设备密钥威胁模型（简述）
+
+- Web 端设备密钥（配对时由服务端下发包装）存储于 localStorage，仅用于实时消息（WebSocket）加密；Web 本身不做 HTTP 请求体加密（`X-Encrypted` 仅 Android 与 WS 通道）。
+- 服务端强制加密仅在带 body 的 `/sync` 与非 GET `/tasks` 生效（Android 通道）；Web 通道的密钥若被 XSS 读取，攻击面限于实时消息解密与冒充该设备连接 WS。
+- Web 密钥不可用时实时通道握手被拒（服务端 fail-closed），**不降级为明文**；`ENFORCE_WS_ENCRYPTION` 仅约束"声明 encryption=false"这一种情形，production 默认开启。
+
+---
+
 ## 生产环境检查清单
 
 部署到生产环境前，确保：

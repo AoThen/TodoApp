@@ -5,7 +5,7 @@ Delta Sync Flow (End-to-End MVP)
   - payload: object with fields to apply
   - client_version: int
 - Client submits POST /api/v1/sync with last_sync_at and changes
-- Server validates user identity via X-User-ID and/or JWT, applies changes to its true source of truth (server DB)
+- Server validates user identity via JWT only (Bearer access token; X-User-ID header was removed for security and is ignored if sent), applies changes to its true source of truth (server DB)
 - Server responds with:
   - server_changes: list of changes applied on server (id, server_version, updated_at, is_deleted, etc.)
   - client_changes: mapping of local_id -> server_id (and op) for local changes acknowledgement
