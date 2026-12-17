@@ -49,7 +49,10 @@ jobs:
           # 下不可用。ghcr 包名恒为小写的 owner/repo，直接用 github.repository 小写化。
           LOWER_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "LOWER_NAME=$LOWER_NAME" >> $GITHUB_ENV
-          echo "CONTAINER_NAME=$LOWER_NAME" >> $GITHUB_ENV
+          # GHCR 包名是不含 owner 的仓库段（TodoApp -> todoapp）；delete-package-versions
+          # 按此名查询包版本，传整串 owner/repo 会报 "Package not found"。
+          CONTAINER_NAME=$(echo "$LOWER_NAME" | cut -d'/' -f2)
+          echo "CONTAINER_NAME=$CONTAINER_NAME" >> $GITHUB_ENV
 
       - name: GitHub Container Registry
         uses: docker/login-action@v3
