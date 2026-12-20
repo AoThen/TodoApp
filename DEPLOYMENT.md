@@ -6,7 +6,7 @@
 ## 环境要求
 
 ### 后端 (Go)
-- Go 1.26.9 或更高版本（与 `go.mod` 的 `go 1.26.9` 对齐，含标准库安全修复；CI 按 go-version-file 自动取用）
+- Go 1.26.12 或更高版本（与 `go.mod` 的 `go 1.26.12` 对齐，含标准库安全修复；CI 按 go-version-file 自动取用）
 - GCC 编译器（用于 SQLite CGO 支持，`CGO_ENABLED=1` 静态编译）
 - SQLite3
 

@@ -63,7 +63,7 @@ TodoApp 是一个功能强大的跨平台任务管理应用，支持离线优先
 ## 快速开始
 
 ### 环境要求
-- Go 1.26.9+
+- Go 1.26.12+
 - Node.js 22+
 - Android Studio (Android 开发)
 - GCC (SQLite 需要)
@@ -247,7 +247,7 @@ todoapp/
 ## 技术栈
 
 ### 后端
-- Go 1.26.9+
+- Go 1.26.12+
 - SQLite3 (WAL 模式)
 - Gorilla Mux (路由)
 - golang-jwt (JWT 认证)
