@@ -1,20 +1,23 @@
 # 部署和运行指南
 
+> 本指南与实际实现保持同步：后端为多阶段 Dockerfile + 非 root 容器，前端为 Vite 构建，
+> Android 服务端地址由 Gradle 构建参数注入。Docker 部署细节另见 `DOCKER_DEPLOYMENT.md`。
+
 ## 环境要求
 
 ### 后端 (Go)
-- Go 1.19 或更高版本
-- GCC 编译器（用于 SQLite CGO 支持）
+- Go 1.26 或更高版本（与 `go.mod` 的 `go 1.26.0` 对齐；CI 按 go-version-file 自动取用）
+- GCC 编译器（用于 SQLite CGO 支持，`CGO_ENABLED=1` 静态编译）
 - SQLite3
 
 ### 前端 (React/TypeScript)
-- Node.js 18 或更高版本
-- npm 或 yarn
+- Node.js 22（与 CI 的 `setup-node` 一致）
+- npm（构建使用 `npm ci`，依赖锁定于 `web/package-lock.json`）
 
 ### Android
 - Android Studio 或 Android SDK
 - JDK 17
-- Gradle
+- Gradle（仓库自带 wrapper）
 
 ---
 
@@ -26,9 +29,10 @@
 # 复制环境变量模板
 cp .env.example .env
 
-# 编辑 .env 文件，必须设置 JWT_SECRET
-# 使用以下命令生成安全的随机密钥：
-openssl rand -hex 32
+# 编辑 .env 文件，必须设置：
+# JWT_SECRET：openssl rand -hex 32 生成（32 字节十六进制）
+# DEVICE_KEY_KEK：openssl rand -hex 32 生成（64 位 hex，与 JWT_SECRET 必须独立）
+# INITIAL_ADMIN_EMAIL / INITIAL_ADMIN_PASSWORD：生产首启必须提供（密码 ≥16 字节且通过强度校验）
 ```
 
 ### 2. 后端部署
@@ -40,108 +44,119 @@ sudo apt-get update
 sudo apt-get install gcc
 
 # 设置环境变量
-export JWT_SECRET="your-secure-secret-here"
+export JWT_SECRET="<openssl rand -hex 32>"
+export DEVICE_KEY_KEK="<openssl rand -hex 32>"
 export ENVIRONMENT=development
 
 # 运行开发服务器
 go run main.go
 
-# 或构建后运行
-CGO_ENABLED=1 go build -o todoapp-server .
+# 或构建后运行（启用 FTS5 全文搜索构建标签）
+CGO_ENABLED=1 go build -tags sqlite_fts5 -o todoapp-server .
 ./todoapp-server
 ```
 
 #### macOS
 ```bash
 # macOS 通常已包含 GCC
-export JWT_SECRET="your-secure-secret-here"
+export JWT_SECRET="<openssl rand -hex 32>"
+export DEVICE_KEY_KEK="<openssl rand -hex 32>"
 export ENVIRONMENT=development
 
 go run main.go
 ```
 
-#### 生产部署
-```bash
-# 构建生产版本
-CGO_ENABLED=1 go build -ldflags="-s -w" -o todoapp-server .
+#### 生产部署（systemd）
 
-# 使用 systemd 管理（推荐）
-sudo cp todoapp.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable todoapp
-sudo systemctl start todoapp
+仓库不附带 service 文件；按下面模板自行创建 `/etc/systemd/system/todoapp.service`
+（二进制需按上面的构建方式编译，数据文件放在可写目录并预先 `chown` 给运行用户）。
+密钥等敏感项写进独立环境文件 `/etc/todoapp/todoapp.env`（权限 600）。
+注意 systemd 的 `EnvironmentFile` 不支持行尾注释，注释必须独占一行：
+
+```ini
+[Unit]
+Description=TodoApp Server
+After=network.target
+
+[Service]
+Type=simple
+User=todoapp
+WorkingDirectory=/opt/todoapp
+ExecStart=/opt/todoapp/todoapp-server
+Environment=ENVIRONMENT=production
+Environment=SERVER_URL=https://todo.example.com
+Environment=WS_ALLOWED_ORIGINS=https://todo.example.com
+# 必须置于 TLS 反代（nginx/caddy）之后：填写受信代理地址段（示例为本机回环）
+Environment=TRUSTED_PROXY_CIDRS=127.0.0.1/32
+# 密钥等敏感项（JWT_SECRET / DEVICE_KEY_KEK / INITIAL_ADMIN_*）写入独立环境文件
+EnvironmentFile=/etc/todoapp/todoapp.env
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
 ```
+
+生产模式约束（`ENVIRONMENT=production` 时由代码校验，缺失或不合规即启动失败）：
+`JWT_SECRET`、`DEVICE_KEY_KEK`、`SERVER_URL`（对外 https 地址）、`WS_ALLOWED_ORIGINS`；
+`INITIAL_ADMIN_EMAIL/INITIAL_ADMIN_PASSWORD` 仅空库首次启动创建管理员时必须。
+`ENVIRONMENT` 未设置时默认按 `development` 运行（不启用生产校验，不可直接上线）。
+生产模式还要求请求经 TLS 或受信代理（`TRUSTED_PROXY_CIDRS` 且带 `X-Forwarded-Proto: https`），
+直接裸跑 `:8080` 对外会返回 426。
 
 #### Docker 部署
-```dockerfile
-# Dockerfile
-FROM golang:1.21-alpine AS builder
-RUN apk add --no-cache gcc musl-dev
-WORKDIR /app
-COPY . .
-RUN CGO_ENABLED=1 go build -o todoapp-server .
 
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates
-WORKDIR /root/
-COPY --from=builder /app/todoapp-server .
-EXPOSE 8080
-CMD ["./todoapp-server"]
+仓库自带多阶段 `Dockerfile`（前端 Vite 构建 + Go 静态编译 + 非 root 运行 + 健康检查），
+以及 `docker-compose.yml`（含可选 nginx 反代 profile）。CI 还会把通过全部门禁的构建发布为
+GHCR 镜像 `ghcr.io/<owner>/todoapp:latest` 与不可变版本 tag `sha-<7位短SHA>`，
+可直接拉取发布版部署：
+
+```bash
+# 方式一：使用 CI 发布的 GHCR 镜像（事故时可用 sha- 版本 tag 回滚）
+docker login ghcr.io
+docker pull ghcr.io/<your-owner>/todoapp:sha-<commit短SHA>
+
+# 方式二：本地构建
+docker build -t todoapp:local .
 ```
 
+环境变量按 `.env.docker` 模板配置（`JWT_SECRET`、`DEVICE_KEY_KEK`、`SERVER_URL`、
+`WS_ALLOWED_ORIGINS`、`INITIAL_ADMIN_*` 等必填项），详见 `DOCKER_DEPLOYMENT.md`。
+数据卷 `todoapp-data` 持久化 SQLite 数据库，备份/恢复流程见 `DOCKER_DEPLOYMENT.md#备份数据库`。
+
 ### 3. 前端部署
+
+前端为 Vite 项目（非 CRA）。
 
 #### 开发环境
 ```bash
 cd web
 
-# 安装依赖
-npm install
+# 安装依赖（锁定文件）
+npm ci
 
-# 设置 API URL（可选）
-echo "REACT_APP_API_URL=http://localhost:8080/api/v1" > .env
+# 设置 API 基址（可选，缺省为同源相对路径 /api/v1，经反代部署时保持默认即可）
+echo "VITE_API_URL=http://localhost:8080/api/v1" > .env.local
 
-# 启动开发服务器
-npm start
+# 启动开发服务器（端口 3000，见 web/vite.config.ts）
+npm run dev
 ```
 
 #### 生产构建
 ```bash
 cd web
-
-# 安装依赖（包括分析工具）
-npm install
-npm install --save-dev source-map-explorer
-
-# 构建
-npm run build
-
-# 分析包大小
-npm run analyze
+npm ci
+npm run build        # 产物在 web/build（Vite outDir 配置），无 sourcemap
 ```
+
+Docker 构建在 `frontend-builder` 阶段自动执行 `npm run build` 并把产物打进镜像；
+`STATIC_DIR` 环境变量可改静态目录（缺省 `web/build`）。
 
 #### 部署到 Nginx
-```nginx
-server {
-    listen 80;
-    server_name todoapp.example.com;
-
-    root /var/www/todoapp/build;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # API 反向代理
-    location /api/ {
-        proxy_pass http://localhost:8080/api/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    }
-}
-```
+仓库 `nginx.conf` 已提供完整反代配置（443 TLS + 80 跳转 + WebSocket 升级 + 安全头），
+compose 中以 `--profile with-nginx` 启用：`/`、`/api/`、`/ws` 均反代至后端 8080
+（静态资源与 SPA 回退由后端 `serveStaticHandler` 提供）。若自行托管静态资源，
+需在你的 nginx 配置 `location / { try_files $uri $uri/ /index.html; }`，
+并把 `/api/` 代理至后端。
 
 ### 4. Android 部署
 
@@ -152,7 +167,7 @@ cd android
 # 连接设备或启动模拟器
 adb devices
 
-# 安装调试版本
+# 安装调试版本（模拟器访问宿主后端：默认 BuildConfig.SERVER_URL=http://10.0.2.2:8080/api/v1/）
 ./gradlew installDebug
 
 # 查看日志
@@ -160,18 +175,18 @@ adb logcat | grep todoapp
 ```
 
 #### 生产构建
+
+服务端地址在**构建期**经 BuildConfig 注入，不在代码里改 BASE_URL：
+
 ```bash
 cd android
 
-# 构建 Release APK
-./gradlew assembleRelease
-
-# 生成的 APK 位置
-ls -lh app/build/outputs/apk/release/
-
-# 生成签名 APK（如果已配置）
-./gradlew assembleRelease
+# 指定生产服务端地址构建 Release APK
+./gradlew assembleRelease -PSERVER_URL="https://your-host/api/v1/" -PrequireReleaseSigning=true
 ```
+
+签名密钥经 `keystore.properties`（gitignore 排除）配置；CI 的 release 流水线
+（`.github/workflows/app.yml`）用仓库 Secrets 注入签名材料并附模拟器冒烟测试。
 
 ---
 
@@ -193,22 +208,31 @@ export SERVER_PORT=3000
 ```
 
 #### 安全设置
-- `JWT_SECRET`: 必须，至少 32 字符
+- `JWT_SECRET`: 必须，`openssl rand -hex 32` 生成（32 字节十六进制，与 DEVICE_KEY_KEK 独立）
+- `DEVICE_KEY_KEK`: 必须，设备密钥库内封装包装密钥（64 位 hex，仅服务端持有）
+- `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD`: 生产首启必须（密码 ≥16 字节）
+- `SERVER_URL`: 生产必须，对外 https 地址（写入配对二维码）
+- `WS_ALLOWED_ORIGINS`: 生产必须，WebSocket 前端域名白名单（逗号分隔）
 - `ENVIRONMENT`: development 或 production
+- `TRUSTED_PROXY_CIDRS`: 经反代部署时必填，受信代理 IP 段（否则登录限流按代理 IP 计数失效）
+- `ALLOWED_ORIGINS`: 可选，CORS 来源白名单（同源反代部署可省略）
 - `MAX_LOGIN_ATTEMPTS`: 最大登录尝试次数（默认 5）
 - `LOGIN_ATTEMPT_WINDOW`: 尝试窗口期（默认 15m）
+- `LOCKOUT_DURATION`: 账户锁定时长（默认 30m）
 - `RATE_LIMIT_PER_MINUTE`: 每IP每分钟请求限流（默认 600）
 
 ### 前端配置
 
 #### API 端点
 ```bash
-# web/.env
-REACT_APP_API_URL=http://localhost:8080/api/v1
+# web/.env.local（Vite 约定，.env 亦可）
+VITE_API_URL=http://localhost:8080/api/v1
 ```
 
+缺省为同源相对路径 `/api/v1`；经 nginx 反代部署时保持默认即可。
+
 #### 超时设置
-默认 30 秒。可在 `api.ts` 中修改：
+默认 30 秒。可在 `web/src/services/api.ts` 中修改：
 ```typescript
 const REQUEST_TIMEOUT = 30000;
 ```
@@ -216,14 +240,18 @@ const REQUEST_TIMEOUT = 30000;
 ### Android 配置
 
 #### API 端点
-修改 `RetrofitClient.kt`:
-```kotlin
-private const val BASE_URL = "http://10.0.2.2:8080/api/v1/"
-// 生产环境使用真实 IP
+服务端地址经 Gradle 构建参数注入 `BuildConfig.SERVER_URL`（`android/build.gradle.kts`）：
+
+```bash
+./gradlew assembleRelease -PSERVER_URL="https://your-host/api/v1/"
 ```
 
+缺省值为 `http://10.0.2.2:8080/api/v1/`（模拟器访问宿主）；release 构建经
+`-PrequireReleaseSigning=true` 强制 https 地址与签名配置校验。
+
 #### 网络安全
-`network_security_config.xml` 中配置：
+`network_security_config.xml` 中仅开发域名（`10.0.2.2`/`localhost`）允许明文流量，
+生产构建走系统 CA 校验（注：配置内注释所称"证书固定"未实现 pinning，勿据此做安全评估）：
 ```xml
 <domain-config cleartextTrafficPermitted="true">
     <domain includeSubdomains="true">localhost</domain>
@@ -270,10 +298,10 @@ A: 检查：
 
 **Q: 构建失败**
 
-A: 清除缓存重试：
+A: 清除依赖目录与构建缓存后按锁定文件重装：
 ```bash
-rm -rf node_modules package-lock.json
-npm install
+rm -rf node_modules dist
+npm ci
 npm run build
 ```
 
@@ -356,18 +384,20 @@ Docker 部署统一使用 [Docker 备份与恢复流程](DOCKER_DEPLOYMENT.md#�
 部署到生产环境前，确保：
 
 - [ ] 设置 `ENVIRONMENT=production`
-- [ ] 配置强 `JWT_SECRET`（使用 `openssl rand -hex 32` 生成）
-- [ ] 启用 HTTPS/TLS
-- [ ] 使用强数据库密码（如使用 PostgreSQL）
+- [ ] 配置 `JWT_SECRET`（`openssl rand -hex 32`）与独立的 `DEVICE_KEY_KEK`（同为 64 位 hex）
+- [ ] 配置 `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD`（密码 ≥16 字节且通过强度校验）
+- [ ] 配置 `SERVER_URL`（对外 https 域名）与 `WS_ALLOWED_ORIGINS`（前端域名白名单）
+- [ ] 经反代部署时配置 `TRUSTED_PROXY_CIDRS` 为代理内网地址段（否则限流按同一 IP 计数，互相锁死）
+- [ ] 启用 HTTPS/TLS（nginx 反代或等价 TLS 终结层）
+- [ ] 使用强数据库密钥（上述两项密钥）；数据库文件权限 600
 - [ ] 配置防火墙规则
 - [ ] 设置日志轮转
-- [ ] 配置 CORS 只允许生产域名
-- [ ] 启用监控和警报
-- [ ] 实施备份策略
-- [ ] 配置 DDoS 保护
-- [ ] 运行所有测试
+- [ ] 实施备份策略（`make db-backup` 一致性快照 + 定期演练恢复，建议加 cron 调度）
+- [ ] **保持单实例部署**（限流/登录计数/热配置均为进程内状态，多副本会使防护分叉；
+      见"部署形态约束"）
+- [ ] 使用 GHCR 版本 tag（`sha-` 前缀）部署，保留回滚能力
+- [ ] 运行所有测试（CI 门禁）
 - [ ] 进行安全审计
-- [ ] 配置速率限制（已在代码中实现）
 
 ---
 
@@ -433,4 +463,4 @@ Docker 部署统一使用 [Docker 备份与恢复流程](DOCKER_DEPLOYMENT.md#�
 
 ---
 
-**最后更新**: 2026-01-30
+**最后更新**: 2026-12-20

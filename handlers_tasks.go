@@ -26,16 +26,18 @@ import (
 
 func handleTasks(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		// 从上下文获取用户 ID
+		// 从上下文获取用户 ID（与 POST 一致：缺失或非法直接 401，
+		// 不再静默按 userID=0 查空列表返回 200）
 		userIDStr := getUserIDFromContext(r.Context())
-		userID := 0
-		if userIDStr != "" {
-			var err error
-			userID, err = strconv.Atoi(userIDStr)
-			if err != nil {
-				log.Printf("转换用户ID错误: %v", err)
-				userID = 0
-			}
+		if userIDStr == "" {
+			response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+			return
+		}
+		userID, err := strconv.Atoi(userIDStr)
+		if err != nil {
+			log.Printf("转换用户ID错误: %v", err)
+			response.ErrorResponse(w, "用户ID无效", http.StatusUnauthorized)
+			return
 		}
 
 		// 解析分页参数
@@ -90,6 +92,10 @@ func handleTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		if !validator.IsValidTaskTitle(t.Title) {
 			response.ErrorResponse(w, "标题长度需在1-200字符之间", http.StatusBadRequest)
+			return
+		}
+		if !validator.IsValidTaskDescription(t.Description) {
+			response.ErrorResponse(w, "任务描述长度不能超过5000字符", http.StatusBadRequest)
 			return
 		}
 		if t.Status != "" && !isValidTaskStatus(t.Status) {
@@ -210,8 +216,8 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 字段级校验：与 POST 一致，拒绝枚举越界的 status/priority 与超长标题，防止脏数据入库
-		if msg := validateTaskFields(title, status, priority, dueAt); msg != "" {
+		// 字段级校验：与 POST 一致，拒绝枚举越界的 status/priority 与超长标题/描述，防止脏数据入库
+		if msg := validateTaskFields(title, description, status, priority, dueAt); msg != "" {
 			response.ErrorResponse(w, msg, http.StatusBadRequest)
 			return
 		}
@@ -444,8 +450,6 @@ func recordConflict(localID string, serverID int64, reason string, userID int) {
 	}
 }
 
-// randomString 生成随机字符串（用于local_id冲突处理）
-
 func isValidTaskStatus(s string) bool {
 	switch s {
 	case "todo", "in_progress", "done", "archived":
@@ -462,11 +466,14 @@ func isValidTaskPriority(s string) bool {
 	return false
 }
 
-// validateTaskFields 校验任务写入路径（REST PATCH / delta sync）可显式携带的字段。
+// validateTaskFields 校验任务写入路径（REST PATCH / delta sync / 导入）可显式携带的字段。
 // 空串视为"未携带"跳过；返回非空错误消息表示校验失败
-func validateTaskFields(title, status, priority, dueAt string) string {
+func validateTaskFields(title, description, status, priority, dueAt string) string {
 	if title != "" && !validator.IsValidTaskTitle(title) {
 		return "标题长度需在1-200字符之间"
+	}
+	if description != "" && !validator.IsValidTaskDescription(description) {
+		return "任务描述长度不能超过5000字符"
 	}
 	if status != "" && !isValidTaskStatus(status) {
 		return "任务状态无效"

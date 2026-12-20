@@ -14,7 +14,7 @@
 ### 2.1 前置条件
 
 - 真机：Android 8.0（API 26）及以上，arm64，USB 调试已开启（或 Android 11+ 无线调试）。
-- 电脑：Go 1.20+、Node.js 18+、JDK 17、Android SDK（adb 可用）。
+- 电脑：Go 1.26+、Node.js 22+、JDK 17、Android SDK（adb 可用）。
 - 账号：后端首次启动需创建管理员（`INITIAL_ADMIN_EMAIL/PASSWORD`）。
 
 ### 2.2 后端启动
@@ -32,7 +32,7 @@ go run .   # 默认监听 8080
 
 ```bash
 cd web
-npm install && npm start   # 默认 http://localhost:3000，后端地址取自 VITE_API_URL
+npm ci && npm run dev   # 默认 http://localhost:3000，后端地址取自 VITE_API_URL
 ```
 
 ### 2.4 构建与安装 App（关键）

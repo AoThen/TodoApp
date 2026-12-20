@@ -3,25 +3,18 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"log"
+	"fmt"
 	"strconv"
-	"time"
 )
 
-// randomString 生成密码学安全的随机字符串（hex 编码），用于 local_id 冲突副本后缀
-func randomString(length int) string {
+// randomString 生成密码学安全的随机字符串（hex 编码），用于 local_id 冲突副本后缀。
+// 随机源失败直接返回错误，不降级为可预测的时间戳源
+func randomString(length int) (string, error) {
 	b := make([]byte, (length+1)/2)
 	if _, err := rand.Read(b); err != nil {
-		// crypto/rand 极少失败；降级为时间戳源，保证功能不中断
-		log.Printf("生成随机数失败，降级为时间戳源: %v", err)
-		const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
-		out := make([]byte, length)
-		for i := range out {
-			out[i] = charset[time.Now().UnixNano()%int64(len(charset))]
-		}
-		return string(out)
+		return "", fmt.Errorf("生成随机数失败: %w", err)
 	}
-	return hex.EncodeToString(b)[:length]
+	return hex.EncodeToString(b)[:length], nil
 }
 
 // ============ Admin Handlers ============

@@ -26,14 +26,14 @@ func IsValidRecurrenceRule(rule string) bool {
 	return false
 }
 
-// newUUID 生成 32 位 hex 随机串（项目未引入 uuid 库，crypto/rand 足够）
-func newUUID() string {
+// newUUID 生成 32 位 hex 随机串（项目未引入 uuid 库，crypto/rand 足够）。
+// 随机源失败直接返回错误，不降级为可预测的时间戳源
+func newUUID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		// crypto/rand 失败极为罕见，退回时间戳保证可用性
-		return fmt.Sprintf("s%d", time.Now().UnixNano())
+		return "", fmt.Errorf("生成随机标识失败: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 // NextOccurrence 按规则计算 base（含）之后的下一次日期（UTC 零点）。
@@ -101,7 +101,10 @@ func EnsureRecurrenceSeriesID(q DBTX, userID int, taskID int64) (string, error) 
 	if !IsValidRecurrenceRule(rule) || series != "" {
 		return series, nil
 	}
-	series = newUUID()
+	series, err = newUUID()
+	if err != nil {
+		return "", err
+	}
 	seq, err := AllocChangeSeq(q, userID)
 	if err != nil {
 		return "", err
@@ -116,7 +119,7 @@ func EnsureRecurrenceSeriesID(q DBTX, userID int, taskID int64) (string, error) 
 }
 
 // NewSeriesID 生成新的循环系列 ID（供插入路径在写入前预生成）
-func NewSeriesID() string { return newUUID() }
+func NewSeriesID() (string, error) { return newUUID() }
 
 // MaterializeNextIfRecurring 独立事务版物化入口（REST PATCH 等非同步事务路径使用）
 func MaterializeNextIfRecurring(userID int, taskID int64) error {
@@ -175,7 +178,10 @@ func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 
 	// 系列缺失（如历史数据/导入数据）时补齐并回写当前任务，保证后续链条一致
 	if series == "" {
-		series = newUUID()
+		series, err = newUUID()
+		if err != nil {
+			return err
+		}
 		seriesSeq, seqErr := AllocChangeSeq(tx, userID)
 		if seqErr != nil {
 			return seqErr
@@ -210,8 +216,8 @@ func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 	}
 	if _, err := tx.Exec(`
 		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority,
-			due_at, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id, change_seq)
-		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, ?, ?, ?, 0, ?, ?, ?)
+			due_at, is_deleted, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id, change_seq)
+		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)
 	`, userID, nextLocalID, title, description, priority, nextDue, now, now, now, rule, series, insertSeq); err != nil {
 		return err
 	}

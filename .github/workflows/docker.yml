@@ -40,7 +40,7 @@ jobs:
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
-          retain_days: 0
+          retain_days: 30
           keep_minimum_runs: 3
 
       - name: Set Vars
@@ -53,6 +53,9 @@ jobs:
           # 按此名查询包版本，传整串 owner/repo 会报 "Package not found"。
           CONTAINER_NAME=$(echo "$LOWER_NAME" | cut -d'/' -f2)
           echo "CONTAINER_NAME=$CONTAINER_NAME" >> $GITHUB_ENV
+          # 与构建所用提交一致的短 SHA tag：不可变版本镜像，事故时回滚到上一版
+          SHA_TAG=$(echo "${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}" | cut -c1-7)
+          echo "SHA_TAG=$SHA_TAG" >> $GITHUB_ENV
 
       - name: GitHub Container Registry
         uses: docker/login-action@v3
@@ -77,11 +80,14 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ env.LOWER_NAME }}:latest
+            ghcr.io/${{ env.LOWER_NAME }}:sha-${{ env.SHA_TAG }}
 
+      # 保留最近 5 个版本化镜像（含 latest 与 sha tag），滚动清理更旧版本：
+      # 保证事故时至少能回滚到近几版；delete-only-untagged 关闭，否则
+      # sha tag 版本永不参与清理会无限堆积
       - uses: actions/delete-package-versions@v5
         with: 
           package-name: ${{ env.CONTAINER_NAME }}
           package-type: 'container'
-          min-versions-to-keep: 2
-          delete-only-untagged-versions: 'true'
-        
+          min-versions-to-keep: 5
+          delete-only-untagged-versions: 'false'

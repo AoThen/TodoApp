@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -338,18 +339,20 @@ func TestUpdateTaskFullEmptyBumpsVersion(t *testing.T) {
 	}
 }
 
-// TestRecordFailedLoginDoesNotExtendActiveLock 锁定期间不得延长锁定时间（防锁定 DoS），
-// 锁定过期后才重新武装
+// TestRecordFailedLoginDoesNotExtendActiveLock 锁定期间不得延长锁定时间（防锁定 DoS）；
+// 锁定过期后计数清零，必须重新累积满 maxAttempts 次失败才再次武装锁定
+// （防过期后 1 次失败即无限续锁）
 func TestRecordFailedLoginDoesNotExtendActiveLock(t *testing.T) {
 	setupTestDB(t)
 	uid := createTestUser(t, "lock-dod@test.com", "user")
 
-	readLockUntil := func() string {
+	readState := func() (string, int) {
 		var v sql.NullString
-		if err := DB.QueryRow("SELECT locked_until FROM users WHERE id=?", uid).Scan(&v); err != nil {
-			t.Fatalf("读取 locked_until 失败: %v", err)
+		var attempts int
+		if err := DB.QueryRow("SELECT locked_until, COALESCE(failed_attempts,0) FROM users WHERE id=?", uid).Scan(&v, &attempts); err != nil {
+			t.Fatalf("读取锁定状态失败: %v", err)
 		}
-		return v.String
+		return v.String, attempts
 	}
 
 	// 场景1：账户已处于活跃锁定（locked_until 为未来时间）：失败尝试不得延长
@@ -357,16 +360,89 @@ func TestRecordFailedLoginDoesNotExtendActiveLock(t *testing.T) {
 	if err := RecordFailedLogin("lock-dod@test.com", 5, 30*time.Minute); err != nil {
 		t.Fatalf("RecordFailedLogin 失败: %v", err)
 	}
-	if got := readLockUntil(); !strings.Contains(got, "2099") {
+	if got, _ := readState(); !strings.Contains(got, "2099") {
 		t.Errorf("活跃锁定不应被延长, locked_until = %q", got)
 	}
 
-	// 场景2：锁定已过期（locked_until 为过去时间）：失败尝试应重新武装锁定
+	// 场景2：锁定已过期：清零重计，单次失败不得立即续锁
 	_, _ = DB.Exec("UPDATE users SET failed_attempts = 5, locked_until = '2000-01-01 00:00:00' WHERE id=?", uid)
 	if err := RecordFailedLogin("lock-dod@test.com", 5, 30*time.Minute); err != nil {
 		t.Fatalf("RecordFailedLogin 失败: %v", err)
 	}
-	if got := readLockUntil(); strings.Contains(got, "2000") || got == "" {
-		t.Errorf("锁定过期后应重新武装, locked_until = %q", got)
+	if got, attempts := readState(); got != "" || attempts != 1 {
+		t.Errorf("锁定过期后单次失败应清零重计而非立即续锁, locked_until=%q attempts=%d", got, attempts)
+	}
+
+	// 场景3：过期后再累积满 maxAttempts 次失败才重新武装锁定
+	for i := 0; i < 4; i++ {
+		if err := RecordFailedLogin("lock-dod@test.com", 5, 30*time.Minute); err != nil {
+			t.Fatalf("RecordFailedLogin 失败: %v", err)
+		}
+	}
+	if got, attempts := readState(); got == "" || attempts != 5 {
+		t.Errorf("重新累积满阈值后应再次武装锁定, locked_until=%q attempts=%d", got, attempts)
+	}
+}
+
+// TestBatchDeleteAssignsUniqueChangeSeq 验证批量软删除为每条任务分配独立变更序列，
+// 避免共享序列在分页拉取（change_seq > cursor）跨页边界时漏下发
+func TestBatchDeleteAssignsUniqueChangeSeq(t *testing.T) {
+	setupTestDB(t)
+	uid := createTestUser(t, "batch-seq@example.com", "user")
+	t1, err := CreateTask(int(uid), "bd-1", "任务1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := CreateTask(int(uid), "bd-2", "任务2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BatchDeleteTasks(int(uid), []int64{t1, t2}); err != nil {
+		t.Fatalf("批量删除失败: %v", err)
+	}
+	var distinct, total int
+	if err := DB.QueryRow("SELECT COUNT(DISTINCT change_seq), COUNT(*) FROM tasks WHERE user_id = ? AND is_deleted = 1", uid).Scan(&distinct, &total); err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || distinct != 2 {
+		t.Fatalf("批量删除任务应各有独立 change_seq，got total=%d distinct=%d", total, distinct)
+	}
+}
+
+// TestGetTasksChangedSinceSeqPagination 验证超过单页上限的增量拉取：
+// 首批发满（hasMore=true）且批头序列推进，续拉拿到余量且无更多
+func TestGetTasksChangedSinceSeqPagination(t *testing.T) {
+	setupTestDB(t)
+	uid := int(createTestUser(t, "page-test@example.com", "user"))
+	now := time.Now().UTC()
+	tx, err := DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < SyncFetchPageLimit+5; i++ {
+		seq, err := AllocChangeSeq(tx, uid)
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(
+			"INSERT INTO tasks (user_id, local_id, server_version, title, status, is_deleted, created_at, updated_at, last_modified, change_seq) VALUES (?, ?, 1, ?, 'todo', 0, ?, ?, ?, ?)",
+			uid, fmt.Sprintf("page-%d", i), "task", now, now, now, seq,
+		); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	first, batchMax, hasMore, err := GetTasksChangedSinceSeq(DB, uid, 0)
+	if err != nil || !hasMore || len(first) != SyncFetchPageLimit || batchMax != int64(SyncFetchPageLimit) {
+		t.Fatalf("首批应满页且 hasMore=true, len=%d batchMax=%d hasMore=%v err=%v", len(first), batchMax, hasMore, err)
+	}
+	rest, _, hasMore2, err := GetTasksChangedSinceSeq(DB, uid, batchMax)
+	if err != nil || hasMore2 || len(rest) != 5 {
+		t.Fatalf("续拉应返回余量 5 条且无更多, len=%d hasMore=%v err=%v", len(rest), hasMore2, err)
 	}
 }

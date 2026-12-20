@@ -383,8 +383,8 @@ func TestGetTasksChangedSinceIncludesNewFields(t *testing.T) {
 		t.Fatalf("提交事务失败: %v", err)
 	}
 
-	changed, err := GetTasksChangedSinceSeq(DB, userID, 0)
-	if err != nil {
+	changed, _, hasMore, err := GetTasksChangedSinceSeq(DB, userID, 0)
+	if err != nil || hasMore {
 		t.Fatalf("增量查询失败: %v", err)
 	}
 	if len(changed) != 1 {

@@ -29,7 +29,7 @@ cd todoapp
 
 ### 3. 启动与检查
 
-生产使用 `make deploy`（需要 Docker Compose v2），它只发布 Nginx 的 `443`，不发布 HTTP 的 `80` 或 Go 的 `8080`。通过实际域名访问应用，并用 `https://你的域名/health` 检查 Nginx 到数据库的就绪链路。证书续签后执行 `docker compose --profile with-nginx exec nginx nginx -s reload`，并验证新证书已生效。
+生产使用 `make deploy`（需要 Docker Compose v2），它发布 Nginx 的 `443`（TLS）与 `80`（仅用于 301 跳转 HTTPS），Go 的 `8080` 不直接对外。通过实际域名访问应用，并用 `https://你的域名/health` 检查 Nginx 到数据库的就绪链路。证书续签后执行 `docker compose --profile with-nginx exec nginx nginx -s reload`，并验证新证书已生效。
 
 本机开发使用 `make run` 或 `make dev`，HTTP 只绑定 `127.0.0.1:8080`。开发项目使用独立的数据卷；用 `make DEV=1 logs`、`make DEV=1 stop` 管理开发容器。不要将开发配置用于生产。
 
@@ -118,16 +118,16 @@ Dockerfile 使用多阶段构建来最小化最终镜像体积：
 #### 阶段 1: 前端构建器
 - 使用 `node:22-alpine` 基础镜像
 - 用 `npm ci`（锁定文件）安装依赖并构建 React 应用
-- 输出：`/app/web/build` 目录
+- 输出：`/app/build` 目录（最终阶段复制到镜像内 `/app/web/build`）
 
 #### 阶段 2: 后端构建器
-- 使用 `golang:1.23-bookworm` 基础镜像
+- 使用 `golang:1.26-bookworm` 基础镜像
 - 安装 GCC 和 SQLite 开发库
 - 编译 Go 应用（静态链接）
 - 输出：`todoapp-server` 可执行文件
 
 #### 阶段 3: 最终镜像
-- 使用 `alpine:3.19` 基础镜像（~5MB）
+- 使用 `alpine:3.21` 基础镜像（~5MB；3.19 已 EOL，勿降回）
 - 只包含运行时依赖
 - 复制前端和后端产物
 - 最终镜像大小：~50MB
@@ -167,7 +167,12 @@ Dockerfile 使用多阶段构建来最小化最终镜像体积：
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
-| `JWT_SECRET` | JWT 签名密钥 | `openssl rand -hex 32` |
+| `JWT_SECRET` | JWT 签名密钥（32 字节随机 hex） | `openssl rand -hex 32` |
+| `DEVICE_KEY_KEK` | 设备密钥库内包装密钥（独立的 64 位 hex） | `openssl rand -hex 32` |
+| `SERVER_URL` | 对外 https 地址（写入配对二维码） | `https://todo.example.com` |
+| `WS_ALLOWED_ORIGINS` | WebSocket 前端域名白名单（逗号分隔） | `https://todo.example.com` |
+| `INITIAL_ADMIN_EMAIL` | 初始管理员邮箱（仅空库首次启动生效） | `admin@example.com` |
+| `INITIAL_ADMIN_PASSWORD` | 初始管理员密码（仅首启；≥16 字节且需通过强度校验） | `<强密码>` |
 
 ### 可选变量
 
@@ -177,8 +182,11 @@ Dockerfile 使用多阶段构建来最小化最终镜像体积：
 | `SERVER_PORT` | 服务器端口 | `8080` |
 | `DATABASE_URL` | 数据库路径 | `/app/data/todoapp.db` |
 | `TZ` | 时区 | `Asia/Shanghai` |
+| `ALLOWED_ORIGINS` | CORS 来源白名单（同源反代部署可留空） | 空 |
+| `TRUSTED_PROXY_CIDRS` | 受信代理 IP 段（compose 中由 `TODOAPP_PROXY_IP` 推导） | nginx 固定内网 IP/32 |
 | `MAX_LOGIN_ATTEMPTS` | 最大登录尝试 | `5` |
 | `LOGIN_ATTEMPT_WINDOW` | 尝试窗口期 | `15m` |
+| `LOCKOUT_DURATION` | 账户锁定时长 | `30m` |
 | `ACCESS_TOKEN_DURATION` | 访问令牌有效期 | `15m` |
 | `REFRESH_TOKEN_DURATION` | 刷新令牌有效期 | `168h` |
 | `RATE_LIMIT_PER_MINUTE` | 每IP每分钟请求限流 | `600` |
@@ -236,7 +244,7 @@ Nginx 配置文件：`nginx.conf`
    - `cert.pem` - 证书文件
    - `key.pem` - 私钥文件
 
-3. 取消注释 `nginx.conf` 中的 HTTPS server 块
+3. `nginx.conf` 的 443 server 块始终启用（缺证书容器会启动失败），放入证书后重建/重启容器：
 
 4. 重启容器：
    ```bash
@@ -378,14 +386,17 @@ docker compose up -d --build
 make rebuild
 ```
 
-### 滚动更新（多容器）
+### 更新与回滚（单实例）
+
+本服务为单实例部署（SQLite 单写者 + 进程内限流/登录计数），**不得多副本水平扩展**，
+`docker compose up -d --scale todoapp=2` 不可用（固定 `container_name` 且进程内状态无法共享）。
 
 ```bash
-# 更新一个实例
-docker compose up -d --scale todoapp=2
+# 更新：拉取 CI 推送的新镜像（latest + sha-<短SHA> 版本 tag）
+docker compose pull todoapp
+docker compose up -d todoapp
 
-# 停止旧实例
-docker compose up -d --scale todoapp=1
+# 回滚：把 image 指向上一个 sha-<旧SHA> tag 后重建即可（版本 tag 保留最近 5 版）
 ```
 
 ---
@@ -415,7 +426,7 @@ docker compose up -d --scale todoapp=1
 ## 安全最佳实践
 
 1. **使用最小权限原则**
-   - 非容器使用 root 用户
+   - 容器内使用非 root 用户运行
    - 限制网络访问
    - 使用只读文件系统（如适用）
 
@@ -472,10 +483,10 @@ A: 使用 `make db-backup`。不要复制运行中的 SQLite 主库。
 - [Docker 官方文档](https://docs.docker.com/)
 - [Docker Compose 文档](https://docs.docker.com/compose/)
 - [Alpine Linux](https://alpinelinux.org/)
-- [项目 README](../README.md)
-- [部署指南](../DEPLOYMENT.md)
+- [项目 README](README.md)
+- [部署指南](DEPLOYMENT.md)
 
 ---
 
-**最后更新**: 2026-01-30
+**最后更新**: 2026-12-20
 **版本**: 1.0.0

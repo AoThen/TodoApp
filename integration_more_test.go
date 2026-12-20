@@ -364,11 +364,18 @@ func TestAdminLogsAndConfig(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("读取配置应 200, got %d", resp.StatusCode)
 	}
+	// 配置读写：仅白名单内（运行期实际生效的登录防护键）可写
 	resp, out := doJSON(t, http.MethodPut, "/api/v1/admin/config", adminTok, map[string]string{
-		"key": "test_key", "value": "test_value", "description": "测试配置",
+		"key": "max_login_attempts", "value": "5", "description": "最大登录失败尝试次数",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("写入配置应 200, got %d %v", resp.StatusCode, out)
+	}
+	resp, _ = doJSON(t, http.MethodPut, "/api/v1/admin/config", adminTok, map[string]string{
+		"key": "test_key", "value": "test_value", "description": "非法键应被拒绝",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("写入白名单外配置键应 400, got %d", resp.StatusCode)
 	}
 }
 
@@ -406,7 +413,7 @@ func TestSecurityHeadersViaServer(t *testing.T) {
 	checks := map[string]string{
 		"X-Content-Type-Options":  "nosniff",
 		"X-Frame-Options":         "DENY",
-		"Content-Security-Policy": "default-src 'self'",
+		"Content-Security-Policy": "default-src 'self'; img-src 'self' data:",
 	}
 	for k, want := range checks {
 		if got := resp.Header.Get(k); got != want {

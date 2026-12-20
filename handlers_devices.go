@@ -141,7 +141,12 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 检查设备是否已配对
-	existing, _ := db.ValidatePairingKey(userID, req.Key)
+	existing, err := db.ValidatePairingKey(userID, req.Key)
+	if err != nil {
+		log.Printf("查询配对密钥失败: %v", err)
+		response.ErrorResponse(w, "配对校验失败", http.StatusInternalServerError)
+		return
+	}
 	if existing {
 		response.ErrorResponse(w, "该设备已配对", http.StatusConflict)
 		return
@@ -187,8 +192,9 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 注册设备
-	err = db.RegisterDevice(userID, req.DeviceType, req.DeviceID, req.Key, serverURL, sealedKey)
+	// 原子认领待配对密钥并注册设备（单事务）：并发重复消费同一密钥仅一个请求成功，
+	// 竞态失败方得到 409；注册失败整体回滚，待配对记录保留可重试
+	claimed, err := db.PairPendingDevice(userID, req.DeviceType, req.DeviceID, req.Key, serverURL, sealedKey)
 	if err != nil {
 		if errors.Is(err, db.ErrDeviceOwnedByOther) {
 			response.ErrorResponse(w, "设备已被其他账号占用", http.StatusConflict)
@@ -198,14 +204,13 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 		response.ErrorResponse(w, "设备注册失败", http.StatusInternalServerError)
 		return
 	}
+	if !claimed {
+		response.ErrorResponse(w, "配对密钥无效、已过期或已被使用，请重新生成二维码", http.StatusConflict)
+		return
+	}
 
 	// 记录审计日志
 	log.Printf("用户 %d 注册设备: type=%s, id=%s", userID, req.DeviceType, req.DeviceID)
-
-	// 清理已消费的待配对记录，避免 devices 表堆积 is_active=0 的行
-	if err := db.ClearPendingPairing(userID, req.Key); err != nil {
-		log.Printf("清理待配对记录失败: %v", err)
-	}
 
 	response.SuccessResponse(w, map[string]interface{}{
 		"status":            "paired",

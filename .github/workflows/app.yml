@@ -31,7 +31,8 @@ jobs:
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
-          retain_days: 0
+          # 保留 30 天运行历史：审计追溯与 CI 日志回查需要，不清空全部
+          retain_days: 30
           keep_minimum_runs: 3
 
 

@@ -78,69 +78,83 @@ class SyncManager {
       const lastCursor = syncMeta?.last_cursor ?? 0;
 
       if (!isCurrent()) return;
-      const response = await apiService.sync(lastCursor, batch);
-
-      if (!isCurrent()) return;
-      for (const serverChange of response.server_changes) {
-        // 按服务器 ID 匹配本地任务并回写同步元数据（版本号等）。
-        // 注意：不回写 title 等内容字段——本地任务可能带有待同步的未确认编辑，
-        // "保留本地"重放依赖这份本地快照，被服务端内容覆盖会导致重放错误数据。
-        const localTask = await indexedDBService.getTaskByServerId(serverChange.id);
+      let response = await apiService.sync(lastCursor, batch);
+      // 分批续拉：服务端单批拉取限量（1000 行）时 last_cursor 仅推进到本批头部，
+      // has_more 为 true 则以 last_cursor 为游标续拉余量（本地 delta 已随首批发送，续拉不再携带）
+      let firstPage = true;
+      let pageCursor = lastCursor;
+      for (;;) {
         if (!isCurrent()) return;
-        if (localTask) {
-          await indexedDBService.updateTask(localTask.local_id, {
-            server_id: serverChange.id,
-            server_version: serverChange.server_version,
-            updated_at: serverChange.updated_at,
-            is_deleted: serverChange.is_deleted,
-          });
+        for (const serverChange of response.server_changes) {
+          // 按服务器 ID 匹配本地任务并回写同步元数据（版本号等）。
+          // 注意：不回写 title 等内容字段——本地任务可能带有待同步的未确认编辑，
+          // "保留本地"重放依赖这份本地快照，被服务端内容覆盖会导致重放错误数据。
+          const localTask = await indexedDBService.getTaskByServerId(serverChange.id);
+          if (!isCurrent()) return;
+          if (localTask) {
+            await indexedDBService.updateTask(localTask.local_id, {
+              server_id: serverChange.id,
+              server_version: serverChange.server_version,
+              updated_at: serverChange.updated_at,
+              is_deleted: serverChange.is_deleted,
+            });
+          }
         }
-      }
 
-      for (const clientChange of response.client_changes) {
-        if (!isCurrent()) return;
-        // 仅匹配本轮实际发出的批次：未随批发送的滞留 delta 没有回执，保持原样下轮重发
-        const delta = batch.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
-        if (!delta || delta.id == null) continue;
-        if (delta.op === 'insert') {
-          await indexedDBService.acknowledgeInsert(delta, clientChange.server_id, clientChange.server_version ?? 1);
-        } else {
-          await indexedDBService.clearDelta(delta.id);
+        if (firstPage) {
+          for (const clientChange of response.client_changes) {
+            if (!isCurrent()) return;
+            // 仅匹配本轮实际发出的批次：未随批发送的滞留 delta 没有回执，保持原样下轮重发
+            const delta = batch.find(d => d.local_id === clientChange.local_id && d.op === clientChange.op);
+            if (!delta || delta.id == null) continue;
+            if (delta.op === 'insert') {
+              await indexedDBService.acknowledgeInsert(delta, clientChange.server_id, clientChange.server_version ?? 1);
+            } else {
+              await indexedDBService.clearDelta(delta.id);
+            }
+          }
+
+          const conflicts: Conflict[] = [];
+          for (const conflict of response.conflicts) {
+            if (!isCurrent()) return;
+            await indexedDBService.addConflict({
+              local_id: conflict.local_id,
+              server_id: conflict.server_id,
+              reason: conflict.reason,
+              options: conflict.options,
+              conflicts: conflict.conflicts,
+              server_version: conflict.server_version,
+              created_at: new Date().toISOString(),
+            });
+            conflicts.push({
+              local_id: conflict.local_id,
+              server_id: conflict.server_id,
+              reason: conflict.reason,
+              options: conflict.options,
+              conflicts: conflict.conflicts,
+              server_version: conflict.server_version,
+              created_at: new Date().toISOString(),
+            } as Conflict);
+          }
+
+          if (!isCurrent()) return;
+          if (conflicts.length > 0) {
+            this.notifyConflicts(conflicts);
+          }
         }
-      }
 
-      const conflicts: Conflict[] = [];
-      for (const conflict of response.conflicts) {
+        firstPage = false;
+        // 切号保护：续拉最后一次 await 期间账号可能已切换，禁止把旧游标写入新账号作用域
         if (!isCurrent()) return;
-        await indexedDBService.addConflict({
-          local_id: conflict.local_id,
-          server_id: conflict.server_id,
-          reason: conflict.reason,
-          options: conflict.options,
-          conflicts: conflict.conflicts,
-          server_version: conflict.server_version,
-          created_at: new Date().toISOString(),
+        await indexedDBService.updateSyncMeta('current-user', {
+          last_cursor: response.last_cursor,
+          last_server_version: 0,
         });
-        conflicts.push({
-          local_id: conflict.local_id,
-          server_id: conflict.server_id,
-          reason: conflict.reason,
-          options: conflict.options,
-          conflicts: conflict.conflicts,
-          server_version: conflict.server_version,
-          created_at: new Date().toISOString(),
-        } as Conflict);
+        // 游标未前进即停止：防御服务端异常返回 has_more=true 但游标不推进时死循环
+        if (!response.has_more || !isCurrent() || response.last_cursor <= pageCursor) break;
+        pageCursor = response.last_cursor;
+        response = await apiService.sync(pageCursor, []);
       }
-
-      if (!isCurrent()) return;
-      if (conflicts.length > 0) {
-        this.notifyConflicts(conflicts);
-      }
-
-      await indexedDBService.updateSyncMeta('current-user', {
-        last_cursor: response.last_cursor,
-        last_server_version: 0,
-      });
 
       // 通知 UI 层刷新列表（如服务端生成的循环任务、其他设备变更需要重新拉取）
       if (!isCurrent()) return;

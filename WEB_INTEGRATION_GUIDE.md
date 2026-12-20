@@ -263,25 +263,18 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 
 ## 配置选项
 
-### WebSocket配置
+### WebSocket 配置
 ```typescript
-// 可以通过环境变量配置
-const WS_URL = process.env.REACT_APP_WS_URL || 'ws://localhost:8080/ws';
-
-// 在.env文件中设置
-# .env
-REACT_APP_WS_URL=ws://your-server.com/ws
+// web/src/services/websocket.ts：ws 主机由 Vite 环境变量覆盖，缺省使用当前页面 host
+const serverHost = import.meta.env.VITE_WS_HOST || window.location.host;
+```
+```bash
+# web/.env.local
+VITE_WS_HOST=your-server.com
 ```
 
 ### 加密配置
-```typescript
-// websocket.ts中修改
-const encryptionEnabled = process.env.REACT_APP_ENCRYPTION_ENABLED === 'true';
-
-// 在.env文件中设置
-# .env
-REACT_APP_ENCRYPTION_ENABLED=true
-```
+WebSocket 加密由设备密钥自动启用（`ensureDeviceKey` 领取设备密钥，服务端生产模式强制加密），无需手动环境变量开关。
 
 ## 性能优化
 

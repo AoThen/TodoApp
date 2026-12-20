@@ -40,6 +40,10 @@ type Claims struct {
 
 // GenerateAccessToken creates a short-lived access token (JWT)
 func GenerateAccessToken(userID, email string, duration time.Duration) (string, error) {
+	jti, err := randomJTI()
+	if err != nil {
+		return "", err
+	}
 	now := time.Now().UTC()
 	claims := &Claims{
 		UserID:    userID,
@@ -49,7 +53,7 @@ func GenerateAccessToken(userID, email string, duration time.Duration) (string, 
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(duration)),
 			Subject:   userID,
-			ID:        randomJTI(),
+			ID:        jti,
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -58,6 +62,10 @@ func GenerateAccessToken(userID, email string, duration time.Duration) (string, 
 
 // GenerateRefreshToken creates a long-lived refresh token (JWT)
 func GenerateRefreshToken(userID string, duration time.Duration) (string, error) {
+	jti, err := randomJTI()
+	if err != nil {
+		return "", err
+	}
 	now := time.Now().UTC()
 	claims := &Claims{
 		UserID:    userID,
@@ -67,32 +75,33 @@ func GenerateRefreshToken(userID string, duration time.Duration) (string, error)
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(duration)),
 			Subject:   userID,
-			ID:        randomJTI(),
+			ID:        jti,
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(jwtSecret)
 }
 
-// randomJTI 生成随机 token ID，保证 refresh token 唯一且不可预测
-func randomJTI() string {
+// randomJTI 生成随机 token ID，保证 refresh token 唯一且不可预测。
+// 随机源失败直接返回错误，不降级为可预测的时间戳（JTI 参与令牌唯一性/审计）
+func randomJTI() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		// 随机源失败时回退到纳秒时间戳，避免生成完全相同的令牌
-		return fmt.Sprintf("%x", time.Now().UnixNano())
+		return "", fmt.Errorf("生成令牌 ID 失败: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 // ValidateToken validates a JWT and returns claims if valid
 func ValidateToken(tokenStr string) (*Claims, error) {
-	// 30s 偏移容忍：多机/容器时钟轻微漂移时避免误拒仍有效的令牌
+	// 5s 偏移容忍：多机/容器时钟轻微漂移时避免误拒仍有效的令牌；
+	// leeway 同时放宽已过期令牌的判定，不宜过大
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
 		}
 		return jwtSecret, nil
-	}, jwt.WithLeeway(30*time.Second))
+	}, jwt.WithLeeway(5*time.Second))
 	if err != nil {
 		return nil, err
 	}

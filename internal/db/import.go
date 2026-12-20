@@ -95,7 +95,7 @@ func BatchInsertTasks(userID int, tasks []map[string]interface{}) (insertedIDs [
 		}
 
 		result, execErr := tx.Exec(
-			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
 			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, completedAt, sortOrder, recurrenceType, recurrenceSeriesID, importSeq,
 		)
 		if execErr != nil {

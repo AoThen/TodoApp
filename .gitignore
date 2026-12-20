@@ -30,6 +30,10 @@ captures/
 *.keystore
 keystore.properties
 
+# nginx TLS 证书（自建证书放入 nginx/ssl/ 使用，严禁提交私钥/证书）
+nginx/ssl/*
+!nginx/ssl/README.md
+
 # External native build folder generated in Android Studio 2.2 and later
 .externalNativeBuild/
 

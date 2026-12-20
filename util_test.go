@@ -10,7 +10,10 @@ func TestRandomStringCryptoQuality(t *testing.T) {
 	hexRe := regexp.MustCompile("^[0-9a-f]+$")
 	seen := map[string]bool{}
 	for i := 0; i < 100; i++ {
-		s := randomString(8)
+		s, err := randomString(8)
+		if err != nil {
+			t.Fatalf("randomString 失败: %v", err)
+		}
 		if len(s) != 8 {
 			t.Fatalf("长度应为 8, got %q", s)
 		}
@@ -27,7 +30,11 @@ func TestRandomStringCryptoQuality(t *testing.T) {
 // TestRandomStringLengths 验证不同长度请求的输出长度（含奇数长度截断）
 func TestRandomStringLengths(t *testing.T) {
 	for _, n := range []int{1, 2, 8, 15, 16, 64} {
-		if got := randomString(n); len(got) != n {
+		got, err := randomString(n)
+		if err != nil {
+			t.Fatalf("randomString(%d) 失败: %v", n, err)
+		}
+		if len(got) != n {
 			t.Errorf("randomString(%d) 长度应为 %d, got %q", n, n, got)
 		}
 	}

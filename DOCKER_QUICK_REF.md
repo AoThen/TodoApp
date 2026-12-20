@@ -93,10 +93,10 @@ docker system prune -f             # 清理未使用的资源
 
 ## 镜像信息
 
-- **基础镜像**: alpine:3.19 (~5MB)
+- **基础镜像**: alpine:3.21 (~5MB)
 - **最终镜像**: ~50MB
 - **前端**: React 18 + TypeScript
-- **后端**: Go 1.21 + SQLite
+- **后端**: Go 1.26 + SQLite
 
 ---
 
@@ -104,9 +104,9 @@ docker system prune -f             # 清理未使用的资源
 
 | 容器端口 | 宿主机端口 | 说明 |
 |----------|-----------|------|
-| 8080 | 8080 | API 和前端 |
-| 80 | 80 | Nginx（可选） |
-| 443 | 443 | HTTPS（可选） |
+| 8080 | 8080（仅开发 override） | API 和前端（生产不对外发布） |
+| 80 | 80 | Nginx（with-nginx profile，仅 301 跳转 HTTPS） |
+| 443 | 443 | HTTPS（with-nginx profile） |
 
 ---
 
@@ -137,12 +137,18 @@ make db-restore BACKUP_FILE=backup/要恢复的快照.db CONFIRM_RESTORE=YES
 ## 环境变量
 
 必需变量：
-- `JWT_SECRET`: JWT 签名密钥（使用 `openssl rand -hex 32` 生成）
+- `JWT_SECRET`: JWT 签名密钥（`openssl rand -hex 32` 生成）
+- `DEVICE_KEY_KEK`: 设备密钥库内包装密钥（独立的 64 位 hex）
+- `SERVER_URL`: 对外 https 地址
+- `WS_ALLOWED_ORIGINS`: WebSocket 前端域名白名单（生产必填）
+- `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD`: 空库首次启动的管理员账号
 
 可选变量：
 - `ENVIRONMENT`: 运行环境（默认：production）
 - `SERVER_PORT`: 服务器端口（默认：8080）
 - `DATABASE_URL`: 数据库路径（默认：/app/data/todoapp.db）
+- `ALLOWED_ORIGINS`: CORS 来源白名单（同源反代可留空）
+- `TRUSTED_PROXY_CIDRS`: 受信代理 IP 段
 - `TZ`: 时区（默认：Asia/Shanghai）
 
 ---
@@ -316,7 +322,7 @@ docker-compose up -d --build
 
 ```bash
 # 更新 Alpine
-docker pull alpine:3.19
+docker pull alpine:3.21
 
 # 重新构建
 make rebuild

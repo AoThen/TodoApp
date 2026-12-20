@@ -117,8 +117,8 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 			// 与新增/同步接口复用同一套字段校验：非法行跳过并计数，不污染数据库。
 			// 历史导入只判断标题非空，超长标题/非法枚举/坏日期会直接入库
 			if msg := validateTaskFields(
-				toImportString(task["title"]), toImportString(task["status"]),
-				toImportString(task["priority"]), toImportString(task["due_at"]),
+				toImportString(task["title"]), toImportString(task["description"]),
+				toImportString(task["status"]), toImportString(task["priority"]), toImportString(task["due_at"]),
 			); msg != "" {
 				log.Printf("导入跳过非法任务: %s", msg)
 				skippedCount++
@@ -154,7 +154,7 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// 与 JSON 路径一致：复用字段校验，非法行跳过并计数
-			if msg := validateTaskFields(title, status, priority, record["due_at"]); msg != "" {
+			if msg := validateTaskFields(title, description, status, priority, record["due_at"]); msg != "" {
 				log.Printf("导入跳过非法 CSV 任务: %s", msg)
 				skippedCount++
 				continue

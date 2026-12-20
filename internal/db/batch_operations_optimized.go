@@ -78,30 +78,20 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		return 0, nil
 	}
 
-	// 批量软删除任务
-	deletePlaceholders := make([]string, len(tasksToProcess))
-	deleteArgs := make([]interface{}, 0, len(tasksToProcess))
-
-	for i, t := range tasksToProcess {
-		deletePlaceholders[i] = "?"
-		deleteArgs = append(deleteArgs, t.id)
-	}
-
-	// 批量软删同步递增 server_version，与单条删除保持一致的跨设备版本冲突判定；
-	// 整批视为一次逻辑变更：共享同一变更序列号，客户端按"已见最大序列"推进不受影响
-	seq, err := AllocChangeSeq(tx, userID)
-	if err != nil {
-		return 0, err
-	}
-	deleteQuery := fmt.Sprintf("UPDATE tasks SET is_deleted=1, server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id IN (%s)",
-		strings.Join(deletePlaceholders, ","))
-	updateArgs := make([]interface{}, 0, len(deleteArgs)+3)
-	updateArgs = append(updateArgs, now, now, seq)
-	updateArgs = append(updateArgs, deleteArgs...)
-
-	_, err = tx.Exec(deleteQuery, updateArgs...)
-	if err != nil {
-		return 0, err
+	// 批量软删同步递增 server_version，与单条删除保持一致的跨设备版本冲突判定。
+	// 逐条分配独立变更序列：多条共享同一序列会在分页拉取（change_seq > cursor）
+	// 跨页边界时被跳过，导致部分删除变更永久漏下发
+	for _, t := range tasksToProcess {
+		seq, err := AllocChangeSeq(tx, userID)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(
+			"UPDATE tasks SET is_deleted=1, server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id = ? AND user_id = ?",
+			now, now, seq, t.id, userID,
+		); err != nil {
+			return 0, err
+		}
 	}
 
 	// 批量插入删除记录（单条 SQL）

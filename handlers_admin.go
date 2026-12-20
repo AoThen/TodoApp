@@ -413,6 +413,15 @@ func handleAdminGetConfig(w http.ResponseWriter, r *http.Request) {
 	response.SuccessResponse(w, config, http.StatusOK)
 }
 
+// editableConfigKeys 支持运行期热更新的配置键白名单（与 runtimeConfig.Apply 一致）：
+// 仅登录防护三键。其余键写库不生效，接受它们会在管理面板制造"可配置假象"，
+// 故直接拒绝而不是静默落库
+var editableConfigKeys = map[string]bool{
+	"max_login_attempts":           true,
+	"login_attempt_window_minutes": true,
+	"lockout_duration_minutes":     true,
+}
+
 func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 	var req adminConfigRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -420,18 +429,30 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Key == "" || req.Value == "" {
+	// 统一使用去空格后的值：校验、落库、热更新三处保持一致
+	value := strings.TrimSpace(req.Value)
+	if req.Key == "" || value == "" {
 		response.ErrorResponse(w, "配置键和值不能为空", http.StatusBadRequest)
+		return
+	}
+	if !editableConfigKeys[req.Key] {
+		response.ErrorResponse(w, "不支持的配置键（仅支持 max_login_attempts / login_attempt_window_minutes / lockout_duration_minutes）", http.StatusBadRequest)
+		return
+	}
+	// 上限 525600（一年分钟数）：防超大值在 time.Duration(n)*time.Minute 处溢出为负
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 || n > 525600 {
+		response.ErrorResponse(w, "配置值必须为 1-525600 之间的正整数", http.StatusBadRequest)
 		return
 	}
 
 	adminID := getUserIDFromContext(r.Context())
-	if err := db.SetSystemConfig(req.Key, req.Value, req.Description, adminID); err != nil {
+	if err := db.SetSystemConfig(req.Key, value, req.Description, adminID); err != nil {
 		response.ErrorResponse(w, "设置配置失败", http.StatusInternalServerError)
 		return
 	}
 	// 登录防护类配置即时生效：写库成功后同步热更新进程内运行值（单实例部署前提）
-	rtConfig.Apply(map[string]string{req.Key: req.Value})
+	rtConfig.Apply(map[string]string{req.Key: value})
 
 	adminEmail := getEmailFromContext(r.Context())
 	ip := getClientIP(r)

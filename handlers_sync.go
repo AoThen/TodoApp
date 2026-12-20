@@ -172,7 +172,11 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			recurrenceSeriesID, _ := payloadString(c.Payload, "recurrence_series_id")
 			if hasRecurrence && db.IsValidRecurrenceRule(recurrenceType) {
 				if recurrenceSeriesID == "" {
-					recurrenceSeriesID = db.NewSeriesID()
+					recurrenceSeriesID, err = db.NewSeriesID()
+					if err != nil {
+						syncFail("生成循环系列 ID 失败", err)
+						return
+					}
 				}
 			} else {
 				recurrenceType = ""
@@ -185,7 +189,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			if title == "" {
 				msg = "任务标题不能为空"
 			} else {
-				msg = validateTaskFields(title, status, priority, dueAt)
+				msg = validateTaskFields(title, description, status, priority, dueAt)
 			}
 			if msg != "" {
 				log.Printf("同步插入校验失败，拒绝该条 delta: local_id=%s %s", c.LocalID, msg)
@@ -234,7 +238,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					insertCompletedAt = now.Format(time.RFC3339)
 				}
 				res, insertErr := tx.Exec(
-					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
 					userID, c.LocalID, 1, title, description, status, priority, dueAtArg, now, now, now, insertCompletedAt, sortOrderVal, recurrenceType, recurrenceSeriesID, insertSeq,
 				)
 
@@ -267,13 +271,14 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					clientDueAt = &v
 				}
 
-				// 字段级校验：payload 中携带的 title/status/priority/due_at 非法时，
+				// 字段级校验：payload 中携带的 title/description/status/priority/due_at 非法时，
 				// 拒绝该条 delta 并回执 server_id=0（客户端清理滞留 delta），不阻塞同批其他变更
 				cTitle, _ := c.Payload["title"].(string)
+				cDesc, _ := c.Payload["description"].(string)
 				cStatus, _ := c.Payload["status"].(string)
 				cPriority, _ := c.Payload["priority"].(string)
 				cDueAt, _ := c.Payload["due_at"].(string)
-				if msg := validateTaskFields(cTitle, cStatus, cPriority, cDueAt); msg != "" {
+				if msg := validateTaskFields(cTitle, cDesc, cStatus, cPriority, cDueAt); msg != "" {
 					log.Printf("同步更新校验失败，拒绝该条 delta: local_id=%s id=%v %s", c.LocalID, idVal, msg)
 					// 回执真实 server_id：旧客户端按"server_id>0 → 清 delta 保留任务"处理；
 					// 若回 0 会被旧客户端误判为"任务已删"而软删本地任务（数据丢失）
@@ -581,7 +586,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			echoed[id] = struct{}{}
 		}
 	}
-	changed, err := db.GetTasksChangedSinceSeq(tx, userID, s.LastCursor)
+	changed, batchMax, hasMore, err := db.GetTasksChangedSinceSeq(tx, userID, s.LastCursor)
 	if err != nil {
 		syncFail("增量拉取失败", err)
 		return
@@ -604,11 +609,19 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 	if nextCursor < s.LastCursor {
 		nextCursor = s.LastCursor
 	}
+	if hasMore {
+		// 部分拉取（批次拉满）：游标只推进到本批头部，余量由客户端下一轮续拉。
+		// 旧客户端不消费 has_more，同样经 last_cursor 逐页推进，语义向后兼容；
+		// 全量拉完时游标才推进到服务端整体水位
+		nextCursor = batchMax
+	}
 	resp, err := json.Marshal(map[string]interface{}{
 		"server_changes": serverChanges,
 		"client_changes": clientChanges,
 		"last_cursor":    nextCursor,
 		"conflicts":      conflicts,
+		// 为 true 时表示本批拉满上限、尚有余量：客户端以 last_cursor 为游标立即续拉
+		"has_more": hasMore,
 	})
 	if err != nil {
 		syncFail("编码同步结果失败", err)
@@ -628,11 +641,11 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 		recordConflict(pc.localID, pc.serverID, pc.reason, userID)
 	}
 
-	// 发送同步结果通知
+	// 发送同步结果通知：仅冲突时落库+推送。
+	// 无冲突的"同步完成"不落库——多设备自动同步每轮触发会灌爆 notifications 表
+	// 且在通知列表刷屏；被拒 delta 回执也会计入 clientChanges，误报"同步成功"
 	if len(conflicts) > 0 {
 		_, _ = sendNotificationToUser(userID, "sync_conflict", "同步完成但存在冲突", fmt.Sprintf("成功同步 %d 个任务，但检测到 %d 个冲突", len(clientChanges), len(conflicts)), "high", wsHub)
-	} else if len(clientChanges) > 0 {
-		_, _ = sendNotificationToUser(userID, "sync_success", "同步完成", fmt.Sprintf("成功同步 %d 个任务", len(clientChanges)), "normal", wsHub)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

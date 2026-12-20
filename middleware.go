@@ -252,7 +252,8 @@ func headersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		// img-src 放行 data:：配对二维码 PNG 导出走 data:image/svg+xml 绘制到 canvas
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:")
 
 		// 请求 ID 端到端追踪：客户端携带 X-Request-ID 时原样回写，便于联调与日志关联
 		if reqID := r.Header.Get("X-Request-ID"); reqID != "" {

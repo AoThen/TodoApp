@@ -437,4 +437,45 @@ describe('syncManager', () => {
     expect(mockedDb.updateSyncMeta).toHaveBeenCalledTimes(1);
     expect(mockedDb.updateSyncMeta).toHaveBeenCalledWith('current-user', { last_cursor: 50, last_server_version: 0 });
   });
+
+  it('has_more 分批续拉：以 last_cursor 为游标续拉余量且不重发本地 delta', async () => {
+    mockedSync
+      .mockResolvedValueOnce({
+        server_changes: [{ id: 1, server_version: 1, updated_at: '2026-01-01T00:00:00Z', is_deleted: false }],
+        client_changes: [],
+        conflicts: [],
+        last_cursor: 50,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        server_changes: [{ id: 2, server_version: 1, updated_at: '2026-01-01T00:00:00Z', is_deleted: false }],
+        client_changes: [],
+        conflicts: [],
+        last_cursor: 51,
+        has_more: false,
+      });
+
+    await syncManager.sync();
+
+    expect(mockedSync).toHaveBeenCalledTimes(2);
+    expect(mockedSync).toHaveBeenNthCalledWith(1, 0, []);
+    expect(mockedSync).toHaveBeenNthCalledWith(2, 50, []);
+    expect(mockedDb.updateSyncMeta).toHaveBeenNthCalledWith(1, 'current-user', { last_cursor: 50, last_server_version: 0 });
+    expect(mockedDb.updateSyncMeta).toHaveBeenNthCalledWith(2, 'current-user', { last_cursor: 51, last_server_version: 0 });
+  });
+
+  it('has_more 但游标不前进时停止续拉（防死循环）', async () => {
+    mockedSync.mockResolvedValue({
+      server_changes: [],
+      client_changes: [],
+      conflicts: [],
+      last_cursor: 0,
+      has_more: true,
+    });
+
+    await syncManager.sync();
+
+    expect(mockedSync).toHaveBeenCalledTimes(1);
+    expect(mockedDb.updateSyncMeta).toHaveBeenCalledTimes(1);
+  });
 });

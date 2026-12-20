@@ -372,6 +372,8 @@ class ApiService {
     }>;
     /** 服务端变更序列水位：下一轮同步原样回传（0 = 尚无基线，拉全量历史） */
     last_cursor: number;
+    /** 部分拉取：服务端单批限量下发且游标尚未推进到整体水位时 true，以 last_cursor 为游标续拉 */
+    has_more?: boolean;
     conflicts: Array<{
       local_id: string;
       server_id: number;

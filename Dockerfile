@@ -44,8 +44,8 @@ RUN CGO_ENABLED=1 go build -tags sqlite_fts5 \
 # 可选：使用 upx 压缩可执行文件
 # RUN apk add --no-cache upx && upx --best --lzma todoapp-server
 
-# 最终阶段：运行时镜像
-FROM alpine:3.19
+# 最终阶段：运行时镜像（Alpine 3.19 已于 2025-11 EOL，运行基础镜像须保持在受支持版本）
+FROM alpine:3.21
 
 # 安装运行时依赖（sqlite 提供 sqlite3 CLI，供 make db-backup 做一致性快照）
 RUN apk add --no-cache \

@@ -46,9 +46,11 @@ var dummyPasswordHash = func() string {
 func InitDB(dataSourceName string) error {
 	// WAL 模式下并发写会遇到 SQLITE_BUSY：busy_timeout 让写操作短暂等待而非立即失败。
 	// 三个连接级 PRAGMA 走 DSN 参数而非 Exec：Exec 只作用于池中一条连接，
-	// 池内其他连接仍回落默认值（synchronous=FULL）。
+	// 池内其他连接仍回落默认值（synchronous=FULL、foreign_keys=off）。
+	// foreign_keys=on 使建表语句中的 FOREIGN KEY 约束实际生效（防孤儿行）；
+	// 存量孤儿行由 v2 迁移一次性清理。
 	// 逐项判存补齐：运维自定义 DSN 只带其中一项时其余两项仍应生效
-	for _, param := range []string{"_busy_timeout=5000", "_journal_mode=WAL", "_synchronous=NORMAL"} {
+	for _, param := range []string{"_busy_timeout=5000", "_journal_mode=WAL", "_synchronous=NORMAL", "_foreign_keys=on"} {
 		name := strings.SplitN(param, "=", 2)[0]
 		if strings.Contains(dataSourceName, name) {
 			continue
@@ -103,13 +105,14 @@ func InitDB(dataSourceName string) error {
             updated_at DATETIME,
             updated_by INTEGER
         );`,
+		// login_logs 是审计表：不对 users 建外键——否则"邮箱不存在"的失败登录
+		// 无法入审计日志，且修改用户邮箱会因外键冲突失败
 		`CREATE TABLE IF NOT EXISTS login_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             email TEXT,
             ip_address TEXT,
             success BOOLEAN,
-            timestamp DATETIME,
-            FOREIGN KEY(email) REFERENCES users(email)
+            timestamp DATETIME
         );`,
 		`CREATE TABLE IF NOT EXISTS tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -236,46 +239,29 @@ func InitDB(dataSourceName string) error {
 			return err
 		}
 	}
-	// 存量库迁移：历史 INSERT 未写 is_deleted 列，NULL 行对 is_deleted=0 查询不可见
-	if _, err := tx.Exec("UPDATE tasks SET is_deleted = 0 WHERE is_deleted IS NULL"); err != nil {
-		return fmt.Errorf("迁移 tasks.is_deleted 失败: %w", err)
+	// 存量库列迁移：新库建表语句已包含这些列，旧库缺列时才 ALTER。
+	// 用 PRAGMA table_info 判存，不依赖驱动错误信息的字符串匹配（"duplicate column"）
+	columns := []struct{ table, column, alter string }{
+		{"users", "token_valid_before", "ALTER TABLE users ADD COLUMN token_valid_before DATETIME"},
+		{"conflicts", "user_id", "ALTER TABLE conflicts ADD COLUMN user_id INTEGER"},
+		{"devices", "pairing_expires_at", "ALTER TABLE devices ADD COLUMN pairing_expires_at DATETIME"},
+		{"devices", "encryption_key", "ALTER TABLE devices ADD COLUMN encryption_key TEXT"},
+		{"tasks", "sort_order", "ALTER TABLE tasks ADD COLUMN sort_order REAL DEFAULT 0"},
+		{"tasks", "recurrence_type", "ALTER TABLE tasks ADD COLUMN recurrence_type TEXT DEFAULT ''"},
+		{"tasks", "recurrence_series_id", "ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"},
+		{"tasks", "change_seq", "ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"},
+		{"sync_meta", "last_change_seq", "ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"},
 	}
-	// 存量库迁移：users 表补充凭证生效时间点列（重置密码后该时间前签发的凭证全部失效）
-	if _, err := tx.Exec("ALTER TABLE users ADD COLUMN token_valid_before DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 users.token_valid_before 失败: %w", err)
-	}
-	// 存量库迁移：conflicts 表补充 user_id 归属列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := tx.Exec("ALTER TABLE conflicts ADD COLUMN user_id INTEGER"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 conflicts.user_id 失败: %w", err)
-	}
-	// 存量库迁移：devices 表补充配对密钥过期时间列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := tx.Exec("ALTER TABLE devices ADD COLUMN pairing_expires_at DATETIME"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 devices.pairing_expires_at 失败: %w", err)
-	}
-	// 存量库迁移：devices 表补充每设备加密密钥列（存 KEK 封装的密文；新库建表语句已包含）
-	if _, err := tx.Exec("ALTER TABLE devices ADD COLUMN encryption_key TEXT"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 devices.encryption_key 失败: %w", err)
-	}
-	// 存量库迁移：tasks 表补充手动排序与循环任务列（新库建表语句已包含，此处容错处理重复列）
-	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN sort_order REAL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 tasks.sort_order 失败: %w", err)
-	}
-	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN recurrence_type TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 tasks.recurrence_type 失败: %w", err)
-	}
-	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 tasks.recurrence_series_id 失败: %w", err)
-	}
-	// 存量库迁移：tasks 表补充变更序列列（同步增量拉取的单调游标，新库建表语句已包含）
-	if _, err := tx.Exec("ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 tasks.change_seq 失败: %w", err)
-	}
-	// 存量库迁移：sync_meta 表补充每用户变更序列水位（同步响应 last_cursor 的来源）
-	if _, err := tx.Exec("ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		return fmt.Errorf("迁移 sync_meta.last_change_seq 失败: %w", err)
+	for _, c := range columns {
+		if err := ensureColumn(tx, c.table, c.column, c.alter); err != nil {
+			return err
+		}
 	}
 	if err := migrateChangeSequences(tx); err != nil {
 		return fmt.Errorf("迁移同步序列: %w", err)
+	}
+	if err := migrateV2(tx); err != nil {
+		return fmt.Errorf("迁移 v2: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交数据库结构迁移: %w", err)
@@ -326,12 +312,156 @@ func migrateChangeSequences(tx *sql.Tx) error {
 }
 
 func reconcileChangeWatermarks(tx *sql.Tx) error {
+	// 仅统计仍存在用户的任务：历史孤儿任务（user_id 已无对应用户）在 v2 清理，
+	// 外键开启后为孤儿 user_id 写 sync_meta 会 FOREIGN KEY 失败
 	_, err := tx.Exec(`
 		INSERT INTO sync_meta (user_id, last_change_seq)
-		SELECT user_id, MAX(change_seq) FROM tasks WHERE user_id IS NOT NULL GROUP BY user_id
+		SELECT user_id, MAX(change_seq) FROM tasks
+		WHERE user_id IS NOT NULL AND user_id IN (SELECT id FROM users)
+		GROUP BY user_id
 		ON CONFLICT(user_id) DO UPDATE SET last_change_seq = MAX(sync_meta.last_change_seq, excluded.last_change_seq)
 	`)
 	return err
+}
+
+// columnExists 通过 PRAGMA table_info 判断列是否存在（table 仅取内部常量，不接受外部输入）
+func columnExists(tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// ensureColumn 仅在列不存在时执行 ALTER TABLE ADD COLUMN，替代对
+// "duplicate column" 报错文案做字符串匹配的容错方式
+func ensureColumn(tx *sql.Tx, table, column, alterSQL string) error {
+	exists, err := columnExists(tx, table, column)
+	if err != nil {
+		return fmt.Errorf("检查列 %s.%s 失败: %w", table, column, err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := tx.Exec(alterSQL); err != nil {
+		return fmt.Errorf("迁移 %s.%s 失败: %w", table, column, err)
+	}
+	return nil
+}
+
+// migrateV2 一次性数据修复与清理（v2，由 PRAGMA user_version 门控，只执行一次）：
+//  1. tasks.is_deleted 为 NULL 的历史行回填 0（NULL 行对 is_deleted=0 查询不可见；
+//     此前每次启动都全表 UPDATE，改为一次即可）
+//  2. 重建 login_logs 移除指向 users(email) 的外键：审计表不应依赖用户存在
+//     （否则未知邮箱的失败登录无法留痕、修改邮箱因外键冲突失败）
+//  3. 清理历史遗留孤儿行：DSN 已开启 _foreign_keys=on，防存量违约数据干扰后续删除/写入
+//  4. 修复历史重复 change_seq（批量操作曾共享同一序列，分页拉取跨页边界会漏拉）
+//  5. 从 system_config 移除 3 个运行期从不生效的种子键（token 时长只读环境变量、
+//     allow_public_registration 无对应注册开关），消除管理面板"配置假象"
+func migrateV2(tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 2 {
+		return nil
+	}
+	for _, stmt := range []string{
+		"UPDATE tasks SET is_deleted = 0 WHERE is_deleted IS NULL",
+		// SQLite 不支持 DROP FOREIGN KEY，按官方推荐流程重建表
+		"CREATE TABLE login_logs_new (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, ip_address TEXT, success BOOLEAN, timestamp DATETIME)",
+		"INSERT INTO login_logs_new (id, email, ip_address, success, timestamp) SELECT id, email, ip_address, success, timestamp FROM login_logs",
+		"DROP TABLE login_logs",
+		"ALTER TABLE login_logs_new RENAME TO login_logs",
+		"CREATE INDEX IF NOT EXISTS idx_login_logs_email ON login_logs(email)",
+		"CREATE INDEX IF NOT EXISTS idx_login_logs_timestamp ON login_logs(timestamp)",
+		// 孤儿行清理：子表存在但父表用户已不存在的行（users.id 为 PK 不会为 NULL，
+		// 用 NOT IN 安全；login_logs 的 email 可空，改用 NOT EXISTS 避免三值逻辑）
+		"DELETE FROM tasks WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM tokens WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM notifications WHERE user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM devices WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM deleted_tasks WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM sync_meta WHERE user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM conflicts WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM admin_logs WHERE admin_id IS NOT NULL AND admin_id NOT IN (SELECT id FROM users)",
+		"DELETE FROM login_logs WHERE email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users WHERE users.email = login_logs.email)",
+		"DELETE FROM system_config WHERE key IN ('access_token_duration_minutes','refresh_token_duration_days','allow_public_registration')",
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if err := dedupeChangeSeqs(tx); err != nil {
+		return err
+	}
+	_, err := tx.Exec("PRAGMA user_version = 2")
+	return err
+}
+
+// dedupeChangeSeqs 为历史重复 change_seq 的除首行外任务重新分配独立序列。
+// 保留每组首行（最小 id）原序列，其余行分配水位之后的新序列（客户端下次同步
+// 幂等重拉，不丢数据），确保"change_seq > cursor"分页不会跳过同序列其余行。
+func dedupeChangeSeqs(tx *sql.Tx) error {
+	rows, err := tx.Query(`
+		SELECT id, user_id, change_seq FROM tasks
+		WHERE user_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM tasks t2
+			WHERE t2.user_id = tasks.user_id AND t2.change_seq = tasks.change_seq AND t2.id != tasks.id
+		)
+		ORDER BY user_id, change_seq, id
+	`)
+	if err != nil {
+		return err
+	}
+	type dupRow struct {
+		id     int64
+		userID int
+		seq    int64
+	}
+	var dups []dupRow
+	for rows.Next() {
+		var r dupRow
+		if err := rows.Scan(&r.id, &r.userID, &r.seq); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		dups = append(dups, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	kept := map[string]bool{}
+	for _, r := range dups {
+		key := fmt.Sprintf("%d:%d", r.userID, r.seq)
+		if !kept[key] {
+			kept[key] = true
+			continue
+		}
+		newSeq, err := AllocChangeSeq(tx, r.userID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE tasks SET change_seq = ? WHERE id = ?", newSeq, r.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CloseDB 关闭数据库连接（优雅停机时调用）
@@ -384,7 +514,8 @@ func seedIfEmpty() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq) VALUES (?, 'sample-1', 0, 'Sample Task', 'todo', ?, ?, ?, ?)", userID, now, now, now, seq); err != nil {
+		// is_deleted 显式写 0：老库该列可能无 DEFAULT 0，依赖默认值会产生 NULL 行
+		if _, err := tx.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, is_deleted, created_at, updated_at, last_modified, change_seq) VALUES (?, 'sample-1', 0, 'Sample Task', 'todo', 0, ?, ?, ?, ?)", userID, now, now, now, seq); err != nil {
 			return err
 		}
 	}
@@ -395,15 +526,14 @@ func seedIfEmpty() error {
 }
 
 func initSystemConfig(tx *sql.Tx, now time.Time) error {
+	// 仅种子运行期实际生效的三个登录防护键（runtime_config.Apply 热更新 + 启动读回）；
+	// token 时长只读环境变量、公开注册无实现，不再落库制造"可配置假象"
 	configs := []struct {
 		key, value, description string
 	}{
 		{"max_login_attempts", "5", "Maximum failed login attempts before lockout"},
 		{"login_attempt_window_minutes", "15", "Time window in minutes for login attempt counting"},
 		{"lockout_duration_minutes", "30", "Account lockout duration in minutes"},
-		{"access_token_duration_minutes", "15", "Access token validity in minutes"},
-		{"refresh_token_duration_days", "7", "Refresh token validity in days"},
-		{"allow_public_registration", "false", "Allow public user registration"},
 	}
 	for _, cfg := range configs {
 		if _, err := tx.Exec("INSERT OR IGNORE INTO system_config (key, value, description, updated_at) VALUES (?, ?, ?, ?)",
@@ -491,28 +621,38 @@ func GetMaxChangeSeq(q DBTX, userID int) (int64, error) {
 	return seq, err
 }
 
+// SyncFetchPageLimit 单次同步拉取的行数上限：积压大量变更（新设备首同步、
+// 长期离线设备）时一次性全量拉取会长时间持有 SQLite 写锁，且响应体（含加密
+// 路径的内存缓冲）无界膨胀。改为分批拉取，每批后游标推进到批头，余量续拉。
+const SyncFetchPageLimit = 1000
+
 // GetTasksChangedSinceSeq 返回 change_seq 大于指定游标的任务（含软删除），用于增量同步拉取。
 // 序列号单调且与写入事务同提交：无时钟精度边界，同秒并发变更逐一可见，
 // 客户端按 server_id 幂等回放即可，无需时间戳比较。
 // q 传同步事务可在提交前读到本请求自身写入（供 echo 去重），避免提交后独立读的竞态。
-func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]interface{}, error) {
+// 返回值：本批任务、本批最大 change_seq、是否可能还有未拉取的后续批次
+// （批次拉满 SyncFetchPageLimit 行即 hasMore，下一轮以 batchMaxSeq 为游标续拉）。
+func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]interface{}, int64, bool, error) {
 	// 注意：必须携带 due_at/created_at/completed_at，否则对端（安卓增量拉取）会丢失
 	// 截止时间与完成时间——服务端生成的循环任务下一次 occurrence 也会因此缺 due_at
 	rows, err := q.Query(`
 		SELECT id, COALESCE(local_id,''), server_version, title, COALESCE(description,''),
 		       status, COALESCE(priority,'medium'), is_deleted, updated_at, last_modified,
 		       COALESCE(due_at,''), COALESCE(created_at,''), COALESCE(completed_at,''),
-		       COALESCE(sort_order,0), COALESCE(recurrence_type,''), COALESCE(recurrence_series_id,'')
+		       COALESCE(sort_order,0), COALESCE(recurrence_type,''), COALESCE(recurrence_series_id,''),
+		       change_seq
 		FROM tasks
 		WHERE user_id = ? AND change_seq > ?
 		ORDER BY change_seq ASC
-	`, userID, sinceSeq)
+		LIMIT ?
+	`, userID, sinceSeq, SyncFetchPageLimit)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	defer func() { _ = rows.Close() }()
 
 	var results []map[string]interface{}
+	var batchMaxSeq int64
 	for rows.Next() {
 		var id int64
 		var localID, title, description, status, priority string
@@ -522,11 +662,14 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 		var dueAt, createdAt, completedAt string
 		var sortOrder float64
 		var recurrenceType, recurrenceSeriesID string
+		var changeSeq int64
 		if err := rows.Scan(&id, &localID, &serverVersion, &title, &description, &status, &priority,
 			&isDeleted, &updatedAt, &lastModified, &dueAt, &createdAt, &completedAt,
-			&sortOrder, &recurrenceType, &recurrenceSeriesID); err != nil {
-			return nil, err
+			&sortOrder, &recurrenceType, &recurrenceSeriesID, &changeSeq); err != nil {
+			return nil, 0, false, err
 		}
+		// ORDER BY change_seq ASC：逐行覆盖后 batchMaxSeq 即本批最大序列
+		batchMaxSeq = changeSeq
 		results = append(results, map[string]interface{}{
 			"id":                   id,
 			"local_id":             localID,
@@ -548,9 +691,9 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
-	return results, nil
+	return results, batchMaxSeq, len(results) == SyncFetchPageLimit, nil
 }
 
 // nullTimeRFC3339 将可空时间列格式化为 RFC3339，NULL 返回空串
@@ -592,9 +735,26 @@ func IsAccountLockedByUserID(userID string) (bool, time.Time, error) {
 // maxAttempts：允许的最大失败次数（达到即锁定）；lockout：锁定时长
 // 锁定期间不再延长 locked_until：否则持续的失败尝试会把锁定无限推后，
 // 合法用户与受害者都无法在原定时长后解锁（锁定 DoS）。锁定过期后才重新武装。
+// 过期后先清零 failed_attempts 再计数：残留计数会使"失败+1 >= 阈值"恒成立，
+// 攻击者每锁定周期仅需 1 次失败即可无限续锁；清零后需重新累积 maxAttempts 次
+// 才能再次武装锁定，攻击成本提高 maxAttempts 倍，且单 IP 场景被 IP 维度限流压制。
 func RecordFailedLogin(email string, maxAttempts int, lockout time.Duration) error {
 	lockoutModifier := fmt.Sprintf("+%d seconds", int(lockout.Seconds()))
-	_, err := DB.Exec(`
+	// 两条 UPDATE 同事务：避免并发请求交错读到中途状态导致计数异常
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollbackOnExit(tx)
+	// 上一步锁定已过期：清零计数并置空 locked_until（一次性消费过期标记，
+	// 否则每轮失败都会命中本条件再次清零，计数永远停在 1 而无法重新武装），
+	// 使下一次锁定必须重新累积满阈值
+	if _, err := tx.Exec(
+		"UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE email = ? AND locked_until IS NOT NULL AND datetime(locked_until) <= datetime('now')",
+		email); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
 		UPDATE users
 		SET failed_attempts = COALESCE(failed_attempts, 0) + 1,
 		    locked_until = CASE
@@ -604,8 +764,10 @@ func RecordFailedLogin(email string, maxAttempts int, lockout time.Duration) err
 		        ELSE locked_until
 		    END
 		WHERE email = ?
-	`, maxAttempts, lockoutModifier, email)
-	return err
+	`, maxAttempts, lockoutModifier, email); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ResetFailedLogin 在成功登录后重置失败次数
@@ -1008,8 +1170,8 @@ func CreateTask(userID int, localID, title string) (int64, error) {
 		return 0, err
 	}
 	result, err := tx.Exec(`
-		INSERT INTO tasks (user_id, local_id, server_version, title, status, created_at, updated_at, last_modified, change_seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO tasks (user_id, local_id, server_version, title, status, is_deleted, created_at, updated_at, last_modified, change_seq)
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
 	`, userID, localID, 1, title, "todo", now, now, now, seq)
 	if err != nil {
 		return 0, err
@@ -1056,8 +1218,8 @@ func CreateTaskFull(userID int, localID, title, description, status, priority, d
 		return 0, err
 	}
 	result, err := tx.Exec(`
-		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, created_at, updated_at, last_modified, completed_at, change_seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, change_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
 	`, userID, localID, 1, title, description, status, priority, due, now, now, now, completedAt, seq)
 	if err != nil {
 		return 0, err
@@ -1557,7 +1719,9 @@ func UnlockUserAccount(userID int64) error {
 	return err
 }
 
-// DeleteUser 删除用户（硬删除），并级联清理其名下业务数据（admin_logs 保留用于审计）
+// DeleteUser 删除用户（硬删除），并级联清理其名下业务数据；
+// admin_logs 中仅清理 admin_id 指向该用户的记录（外键约束），
+// 其作为操作目标的审计记录（target_* 无外键）保留
 func DeleteUser(userID int64) error {
 	// 检查是否为最后一个管理员
 	var adminCount int
@@ -1605,6 +1769,9 @@ func DeleteUser(userID int64) error {
 		{"DELETE FROM devices WHERE user_id = ?", userID},
 		{"DELETE FROM tokens WHERE user_id = ?", userID},
 		{"DELETE FROM login_logs WHERE email = ?", email},
+		// admin_logs 外键指向 users(id)：外键约束生效后，须先清日志再删用户，
+		// 否则删除有操作记录的管理员会因 FOREIGN KEY 冲突失败
+		{"DELETE FROM admin_logs WHERE admin_id = ?", userID},
 		{"DELETE FROM users WHERE id = ?", userID},
 	}
 	for _, s := range stmts {
@@ -1635,7 +1802,8 @@ func LogExportAction(userID int, exportType, format string, count int) error {
 
 // GetAdminLogs 获取管理员操作日志
 func GetAdminLogs(filters map[string]string) ([]map[string]interface{}, error) {
-	query := "SELECT * FROM admin_logs WHERE 1=1"
+	// 显式列名：与下方 Scan 列序一一对应，避免给表加列后 SELECT * 改变列序导致 Scan 失败
+	query := "SELECT id, admin_id, admin_email, action, target_user_id, target_email, details, ip_address, timestamp FROM admin_logs WHERE 1=1"
 	args := []interface{}{}
 
 	if email, ok := filters["email"]; ok && email != "" {
@@ -1709,7 +1877,8 @@ func GetAdminLogs(filters map[string]string) ([]map[string]interface{}, error) {
 
 // GetLoginLogsWithFilters 获取登录日志（带过滤）
 func GetLoginLogsWithFilters(filters map[string]string) ([]map[string]interface{}, error) {
-	query := "SELECT * FROM login_logs WHERE 1=1"
+	// 显式列名：与下方 Scan 列序一一对应，避免给表加列后 SELECT * 改变列序导致 Scan 失败
+	query := "SELECT id, email, ip_address, success, timestamp FROM login_logs WHERE 1=1"
 	args := []interface{}{}
 
 	if email, ok := filters["email"]; ok && email != "" {

@@ -38,7 +38,7 @@ JWT_SECRET=test-secret-key-for-unit-tests-1234567890 DEVICE_KEY_KEK=0123456789ab
 ### Frontend (React/TypeScript)
 ```bash
 cd web
-npm install && npm start                    # Dev server (Vite)
+npm ci && npm run dev                       # Dev server (Vite)
 npm run build                               # Production build
 npm test                                    # Vitest 单元/组件测试
 ```

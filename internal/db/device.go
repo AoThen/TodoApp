@@ -11,32 +11,64 @@ import (
 // ErrDeviceOwnedByOther 表示 device_id 已被其他账号占用
 var ErrDeviceOwnedByOther = errors.New("设备已被其他账号占用")
 
-// RegisterDevice 注册或更新设备（encryptedKey 为 KEK 封装后的设备密钥密文）。
-// 同一 device_id 重复配对时更新原记录；若已被其他账号占用则报错。
-func RegisterDevice(userID int, deviceType, deviceID, pairingKey, serverURL, encryptedKey string) error {
-	now := time.Now().UTC()
+// PairPendingDevice 原子认领待配对密钥并注册设备（单事务）：
+// 先 DELETE 认领待配对行（is_active=0），同一事务内完成设备注册/更新并提交。
+// 并发重复消费同一密钥时仅一个请求能认领成功（DELETE RowsAffected=1）；
+// 注册失败（如 device_id 属于其他账号）整体回滚，待配对记录保留可重试。
+// 返回 claimed=false 表示密钥已被其他请求消费（或不存在）。
+// 同一 device_id 重复配对时更新原记录，但仅限本人名下设备。
+func PairPendingDevice(userID int, deviceType, deviceID, pairingKey, serverURL, encryptedKey string) (bool, error) {
+	tx, err := DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnExit(tx)
 
+	res, err := tx.Exec(
+		// 认领时一并校验未过期：校验与认领之间过期也占用密钥（NULL 视为过期）
+		"DELETE FROM devices WHERE user_id = ? AND pairing_key = ? AND is_active = 0 AND pairing_expires_at > ?",
+		userID, pairingKey, time.Now().UTC(),
+	)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if claimed == 0 {
+		return false, nil
+	}
+
+	now := time.Now().UTC()
 	var existingUser int
-	err := DB.QueryRow("SELECT user_id FROM devices WHERE device_id = ?", deviceID).Scan(&existingUser)
-	if err == nil {
+	err = tx.QueryRow("SELECT user_id FROM devices WHERE device_id = ?", deviceID).Scan(&existingUser)
+	switch {
+	case err == nil:
 		if existingUser != userID {
-			return ErrDeviceOwnedByOther
+			return false, ErrDeviceOwnedByOther
 		}
-		_, err = DB.Exec(
+		if _, err := tx.Exec(
 			"UPDATE devices SET device_type = ?, pairing_key = ?, server_url = ?, paired_at = ?, last_seen = ?, is_active = 1, encryption_key = ? WHERE device_id = ? AND user_id = ?",
 			deviceType, pairingKey, serverURL, now, now, encryptedKey, deviceID, userID,
-		)
-		return err
-	}
-	if err != sql.ErrNoRows {
-		return err
+		); err != nil {
+			return false, err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.Exec(
+			"INSERT INTO devices (user_id, device_type, device_id, pairing_key, server_url, paired_at, last_seen, is_active, encryption_key) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+			userID, deviceType, deviceID, pairingKey, serverURL, now, now, encryptedKey,
+		); err != nil {
+			return false, err
+		}
+	default:
+		return false, err
 	}
 
-	_, err = DB.Exec(
-		"INSERT INTO devices (user_id, device_type, device_id, pairing_key, server_url, paired_at, last_seen, is_active, encryption_key) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
-		userID, deviceType, deviceID, pairingKey, serverURL, now, now, encryptedKey,
-	)
-	return err
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // GetDeviceEncryptionKeySealed 获取活动设备的加密密钥密文（KEK 封装）。
@@ -162,15 +194,6 @@ func GetDeviceTypeByDeviceID(deviceID string) (string, error) {
 	var deviceType sql.NullString
 	err := DB.QueryRow("SELECT device_type FROM devices WHERE device_id = ?", deviceID).Scan(&deviceType)
 	return deviceType.String, err
-}
-
-// ClearPendingPairing 清理已使用的待配对记录，防止 devices 表堆积 is_active=0 的垃圾行
-func ClearPendingPairing(userID int, pairingKey string) error {
-	_, err := DB.Exec(
-		"DELETE FROM devices WHERE user_id = ? AND pairing_key = ? AND is_active = 0",
-		userID, pairingKey,
-	)
-	return err
 }
 
 // GeneratePairingKey 生成64字符随机配对密钥

@@ -63,8 +63,8 @@ TodoApp 是一个功能强大的跨平台任务管理应用，支持离线优先
 ## 快速开始
 
 ### 环境要求
-- Go 1.20+
-- Node.js 18+
+- Go 1.26+
+- Node.js 22+
 - Android Studio (Android 开发)
 - GCC (SQLite 需要)
 
@@ -88,7 +88,7 @@ export DEVICE_KEY_KEK="$(openssl rand -hex 32)"
 # INITIAL_ADMIN_EMAIL - 初始管理员邮箱 (首次启动必需)
 export INITIAL_ADMIN_EMAIL="admin@example.com"
 #
-# INITIAL_ADMIN_PASSWORD - 初始管理员密码 (首次启动必需，至少8字符)
+# INITIAL_ADMIN_PASSWORD - 初始管理员密码 (首次启动必需，至少16字节且需通过强度校验)
 export INITIAL_ADMIN_PASSWORD="$(openssl rand -base64 32)!aA1"
 ```
 
@@ -103,8 +103,8 @@ CGO_ENABLED=1 go run main.go
 ### 4. 启动 Web 前端
 ```bash
 cd web
-npm install
-npm start
+npm ci
+npm run dev
 # 前端将在 http://localhost:3000 启动
 ```
 
@@ -247,7 +247,7 @@ todoapp/
 ## 技术栈
 
 ### 后端
-- Go 1.19+
+- Go 1.26+
 - SQLite3 (WAL 模式)
 - Gorilla Mux (路由)
 - golang-jwt (JWT 认证)
@@ -303,7 +303,7 @@ todoapp/
 - [ ] `WS_ALLOWED_ORIGINS` 配置为前端实际域名（逗号分隔）：production 下留空将拒绝启动
 - [ ] `ALLOWED_ORIGINS` 按部署方式配置：前端与后端同源时可留空；分离部署必须配置实际域名
 - [ ] `TRUSTED_PROXY_CIDRS` 只包含 TLS 代理的地址，且代理覆盖转发头
-- [ ] `SERVER_URL` 为实际的对外 HTTPS 来源地址；`make deploy` 只发布 Nginx 的 `443`，不发布 Go 的 `8080`
+- [ ] `SERVER_URL` 为实际的对外 HTTPS 来源地址；`make deploy` 发布 Nginx 的 `443`（TLS）与 `80`（仅 301 跳转），不发布 Go 的 `8080`
 - [ ] 分别运行 `openssl rand -hex 32` 生成 `JWT_SECRET` 和 `DEVICE_KEY_KEK`，不要复用或使用占位值
 - [ ] `INITIAL_ADMIN_PASSWORD` 使用强随机密码，部署后及时修改
 
@@ -312,7 +312,7 @@ todoapp/
 ### 后端 (Go)
 ```bash
 go run main.go                              # 开发服务器
-CGO_ENABLED=1 go build -o todoapp-server .  # 生产构建
+CGO_ENABLED=1 go build -tags sqlite_fts5 -o todoapp-server .  # 生产构建
 JWT_SECRET=test-secret-key-for-unit-tests-1234567890 DEVICE_KEY_KEK=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef go test ./...                                # 运行测试（需 JWT_SECRET / DEVICE_KEY_KEK）
 JWT_SECRET=test-secret-key-for-unit-tests-1234567890 DEVICE_KEY_KEK=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef go test -v ./internal/db -run TestInitDB    # 运行单个测试
 ```
@@ -320,7 +320,7 @@ JWT_SECRET=test-secret-key-for-unit-tests-1234567890 DEVICE_KEY_KEK=0123456789ab
 ### 前端 (React/TypeScript)
 ```bash
 cd web
-npm install && npm start                    # 开发服务器（Vite）
+npm ci && npm run dev                       # 开发服务器（Vite）
 npm run build                               # 生产构建
 npm test                                    # Vitest 单元/组件测试
 ```

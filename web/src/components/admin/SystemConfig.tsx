@@ -50,9 +50,6 @@ const SystemConfig: React.FC = () => {
     max_login_attempts: '最大登录失败尝试次数',
     login_attempt_window_minutes: '登录尝试计数时间窗口（分钟）',
     lockout_duration_minutes: '账户锁定持续时间（分钟）',
-    access_token_duration_minutes: '访问令牌有效期（分钟）',
-    refresh_token_duration_days: '刷新令牌有效期（天）',
-    allow_public_registration: '是否允许公开注册',
   };
 
   if (loading) {

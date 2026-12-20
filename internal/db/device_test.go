@@ -75,3 +75,62 @@ func TestPairingExpiryLifecycle(t *testing.T) {
 		t.Error("无过期时间的存量行应被清理")
 	}
 }
+
+// TestPairPendingDeviceClaimsOnce 验证配对密钥原子消费：同一密钥只能认领一次；
+// 注册失败整体回滚时待配对记录保留可重试；过期密钥不可认领
+func TestPairPendingDeviceClaimsOnce(t *testing.T) {
+	setupTestDB(t)
+	userID := int(createTestUser(t, "pair-a@example.com", "user"))
+	otherID := int(createTestUser(t, "pair-b@example.com", "user"))
+
+	key, _, err := CreatePendingPairing(userID, "android")
+	if err != nil {
+		t.Fatalf("创建待配对密钥失败: %v", err)
+	}
+	claimed, err := PairPendingDevice(userID, "android", "dev-1", key, "https://example.com", "sealed")
+	if err != nil || !claimed {
+		t.Fatalf("首次认领应成功，got claimed=%v err=%v", claimed, err)
+	}
+	// 同一密钥再次认领失败（已被消费）
+	claimed, err = PairPendingDevice(userID, "android", "dev-2", key, "https://example.com", "sealed")
+	if err != nil || claimed {
+		t.Fatalf("重复认领应失败，got claimed=%v err=%v", claimed, err)
+	}
+
+	// 其他账号先占用 dev-shared，随后用户 A 认领密钥时因设备归属冲突回滚：
+	// 待配对记录应保留可重试
+	otherKey, _, err := CreatePendingPairing(otherID, "android")
+	if err != nil {
+		t.Fatalf("创建待配对密钥失败: %v", err)
+	}
+	if claimed, err := PairPendingDevice(otherID, "android", "dev-shared", otherKey, "https://example.com", "sealed"); err != nil || !claimed {
+		t.Fatalf("占用设备失败，got claimed=%v err=%v", claimed, err)
+	}
+	key2, _, err := CreatePendingPairing(userID, "android")
+	if err != nil {
+		t.Fatalf("创建待配对密钥失败: %v", err)
+	}
+	claimed, err = PairPendingDevice(userID, "android", "dev-shared", key2, "https://example.com", "sealed")
+	if err == nil || claimed {
+		t.Fatalf("device_id 所有权冲突应报错并回滚，got claimed=%v err=%v", claimed, err)
+	}
+	if exists, _, err := ValidatePendingPairing(userID, key2); err != nil || !exists {
+		t.Fatalf("回滚后待配对记录应保留，got exists=%v err=%v", exists, err)
+	}
+	if claimed, err := PairPendingDevice(userID, "android", "dev-own", key2, "https://example.com", "sealed"); err != nil || !claimed {
+		t.Fatalf("回滚后重试应成功，got claimed=%v err=%v", claimed, err)
+	}
+
+	// 过期密钥不可认领，且记录不被消费（交由过期清理处理）
+	keyExp, _, err := CreatePendingPairing(userID, "android")
+	if err != nil {
+		t.Fatalf("创建待配对密钥失败: %v", err)
+	}
+	if _, err := DB.Exec("UPDATE devices SET pairing_expires_at = ? WHERE pairing_key = ?", time.Now().UTC().Add(-time.Minute), keyExp); err != nil {
+		t.Fatalf("更新过期时间失败: %v", err)
+	}
+	claimed, err = PairPendingDevice(userID, "android", "dev-exp", keyExp, "https://example.com", "sealed")
+	if err != nil || claimed {
+		t.Fatalf("过期密钥不应可认领，got claimed=%v err=%v", claimed, err)
+	}
+}

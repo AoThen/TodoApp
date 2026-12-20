@@ -48,6 +48,29 @@ jobs:
           version: v2.16.0
           args: --timeout=5m
 
+  security-scan:
+    name: 安全扫描
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: npm audit
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+
   web-test:
     name: Web 单元测试
     runs-on: ubuntu-latest

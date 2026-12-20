@@ -30,18 +30,18 @@
 Dockerfile 使用三个阶段：
 
 **阶段 1: 前端构建器**
-- 基础镜像: `node:18-alpine`
+- 基础镜像: `node:22-alpine`
 - 安装依赖并构建 React 应用
-- 输出: `web/build/` 目录
+- 输出: `/app/build`（最终阶段复制到镜像内 `web/build`）
 
 **阶段 2: 后端构建器**
-- 基础镜像: `golang:1.21-alpine`
+- 基础镜像: `golang:1.26-bookworm`
 - 安装 GCC 和 SQLite 开发库
 - 静态链接编译 Go 应用
 - 输出: `todoapp-server` 可执行文件
 
 **阶段 3: 最终镜像**
-- 基础镜像: `alpine:3.19` (约 5MB)
+- 基础镜像: `alpine:3.21` (约 5MB)
 - 只包含运行时依赖
 - 非root用户运行
 - 最终镜像大小: 约 50MB
@@ -273,9 +273,9 @@ curl http://localhost:8080/api/v1/health
 
 | 阶段 | 镜像 | 大小 |
 |------|------|------|
-| 前端构建器 | node:18-alpine | ~150MB |
-| 后端构建器 | golang:1.21-alpine | ~300MB |
-| 最终镜像 | alpine:3.19 | ~50MB |
+| 前端构建器 | node:22-alpine | ~150MB |
+| 后端构建器 | golang:1.26-bookworm | ~300MB |
+| 最终镜像 | alpine:3.21 | ~50MB |
 
 ---
 
@@ -298,7 +298,7 @@ docker-compose up -d --build
 
 ```bash
 # 更新 Alpine
-docker pull alpine:3.19
+docker pull alpine:3.21
 
 # 重新构建
 make rebuild

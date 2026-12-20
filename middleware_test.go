@@ -298,7 +298,7 @@ func TestHeadersMiddleware(t *testing.T) {
 	expected := map[string]string{
 		"X-Content-Type-Options":    "nosniff",
 		"X-Frame-Options":           "DENY",
-		"Content-Security-Policy":   "default-src 'self'",
+		"Content-Security-Policy":   "default-src 'self'; img-src 'self' data:",
 		"Cache-Control":             "no-store, no-cache, must-revalidate",
 		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 	}
