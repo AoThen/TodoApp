@@ -112,6 +112,9 @@ class NotificationFragment : Fragment() {
                 val notifications = notificationManager.getNotifications(currentPage, pageSize)
                 adapter.submitList(notifications)
                 updateUnreadCount()
+            } catch (e: CancellationException) {
+                // Fragment 销毁取消协程：不能吞掉取消，否则 continue 执行 requireContext() 崩溃
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e(Config.TAG, "Failed to load notifications", e)
                 Toast.makeText(requireContext(), "加载失败", Toast.LENGTH_SHORT).show()
@@ -126,7 +129,14 @@ class NotificationFragment : Fragment() {
 
     private fun handleMarkAsRead(notificationId: Long) {
         lifecycleScope.launch {
-            val success = notificationManager.markAsRead(notificationId)
+            val success = try {
+                notificationManager.markAsRead(notificationId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e(Config.TAG, "Failed to mark as read", e)
+                false
+            }
             if (success) {
                 loadNotifications()
             } else {
@@ -137,7 +147,14 @@ class NotificationFragment : Fragment() {
 
     private fun handleDelete(notificationId: Long) {
         lifecycleScope.launch {
-            val success = notificationManager.deleteNotification(notificationId)
+            val success = try {
+                notificationManager.deleteNotification(notificationId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e(Config.TAG, "Failed to delete notification", e)
+                false
+            }
             if (success) {
                 loadNotifications()
             } else {
@@ -155,6 +172,8 @@ class NotificationFragment : Fragment() {
             } else {
                 Toast.makeText(requireContext(), "没有未读通知", Toast.LENGTH_SHORT).show()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e(Config.TAG, "Failed to mark all as read", e)
             Toast.makeText(requireContext(), "操作失败", Toast.LENGTH_SHORT).show()
@@ -183,6 +202,8 @@ class NotificationFragment : Fragment() {
             } else {
                 Toast.makeText(requireContext(), "没有通知可清空", Toast.LENGTH_SHORT).show()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e(Config.TAG, "Failed to clear notifications", e)
             Toast.makeText(requireContext(), "操作失败", Toast.LENGTH_SHORT).show()

@@ -27,6 +27,7 @@ import com.todoapp.data.local.Task
 import com.todoapp.data.sync.DeltaSyncWorker
 import com.todoapp.databinding.FragmentTaskListBinding
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import java.util.Locale
@@ -80,14 +81,20 @@ class TaskListFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             val count = try {
                 conflictDao.countConflicts()
+            } catch (e: CancellationException) {
+                // 视图销毁会取消该协程：不能吞掉取消，否则后续仍会执行 binding 访问导致 NPE
+                throw e
             } catch (e: Exception) {
                 0
             }
-            if (count > 0) {
-                binding.tvConflictBanner.text = getString(R.string.conflict_banner, count)
-                binding.layoutConflictBanner.visibility = View.VISIBLE
-            } else {
-                binding.layoutConflictBanner.visibility = View.GONE
+            // 查询完成时视图可能已销毁（onDestroyView 置空 _binding）：判空后再触达 UI
+            _binding?.let {
+                if (count > 0) {
+                    it.tvConflictBanner.text = getString(R.string.conflict_banner, count)
+                    it.layoutConflictBanner.visibility = View.VISIBLE
+                } else {
+                    it.layoutConflictBanner.visibility = View.GONE
+                }
             }
         }
     }

@@ -125,7 +125,12 @@ class TaskListViewModel @Inject constructor(
         }
 
         networkCallback = callback
-        connectivityManager.registerNetworkCallback(networkRequest, callback)
+        try {
+            connectivityManager.registerNetworkCallback(networkRequest, callback)
+        } catch (e: Exception) {
+            // 系统回调耗尽（未注销实例累积）或无网络能力时降级：保持默认在线态，不阻塞主界面
+            android.util.Log.w("TaskListViewModel", "网络回调注册失败，降级为默认连接状态", e)
+        }
         updateConnectionStatus()
     }
 
@@ -213,7 +218,11 @@ class TaskListViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         networkCallback?.let {
-            connectivityManager.unregisterNetworkCallback(it)
+            try {
+                connectivityManager.unregisterNetworkCallback(it)
+            } catch (e: Exception) {
+                android.util.Log.w("TaskListViewModel", "网络回调注销失败", e)
+            }
         }
         networkCallback = null
         syncObservationJob?.cancel()

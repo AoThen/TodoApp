@@ -51,6 +51,8 @@ class ConflictsFragment : Fragment() {
     }
 
     private fun refresh() {
+        // resolve 回调来自 viewModelScope（长于视图生命周期）：视图已销毁时直接跳过
+        if (_binding == null) return
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.loadConflicts().let { conflicts ->
                 adapter.submit(conflicts)
@@ -112,7 +114,9 @@ class ConflictsFragment : Fragment() {
     }
 
     private fun toast(msg: String) {
-        Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+        // 异步回调触发时 Fragment 可能已 detach：context 为空则放弃提示
+        val ctx = context ?: return
+        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroyView() {

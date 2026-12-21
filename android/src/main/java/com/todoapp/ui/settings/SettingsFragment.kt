@@ -166,6 +166,8 @@ class SettingsFragment : Fragment() {
                 RetrofitClient.setBaseUrl(newUrl)
             }
             NotificationSocketController.stop()
+            // suspend 恢复时视图可能已被销毁（用户切走 tab/返回）：守卫后再触达 binding/requireContext
+            if (_binding == null || !isAdded) return@launch
             Toast.makeText(requireContext(), R.string.settings_server_url_changed, Toast.LENGTH_LONG).show()
             if (AppConfig.isGuestMode(appContext)) {
                 // 游客态无会话可重置：原地刷新展示地址即可
@@ -219,6 +221,8 @@ class SettingsFragment : Fragment() {
             // 清空待同步队列：防止旧账号的离线修改以新账号身份上传，造成跨账号串写
             taskRepository.clearDeltaQueue()
             NotificationSocketController.stop()
+            // 离线时登出等待超时可达 30s：恢复时视图多半已被销毁，守卫后再触达 UI/导航
+            if (_binding == null || !isAdded) return@launch
             Toast.makeText(requireContext(), R.string.settings_logout_done, Toast.LENGTH_SHORT).show()
             findNavController().navigate(
                 R.id.loginFragment,
