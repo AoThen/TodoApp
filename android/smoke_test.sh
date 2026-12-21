@@ -65,6 +65,10 @@ guest_smoke() {
   adb shell settings put global window_animation_scale 0
   adb shell settings put global transition_animation_scale 0
   adb shell settings put global animator_duration_scale 0
+  # 无 device profile 的默认 AVD 仅 320x640dp：配对页无滚动容器，游客按钮在屏外不可点；
+  # 临时切到常规手机分辨率（1080x2400/420dpi ≈ 411x914dp）保证按钮可见，结束时恢复
+  adb shell wm size 1080x2400
+  adb shell wm density 420
   sleep 2
 
   dump_ui() {
@@ -157,16 +161,16 @@ PY
     echo "PASS guest: 进入游客模式 + 7 次底栏切换后存活 pid=$PID"
   fi
   adb shell am force-stop com.todoapp
+  adb shell wm size reset
+  adb shell wm density reset
 }
 guest_smoke
 
 if [ "$FAILED" -eq 1 ]; then
   {
     echo "## Android 启动冒烟失败"
-    '```'
     tail -120 crash_light.log crash_dark.log crash_guest.log 2>/dev/null
     tail -40 errors_light.log errors_dark.log 2>/dev/null
-    '```'
   } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
   exit 1
 fi
