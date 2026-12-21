@@ -28,7 +28,10 @@ class ConflictListViewModel @Inject constructor(
     private val taskRepository: TaskRepository
 ) : ViewModel() {
 
-    private val apiService = RetrofitClient.getApiService(context)
+    // 懒加载：RetrofitClient.getApiService 会构造 PersistentCookieJar（release 下安全存储
+    // 不可用时 fail-closed 抛 IllegalStateException），急切初始化会让"打开页面"就崩；
+    // 延迟到真正"使用服务器"裁决时再触发，异常由 resolveUseServer 的既有 catch 接住
+    private val apiService by lazy { RetrofitClient.getApiService(context) }
 
     /** 待解决冲突列表 */
     suspend fun loadConflicts(): List<Conflict> = conflictDao.getAllConflicts()

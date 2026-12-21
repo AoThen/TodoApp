@@ -95,41 +95,47 @@ class NotificationWebSocket(
         currentToken = com.todoapp.data.remote.RetrofitClient.getAccessToken(context).ifEmpty { initialToken }
         // URL 零凭证：token/加密协商/设备标识随首条明文握手消息送达，不进入 URL 与自定义头
         val url = "$wsProtocol$serverAddress/ws"
-        val request = Request.Builder()
-            .url(url)
-            .build()
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .build()
 
-        webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                android.util.Log.d(Config.TAG, "WebSocket connected to $serverAddress")
-                reconnectAttempts = 0
-                sendHandshake()
-            }
+            webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    android.util.Log.d(Config.TAG, "WebSocket connected to $serverAddress")
+                    reconnectAttempts = 0
+                    sendHandshake()
+                }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleMessage(text, false)
-            }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleMessage(text, false)
+                }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                handleMessage(bytes.toByteArray(), encryptionEnabled)
-            }
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    handleMessage(bytes.toByteArray(), encryptionEnabled)
+                }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                android.util.Log.d(Config.TAG, "WebSocket closing: $code - $reason")
-            }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    android.util.Log.d(Config.TAG, "WebSocket closing: $code - $reason")
+                }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                android.util.Log.d(Config.TAG, "WebSocket closed: $code - $reason")
-                ready = false
-                handleReconnect()
-            }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    android.util.Log.d(Config.TAG, "WebSocket closed: $code - $reason")
+                    ready = false
+                    handleReconnect()
+                }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                android.util.Log.e(Config.TAG, "WebSocket error", t)
-                ready = false
-                handleReconnect()
-            }
-        })
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    android.util.Log.e(Config.TAG, "WebSocket error", t)
+                    ready = false
+                    handleReconnect()
+                }
+            })
+        } catch (e: Exception) {
+            // URL 非法/建连异常：不抛出，交给既有重连退避节奏重试
+            android.util.Log.e(Config.TAG, "WebSocket 建连失败", e)
+            handleReconnect()
+        }
     }
 
     private fun sendHandshake() {

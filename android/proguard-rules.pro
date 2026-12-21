@@ -1,6 +1,8 @@
 # 保留 Retrofit 模型和API
 -keep class com.todoapp.data.remote.** { *; }
 -keep class com.todoapp.data.repository.** { *; }
+# 保留导入导出模型：ExportedTask 的 Gson 序列化依赖原始字段名，混淆会导致导出 JSON 字段名乱码
+-keep class com.todoapp.data.backup.** { *; }
 
 # 保留 Room 实体和DAO
 -keep @androidx.room.Entity class *
