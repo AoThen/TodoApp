@@ -89,7 +89,7 @@ class ConflictListViewModel @Inject constructor(
                             onError("获取服务器版本失败，冲突保留")
                         }
                     } else {
-                        when (val r = taskRepository.applyServerTask(conflict.localId, server)) {
+                        when (taskRepository.applyServerTask(conflict.localId, server)) {
                             is Result.Success -> {
                                 conflictDao.deleteConflict(conflict.id)
                                 onDone()

@@ -1,11 +1,6 @@
 package com.todoapp.ui
 
-import android.app.Application
-import androidx.collection.SparseArrayCompat
-import androidx.navigation.NavAction
-import androidx.navigation.NavDestination
-import androidx.navigation.NavGraph
-import androidx.navigation.NavInflater
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.todoapp.R
 import org.junit.Assert.assertTrue
@@ -13,11 +8,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.xmlpull.v1.XmlPullParser
 
 /**
- * 导航图配置防回归：缺 app:destination 的 action 膨胀后 destinationId 默认为 0，
+ * 导航图配置防回归：缺 app:destination 的 <action> 膨胀后 destinationId 默认为 0，
  * navigate() 时退化为"只弹栈不导航"的空操作（历史缺陷：登录成功后弹空回退栈白屏）。
- * 这里强制每个 action 必须显式声明目的地。
+ * 直接解析 XML 资源断言每个 action 都声明了目的地，不依赖 navigation 库内部 API。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -25,39 +21,27 @@ class NavigationGraphTest {
 
     @Test
     fun everyActionDeclaresDestination() {
-        val context = ApplicationProvider.getApplicationContext<Application>()
-        val graph = NavInflater(context).inflate(R.navigation.nav_graph)
-        val visited = HashSet<Int>()
-        walk(graph, visited)
-        assertTrue("nav_graph 未包含任何目的地", visited.isNotEmpty())
-    }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val parser = context.resources.openXmlResource(R.navigation.nav_graph)
 
-    private fun walk(node: NavDestination, visited: MutableSet<Int>) {
-        if (!visited.add(node.id)) return
-        node.actions().forEach { (actionId, action) ->
+        var actionCount = 0
+        var type: Int
+        while (parser.next().also { type = it } != XmlPullParser.END_DOCUMENT) {
+            if (type != XmlPullParser.START_TAG || parser.name != "action") continue
+            actionCount++
+            val destination = parser.getAttributeValue(APP_NAMESPACE, "destination")
+            val destResId = destination?.toIntOrNull()
             assertTrue(
-                "目的地 ${node.id} 下的 action ${actionId} 缺 app:destination" +
-                    "（destinationId=${action.destinationId}，运行时会退化为只弹栈的无效导航）",
-                action.destinationId != 0
+                "action ${parser.getAttributeValue(ANDROID_NAMESPACE, "id")} 缺 app:destination" +
+                    "（缺省时 destinationId=0，运行时会退化为只弹栈的无效导航）",
+                destResId != null && destResId != 0
             )
         }
-        if (node is NavGraph) {
-            for (i in 0 until node.nodes.size()) {
-                node.nodes.valueAt(i)?.let { walk(it, visited) }
-            }
-        }
+        assertTrue("nav_graph 未包含任何 action（XML 结构变更可能导致本测试失效）", actionCount > 0)
     }
 
-    /**
-     * NavDestination.actions 为私有字段（SparseArrayCompat<NavAction>，键为 action id）：
-     * 仅测试反射获取，不动生产 API。NavAction 在 2.7.6 无公开 id 属性，action id 取 SparseArray 的键。
-     */
-    private fun NavDestination.actions(): List<Pair<Int, NavAction>> {
-        val field = NavDestination::class.java.getDeclaredField("actions")
-        field.isAccessible = true
-        val sparse = field.get(this) as SparseArrayCompat<*>
-        return (0 until sparse.size()).map { i ->
-            sparse.keyAt(i) to (sparse.valueAt(i) as NavAction)
-        }
+    private companion object {
+        const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
+        const val APP_NAMESPACE = "http://schemas.android.com/apk/res-auto"
     }
 }
