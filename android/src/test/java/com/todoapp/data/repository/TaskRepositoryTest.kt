@@ -3,6 +3,7 @@ package com.todoapp.data.repository
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.Gson
+import com.todoapp.config.AppConfig
 import com.todoapp.data.local.AppDatabase
 import com.todoapp.data.local.Task
 import com.todoapp.data.remote.RetrofitClient
@@ -10,6 +11,7 @@ import com.todoapp.utils.Result
 import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -95,6 +97,20 @@ class TaskRepositoryTest {
         every { RetrofitClient.getAccessToken(any()) } returns fakeJwt("77")
         val task = (repository.createTask("任务B") as Result.Success).data
         assertEquals("77", task.userId)
+    }
+
+    @Test
+    fun createTask_usesGuestUserIdWhenGuestModeEnabledEvenWithToken() = runBlocking {
+        // 游客态优先于残留令牌：任务必须归属游客标识，登录后 migrateGuestTasks 才能并入
+        AppConfig.setGuestMode(context, true)
+        try {
+            val task = (repository.createTask("游客任务C") as Result.Success).data
+            assertEquals(AppConfig.GUEST_USER_ID, task.userId)
+            val tasks = repository.getAllTasks().first()
+            assertTrue(tasks.any { it.localId == task.localId })
+        } finally {
+            AppConfig.setGuestMode(context, false)
+        }
     }
 
     @Test

@@ -43,4 +43,20 @@ class NavigationGuardTest {
         assertEquals(null, NavigationGuard.requiredDestination(false, true, true))
         assertEquals(null, NavigationGuard.requiredDestination(true, true, true))
     }
+
+    @Test
+    fun `冷启动游客态应正向进入主界面`() {
+        assertTrue(NavigationGuard.shouldForwardFromPairing(true, false, false))
+        assertTrue(NavigationGuard.shouldForwardFromPairing(true, true, false))
+        assertTrue(NavigationGuard.shouldForwardFromPairing(true, false, true))
+        assertTrue(NavigationGuard.shouldForwardFromPairing(true, true, true))
+    }
+
+    @Test
+    fun `冷启动仅已配对且已登录时正向进入主界面`() {
+        assertFalse(NavigationGuard.shouldForwardFromPairing(false, false, false))
+        assertFalse(NavigationGuard.shouldForwardFromPairing(false, false, true))
+        assertFalse(NavigationGuard.shouldForwardFromPairing(false, true, false))
+        assertTrue(NavigationGuard.shouldForwardFromPairing(false, true, true))
+    }
 }
