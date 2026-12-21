@@ -22,20 +22,22 @@ class NavigationGraphTest {
     @Test
     fun everyActionDeclaresDestination() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val parser = context.resources.openXmlResource(R.navigation.nav_graph)
+        val parser = context.resources.getXml(R.navigation.nav_graph)
 
         var actionCount = 0
-        var type: Int
-        while (parser.next().also { type = it } != XmlPullParser.END_DOCUMENT) {
-            if (type != XmlPullParser.START_TAG || parser.name != "action") continue
-            actionCount++
-            val destination = parser.getAttributeValue(APP_NAMESPACE, "destination")
-            val destResId = destination?.toIntOrNull()
-            assertTrue(
-                "action ${parser.getAttributeValue(ANDROID_NAMESPACE, "id")} 缺 app:destination" +
-                    "（缺省时 destinationId=0，运行时会退化为只弹栈的无效导航）",
-                destResId != null && destResId != 0
-            )
+        var type = parser.next()
+        while (type != XmlPullParser.END_DOCUMENT) {
+            if (type == XmlPullParser.START_TAG && parser.name == "action") {
+                actionCount++
+                val destination = parser.getAttributeValue(APP_NAMESPACE, "destination")
+                val destResId = destination?.toIntOrNull()
+                assertTrue(
+                    "action ${parser.getAttributeValue(ANDROID_NAMESPACE, "id")} 缺 app:destination" +
+                        "（缺省时 destinationId=0，运行时会退化为只弹栈的无效导航）",
+                    destResId != null && destResId != 0
+                )
+            }
+            type = parser.next()
         }
         assertTrue("nav_graph 未包含任何 action（XML 结构变更可能导致本测试失效）", actionCount > 0)
     }
