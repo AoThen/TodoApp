@@ -28,6 +28,11 @@ class TaskRepository(
     fun getAllTasks(): Flow<List<Task>> = taskDao.getAllTasks(getCurrentUserId())
 
     private fun getCurrentUserId(): String {
+        // 游客态优先：进入游客模式前若残留登录令牌（如从"重新配对"入口进游客），
+        // 任务必须归属游客标识，否则登录后 migrateGuestTasks 永远找不到这批数据
+        if (AppConfig.isGuestMode(context)) {
+            return AppConfig.GUEST_USER_ID
+        }
         return try {
             val token = RetrofitClient.getAccessToken(context)
             if (token.isNotEmpty()) {

@@ -23,4 +23,14 @@ object NavigationGuard {
             !isUserLoggedIn -> R.id.loginFragment
             else -> null
         }
+
+    /**
+     * 冷启动正向跳转决策：从配对页（start destination）是否应直接前进到主界面。
+     * 游客态已持久化、或"已配对且已登录"的既有会话，冷启动不应把用户挡在配对页。
+     */
+    fun shouldForwardFromPairing(
+        isGuestMode: Boolean,
+        isUserPaired: Boolean,
+        isUserLoggedIn: Boolean
+    ): Boolean = isGuestMode || (isUserPaired && isUserLoggedIn)
 }

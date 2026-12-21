@@ -31,7 +31,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        setupNavigation()
+        setupNavigation(savedInstanceState)
         observeSessionExpiry()
     }
 
@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
         NotificationSocketController.stop()
     }
 
-    private fun setupNavigation() {
+    private fun setupNavigation(savedInstanceState: Bundle?) {
         val navHostFragment = supportFragmentManager
             .findFragmentById(R.id.nav_host_fragment)
         if (navHostFragment !is NavHostFragment) return
@@ -54,6 +54,26 @@ class MainActivity : AppCompatActivity() {
 
         val bottomNav = findViewById<BottomNavigationView>(R.id.bottom_navigation)
         bottomNav?.setupWithNavController(navController)
+        // 游客/登录/登出等入口会清空回退栈，此后 setupWithNavController 内置的
+        // popUpTo(起始页) 找不到目标、pop 被忽略，每次切 tab 都在栈顶叠加 Fragment/ViewModel
+        // （TaskListViewModel 的网络回调永不注销，注册槽位与内存无界累积，最终注册失败崩溃）。
+        // 覆盖为清栈导航：栈恒为 [graph, 当前 tab]，旧实例随 pop 销毁并触发 onCleared。
+        bottomNav?.setOnItemSelectedListener { item ->
+            if (item.itemId == navController.currentDestination?.id) {
+                // 重复点击当前 tab：不重建 Fragment/ViewModel，保持既有状态
+                true
+            } else {
+                navController.navigate(
+                    item.itemId,
+                    null,
+                    NavOptions.Builder()
+                        .setLaunchSingleTop(true)
+                        .setPopUpTo(0, true)
+                        .build()
+                )
+                true
+            }
+        }
 
         // 统一导航守卫：覆盖冷启动首帧、底栏点击、进程恢复等所有入口，
         // 防止未配对/未登录用户经底栏或深链绕过配对/登录页进入主界面
@@ -86,6 +106,21 @@ class MainActivity : AppCompatActivity() {
             } else if (requiredDestination == null && destination.id == R.id.taskListFragment) {
                 // 已进入主界面：access token 过期则后台静默续期（不阻塞首屏，本地数据照常展示）
                 refreshTokenInBackgroundIfExpired()
+            }
+        }
+
+        // 冷启动（无进程恢复）时起始页是配对页：若已有游客态或"已配对且已登录"会话，
+        // 守卫只会"拦截"不会"前进"，需在此一次性前进到主界面，避免用户停留在配对页。
+        // 系统恢复的进程（savedInstanceState != null）保持原回退栈，不做干预。
+        if (savedInstanceState == null && navController.currentDestination?.id == R.id.pairingFragment) {
+            val app = application as TodoApp
+            if (NavigationGuard.shouldForwardFromPairing(
+                    AppConfig.isGuestMode(this),
+                    app.isUserPaired(),
+                    app.isUserLoggedIn()
+                )
+            ) {
+                navigateClearingBackStack(navController, R.id.taskListFragment)
             }
         }
 

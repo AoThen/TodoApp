@@ -78,6 +78,7 @@
 
         <action
             android:id="@+id/action_addTaskFragment_to_taskListFragment"
+            app:destination="@id/taskListFragment"
             app:popUpTo="@id/taskListFragment"
             app:popUpToInclusive="true" />
     </fragment>

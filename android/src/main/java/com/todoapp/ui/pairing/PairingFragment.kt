@@ -106,7 +106,9 @@ class PairingFragment : Fragment() {
             action()
         } else {
             Toast.makeText(requireContext(), R.string.pairing_login_required_message, Toast.LENGTH_LONG).show()
-            findNavController().navigate(R.id.loginFragment)
+            // 走 action（popUpTo 配对页 inclusive）：清掉配对页再进登录页，
+            // 避免返回键在 配对页↔登录页 之间往返
+            findNavController().navigate(R.id.action_pairingFragment_to_loginFragment)
         }
     }
 
@@ -138,8 +140,12 @@ class PairingFragment : Fragment() {
                             com.todoapp.data.notify.NotificationSocketController.start(requireContext())
                             val app = requireActivity().application as TodoApp
                             if (app.isUserLoggedIn()) {
-                                // 已登录：配对完成后直接进入主界面
-                                findNavController().navigate(R.id.action_pairingFragment_to_taskListFragment)
+                                // 已登录：清栈进入主界面（与登录/游客入口语义一致）
+                                findNavController().navigate(
+                                    R.id.taskListFragment,
+                                    null,
+                                    NavOptions.Builder().setPopUpTo(0, true).build()
+                                )
                             } else {
                                 navigateToLogin()
                             }
@@ -281,7 +287,7 @@ class PairingFragment : Fragment() {
                 viewModel.pairDevice(pairingJson, requireContext())
             } else {
                 Toast.makeText(requireContext(), R.string.pairing_login_required_message, Toast.LENGTH_LONG).show()
-                findNavController().navigate(R.id.loginFragment)
+                findNavController().navigate(R.id.action_pairingFragment_to_loginFragment)
             }
         }
     }

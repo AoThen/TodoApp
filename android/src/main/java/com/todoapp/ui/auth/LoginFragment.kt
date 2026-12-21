@@ -198,7 +198,13 @@ class LoginFragment : Fragment() {
     }
 
     private fun navigateToMainApp() {
-        findNavController().navigate(R.id.action_loginFragment_to_taskListFragment)
+        // 清栈进主界面：登录/游客/登出后的回退栈统一收敛为 [graph, 当前主界面 tab]，
+        // 避免残留 login/pairing 实例导致返回键退回已失效的认证页
+        findNavController().navigate(
+            R.id.taskListFragment,
+            null,
+            NavOptions.Builder().setPopUpTo(0, true).build()
+        )
     }
 
     override fun onDestroyView() {
