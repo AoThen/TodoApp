@@ -53,19 +53,13 @@ interface TailnetBridge {
 /** 直接调用 gomobile 生成的 [Tsnetbridge] 静态方法 */
 class TsnetBridge : TailnetBridge {
 
-    companion object {
-        init {
-            // gomobile 运行时常量/句柄初始化（与 Median 集成一致的防御性调用）
-            try {
-                go.Seq.init()
-            } catch (_: Throwable) {
-                // AAR 缺失等异常由调用方捕获处理
-            }
-        }
-    }
+    // 注意（签名约定）：x/mobile 将 Go int 生成为 Java long——Median 的 CI 已按此验证
+    // （setWatcherInterval(long)/startHTTPProxyOn(String, long): long）；
+    // fork 参考 demo（android/library）里的 Int 调用从未被 CI 编译过，勿以它为准。
 
     private var statusCb: ((String) -> Unit)? = null
     private var logCb: ((String) -> Unit)? = null
+
 
     override fun setCallbacks(onStatus: (String) -> Unit, onLog: (String) -> Unit) {
         statusCb = onStatus

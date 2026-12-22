@@ -12,7 +12,7 @@ import org.json.JSONObject
  * - 非敏感项（hostname/control_url/开关等）走普通 SharedPreferences
  * - 敏感项（AuthKey、自签证书指纹）走 EncryptedSharedPreferences；
  *   安全存储不可用时仅调试/单测环境允许明文回退，release 设备 fail-closed
- *   （敏感项读写静默失败，tailnet 功能降级为不可用）
+ *   （AuthKey 读不到时降级为 keyless 网页批准，不落明文；证书 pin 无法保存）
  */
 class TailnetSettings(context: Context) {
 
@@ -30,6 +30,14 @@ class TailnetSettings(context: Context) {
         fun defaultHostname(): String {
             val hex = java.util.UUID.randomUUID().toString().replace("-", "")
             return "todoapp-" + hex.take(8)
+        }
+
+        /** 轻量读启用标志（仅普通 SP，不构造 EncryptedSharedPreferences；应用启动热路径使用） */
+        fun isFlagEnabled(context: Context): Boolean = try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ENABLED, false)
+        } catch (e: Exception) {
+            false
         }
     }
 

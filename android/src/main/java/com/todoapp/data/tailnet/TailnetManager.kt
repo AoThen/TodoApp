@@ -21,8 +21,8 @@ import java.util.concurrent.Executors
  *
  * 线程模型：
  * - [startBlocking] 的阻塞调用在单线程 worker 上执行（keyless 首次批准最长 15 分钟）
- * - stop 必须走独立线程：start() 阻塞等待期间，同线程调 stop 会死锁
- * - Go 侧回调在非主线程触发，经主线程 Handler 归并到 [status] 流
+ * - 停止走独立线程：start() 阻塞等待期间，同线程调 stop 会死锁
+ * - Go 侧回调在非主线程触发，经 StateFlow（原子 CAS）归并，UI 收集侧自行切线程
  *
  * 未启用（isEnabled=false）时全部行为 no-op，App 网络层回到默认系统栈。
  */
@@ -32,7 +32,6 @@ object TailnetManager {
     private const val ROUTE_REFRESH_BACKGROUND_MS = 60_000L
     private const val CONNINFO_REFRESH_FOREGROUND_MS = 10_000L
     private const val CONNINFO_REFRESH_BACKGROUND_MS = 30_000L
-    private const val LOGIN_URL_POLL_MS = 1_500L
     private const val WATCHER_INTERVAL_FOREGROUND_MS = 5_000L
     private const val WATCHER_INTERVAL_BACKGROUND_MS = 60_000L
 
@@ -40,7 +39,6 @@ object TailnetManager {
     data class TailnetUiState(
         val enabled: Boolean = false,
         val status: String = "idle",
-        val configured: Boolean = false,
         val loginUrl: String = "",
         val lastError: String = "",
         val selfIp: String = "",
@@ -71,6 +69,10 @@ object TailnetManager {
     /** 轻量启用标志：避免每次 OkHttp 连接（proxySelector 热路径）重建 TailnetSettings/EncryptedSP */
     @Volatile
     private var enabledFlag = false
+    /** 停止请求标志：阻塞中的 start() 检测到后置 idle，避免把用户主动停止报成 error */
+    @Volatile
+    private var stopRequested = false
+    private val stopLock = Any()
 
     private val state = MutableStateFlow(TailnetUiState())
     val status: StateFlow<TailnetUiState> = state.asStateFlow()
@@ -93,10 +95,10 @@ object TailnetManager {
         synchronized(this) {
             if (appContext == null) {
                 appContext = app
-                state.update { it.copy(configured = settings()?.isConfigured() ?: false) }
             }
         }
-        val enabled = settings()?.isEnabled ?: false
+        // 用轻量普通 SP 读启用标志，避免应用启动主线程构造 EncryptedSharedPreferences
+        val enabled = TailnetSettings.isFlagEnabled(app)
         enabledFlag = enabled
         if (enabled) {
             start()
@@ -164,7 +166,10 @@ object TailnetManager {
     }
 
     fun start() {
-        workerExec.execute { startBlocking() }
+        workerExec.execute {
+            stopRequested = false
+            startBlocking()
+        }
     }
 
     private fun startBlocking() {
@@ -175,6 +180,11 @@ object TailnetManager {
             return
         }
         stopAllBlocking()
+        // 停止请求晚于 stopAll 到来（用户在停止间隙点了断开）：放弃本轮启动
+        if (stopRequested) {
+            postStatus("idle")
+            return
+        }
         try {
             bridge.setCallbacks(::onStatus, ::onLog)
             bridge.configure(
@@ -193,10 +203,14 @@ object TailnetManager {
             startProxyAndPeriodic()
         } catch (e: Exception) {
             proxyPort = -1
-            postStatus(
-                "error",
-                lastError = e.message ?: e.javaClass.simpleName
-            )
+            if (stopRequested || bridgeStatusIsClosed()) {
+                postStatus("idle")
+            } else {
+                postStatus(
+                    "error",
+                    lastError = e.message ?: e.javaClass.simpleName
+                )
+            }
         } catch (e: LinkageError) {
             proxyPort = -1
             postStatus("error", lastError = "原生库加载失败: ${e.message}")
@@ -210,49 +224,85 @@ object TailnetManager {
             proxyPort = -1
             postStatus("error", lastError = "本地代理启动失败: ${e.message}")
             return
+        } catch (e: LinkageError) {
+            proxyPort = -1
+            postStatus("error", lastError = "原生库加载失败: ${e.message}")
+            return
         }
-        TailnetNetworkMonitor.INSTANCE.start(appContext)
-        TailnetNetworkMonitor.INSTANCE.inject()
+        // 网络自愈监控为尽力而为：原生库异常时不得影响已就绪的代理
+        try {
+            TailnetNetworkMonitor.INSTANCE.start(appContext)
+            TailnetNetworkMonitor.INSTANCE.inject()
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
         refreshPeriodicNow()
         schedulePeriodic()
     }
 
-    /** 停用节点（保留配置，isEnabled 不变；UI 可再点“连接”重启） */
+    /** 停用节点（保留配置，isEnabled 不变；UI 可再点“连接”重启）。
+     *  独立线程执行：worker 可能正阻塞在 keyless start()（最长 15 分钟），
+     *  排入 workerExec 会让停止延迟到启动结束，导致停用后节点继续运行 */
     fun stopNode() {
-        workerExec.execute {
+        stopRequested = true
+        val t = Thread({
+            cancelPeriodic()
             stopAllBlocking()
-            TailnetNetworkMonitor.INSTANCE.stop()
+            try {
+                TailnetNetworkMonitor.INSTANCE.stop()
+            } catch (_: Exception) {
+            } catch (_: LinkageError) {
+            }
             proxyPort = -1
             postStatus("idle")
-        }
+        }, "tailnet-stopnode").apply { isDaemon = true }
+        t.start()
     }
 
     /** 停节点并清空代理；独立线程执行 stop，避免与阻塞中的 start() 死锁 */
     private fun stopAllBlocking() {
-        val st = bridge.status()
-        if (st == "idle" || st == "closed") {
-            // 仅清理可能残留的本地代理
-            try {
-                bridge.stopHttpProxy()
-            } catch (_: Exception) {
-            } catch (_: LinkageError) {
+        synchronized(stopLock) {
+            val st = bridgeStatus()
+            if (st == "idle" || st == "closed") {
+                // 仅清理可能残留的本地代理
+                safeStopHttpProxy()
+                return
             }
-            return
+            val stopper = Thread({
+                safeStopHttpProxy()
+                try {
+                    bridge.stop()
+                } catch (_: Exception) {
+                } catch (_: LinkageError) {
+                }
+            }, "tailnet-stop").apply { isDaemon = true }
+            stopper.start()
+            stopper.join(15_000)
         }
-        val stopper = Thread({
-            try {
-                bridge.stopHttpProxy()
-            } catch (_: Exception) {
-            } catch (_: LinkageError) {
-            }
-            try {
-                bridge.stop()
-            } catch (_: Exception) {
-            } catch (_: LinkageError) {
-            }
-        }, "tailnet-stop").apply { isDaemon = true }
-        stopper.start()
-        stopper.join(15_000)
+    }
+
+    private fun safeStopHttpProxy() {
+        try {
+            bridge.stopHttpProxy()
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
+    }
+
+    private fun bridgeStatus(): String =
+        try {
+            bridge.status()
+        } catch (e: Exception) {
+            "idle"
+        } catch (e: LinkageError) {
+            "idle"
+        }
+
+    private fun bridgeStatusIsClosed(): Boolean = bridgeStatus() == "closed"
+
+    private fun cancelPeriodic() {
+        main.removeCallbacks(periodicRunnable)
+        periodicScheduled = false
     }
 
     // ---- 前后台节奏 ----
@@ -307,7 +357,9 @@ object TailnetManager {
 
     private val periodicRunnable = object : Runnable {
         override fun run() {
-            refreshPeriodicNow()
+            if (!periodicScheduled) return
+            // 停用后不再派发刷新任务（watcher 已停，轮询无意义）
+            if (enabledFlag) refreshPeriodicNow()
             main.postDelayed(this, nextPeriodicDelay())
         }
     }
@@ -425,6 +477,7 @@ object TailnetManager {
         val parts = cidr.split("/")
         if (parts.size != 2) return false
         val prefixLen = parts[1].toIntOrNull() ?: return false
+        if (prefixLen !in 0..32) return false
         val ipNum = ipToLong(ip) ?: return false
         val cidrNum = ipToLong(parts[0]) ?: return false
         return if (prefixLen == 0) true else (ipNum shr (32 - prefixLen)) == (cidrNum shr (32 - prefixLen))

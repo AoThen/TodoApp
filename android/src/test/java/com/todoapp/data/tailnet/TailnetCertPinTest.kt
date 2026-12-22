@@ -125,18 +125,24 @@ class TailnetCertPinTest {
     fun testHostnameVerifierAllowsPinnedLeafWithMismatchedHost() {
         val pinnedCert = StubCert("self-signed-lan".toByteArray())
         val fp = TailnetCertPin.certFingerprintHex(pinnedCert)
-        val verifier = TailnetCertPin.hostnameVerifier(setOf(fp))
+        val verifier = TailnetCertPin.hostnameVerifier(mapOf("192.168.1.50:8443" to fp))
 
-        // 自签证书 SAN 不含 IP，指纹命中即放行
+        // 自签证书 SAN 不含 IP：指纹命中且 host 与 pin 键一致即放行
         assertTrue(verifier.verify("192.168.1.50", StubSession(arrayOf(pinnedCert))))
     }
 
     @Test
-    fun testHostnameVerifierDelegatesWhenPinMiss() {
-        val cert = StubCert("public-cert".toByteArray())
-        val verifier = TailnetCertPin.hostnameVerifier(setOf("DEADBEEF"))
-
-        // 未命中 pin 且 host 与证书 CN 不匹配：系统校验器不会放行，pin 通道也不得放行
-        assertFalse(verifier.verify("example.com", StubSession(arrayOf(cert))))
+    fun testHostnameVerifierRejectsPinnedCertFromOtherHost() {
+        val cert = StubCert("lan-cert".toByteArray())
+        val fp = TailnetCertPin.certFingerprintHex(cert)
+        // pin 只为 192.168.1.50 确认过；其他 host 出示同一证书不得经 pin 通道放行
+        val verifier = TailnetCertPin.hostnameVerifier(mapOf("192.168.1.50:8443" to fp))
+        val allowed = try {
+            verifier.verify("example.com", StubSession(arrayOf(cert)))
+        } catch (e: Exception) {
+            // 系统校验器对桩 session 抛异常同样视为“未放行”
+            false
+        }
+        assertFalse(allowed)
     }
 }

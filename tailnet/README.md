@@ -24,11 +24,14 @@ Gradle 侧默认引用该文件；也可 `-PTAILNET_AAR=/path/to/xxx.aar` 覆盖
 
 ## CI
 
-- `app.yml` build job：composite action 生成 AAR → 上传 `todoapp-tailnet-aar` artifact →
-  构建 debug APK 并断言含双 ABI 的 `libgojni.so`
-- `app.yml` release job：下载 AAR artifact 后构建 release APK
-- `ci.yml` android-test、`android-e2e.yml` connected-test：各自经 composite action 构建
-  （actions/cache 按 go.sum + Makefile + Go 源码哈希缓存，命中时跳过编译）
+- `app.yml` build job：composite action 生成 AAR → 构建 debug APK 并断言含双 ABI 的
+  `libgojni.so`
+- `app.yml` release job：复用同一 composite action（AAR 按 tailnet 源码哈希缓存，
+  与 build job 共享，未命中才现场编译）→ 构建 release APK
+- `ci.yml`：`tsnet-test` job 跑 Go 单测 + Android 交叉编译 smoke；`android-test`
+  单测 job 经 composite action 构建 AAR
+- `android-e2e.yml`：`connected-test` 经 composite action（其 setup-go 同时供根模块
+  go build 使用，Go 1.27 向下兼容根模块 go 1.26 指令）
 
 ## Go API 速查（`tsnetbridge` 包，gomobile 生成 Java 类 `tsnetbridge.Tsnetbridge`）
 

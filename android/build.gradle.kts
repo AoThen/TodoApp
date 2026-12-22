@@ -18,7 +18,7 @@ val keystoreProps = Properties().apply {
 // 由 CI 现场编译（.github/actions/build-tsnet-aar）；本地构建需先执行
 // `make -C tailnet/tsnet-android aar-debug`（需 Go 1.27+、Android NDK、gomobile），
 // 或 -PTAILNET_AAR=... 指定已有 AAR 路径。
-val tailnetAar = file(project.findProperty("TAILNET_AAR") ?: "../tailnet/tsnet-android/out/tsnetbridge-debug.aar")
+val tailnetAar = file(project.findProperty("TAILNET_AAR")?.toString() ?: "../tailnet/tsnet-android/out/tsnetbridge-debug.aar")
 tasks.named("preBuild") {
     doFirst {
         if (!tailnetAar.exists()) {

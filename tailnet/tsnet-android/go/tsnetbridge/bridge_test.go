@@ -361,11 +361,13 @@ func TestMarshalConnectionInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// PrimaryRoutes 为 *views.Slice[T]，SliceOf 返回值需取址
+	nasRoutes := views.SliceOf([]netip.Prefix{nas})
 	direct := &ipnstate.PeerStatus{
 		HostName: "nas", DNSName: "nas.tailnet.local.", Online: true, Active: true,
 		CurAddr:       "192.168.1.2:41642",
 		TailscaleIPs:  []netip.Addr{mustAddr("100.101.102.10")},
-		PrimaryRoutes: views.SliceOf([]netip.Prefix{nas}),
+		PrimaryRoutes: &nasRoutes,
 	}
 	relay := &ipnstate.PeerStatus{
 		HostName: "office", DNSName: "office.tailnet.local.", Online: true, Active: true,

@@ -49,4 +49,6 @@ runs:
       run: |
         cd tailnet/tsnet-android
         make aar-debug
+        # 完整性校验：防止 OOM/中断残留截断的 AAR 被缓存后污染后续构建
+        unzip -t out/tsnetbridge-debug.aar > /dev/null
         ls -la out/tsnetbridge-debug.aar

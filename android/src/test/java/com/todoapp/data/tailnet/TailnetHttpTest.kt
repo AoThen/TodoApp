@@ -33,6 +33,7 @@ class TailnetHttpTest {
         context = ApplicationProvider.getApplicationContext()
         fake = TailnetManagerTest.FakeTailnetBridge()
         TailnetManager.bridge = fake
+        TailnetNetworkMonitor.INSTANCE.bridge = fake
         val s = TailnetSettings(context)
         s.isEnabled = false
         s.hostname = "http-test-node"

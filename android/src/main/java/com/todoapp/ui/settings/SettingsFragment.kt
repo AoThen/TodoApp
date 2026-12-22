@@ -70,6 +70,12 @@ class SettingsFragment : Fragment() {
         "application/json", "text/plain", "application/octet-stream"
     )
 
+    /** Tailnet 配置（EncryptedSP 构造昂贵，页面生命周期内只建一次） */
+    private var tailnetSettings: TailnetSettings? = null
+
+    /** 程序化改开关时压制监听器，避免 renderTailnetState 触发 setEnabled 二次副作用 */
+    private var suppressTailnetSwitchCallback = false
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -125,14 +131,19 @@ class SettingsFragment : Fragment() {
 
     private fun setupTailnetSection() {
         val ctx = requireContext()
-        binding.switchTailnet.isChecked = TailnetSettings(ctx).isEnabled
+        val s = tailnetSettings ?: TailnetSettings(ctx).also { tailnetSettings = it }
+        binding.switchTailnet.isChecked = s.isEnabled
         binding.switchTailnet.setOnCheckedChangeListener { _, checked ->
+            if (suppressTailnetSwitchCallback) return@setOnCheckedChangeListener
             TailnetManager.setEnabled(ctx, checked)
             // 网络层代理/证书信任在 client 构建时定型，切换后必须重建
             rebuildNetworkLayer()
         }
         binding.btnTailnetConfig.setOnClickListener { showTailnetConfigDialog() }
         binding.btnTailnetDisconnect.setOnClickListener {
+            suppressTailnetSwitchCallback = true
+            binding.switchTailnet.isChecked = false
+            suppressTailnetSwitchCallback = false
             TailnetManager.setEnabled(ctx, false)
             rebuildNetworkLayer()
         }
@@ -153,7 +164,10 @@ class SettingsFragment : Fragment() {
 
     private fun renderTailnetState(state: TailnetManager.TailnetUiState) {
         if (_binding == null || !isAdded) return
-        binding.switchTailnet.isChecked = TailnetSettings(requireContext()).isEnabled
+        val s = tailnetSettings ?: TailnetSettings(requireContext()).also { tailnetSettings = it }
+        suppressTailnetSwitchCallback = true
+        binding.switchTailnet.isChecked = s.isEnabled
+        suppressTailnetSwitchCallback = false
 
         binding.tvTailnetStatus.text = when (state.status) {
             "starting" -> getString(R.string.settings_tailnet_status_starting)
@@ -223,7 +237,7 @@ class SettingsFragment : Fragment() {
             binding.btnTailnetProbeCert.isEnabled = false
             return
         }
-        val pinned = TailnetSettings(requireContext()).isCertPinned("$host:$port")
+        val pinned = tailnetSettings?.isCertPinned("$host:$port") == true
         binding.tvTailnetCert.text = if (pinned) {
             getString(R.string.settings_tailnet_cert_pinned)
         } else {
@@ -234,7 +248,7 @@ class SettingsFragment : Fragment() {
 
     private fun showTailnetConfigDialog() {
         val ctx = requireContext()
-        val s = TailnetSettings(ctx)
+        val s = tailnetSettings ?: TailnetSettings(ctx).also { tailnetSettings = it }
         val view = LayoutInflater.from(ctx).inflate(R.layout.dialog_tailnet_config, null)
         val editHostname = view.findViewById<com.google.android.material.textfield.TextInputEditText>(
             R.id.editTailnetHostname
@@ -292,7 +306,7 @@ class SettingsFragment : Fragment() {
                     getString(R.string.settings_tailnet_cert_confirm_message, host, port, fingerprint)
                 )
                 .setPositiveButton(R.string.settings_tailnet_btn_trust) { _, _ ->
-                    val saved = TailnetSettings(requireContext())
+                    val saved = (tailnetSettings ?: TailnetSettings(requireContext()).also { tailnetSettings = it })
                         .setCertPin("$host:$port", fingerprint)
                     if (saved) {
                         rebuildNetworkLayer()

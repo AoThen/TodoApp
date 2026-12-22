@@ -7,7 +7,6 @@ import android.net.Network
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
-import tsnetbridge.Tsnetbridge
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -16,12 +15,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 去掉 androidx 依赖，仅依赖 Android SDK 与 tsnetbridge AAR）。
  *
  * 需要 ACCESS_NETWORK_STATE 权限（manifest 已声明）。
+ * 快照经 [bridge] 抽象送出（JVM 单测可注入 fake，避免触碰原生库）。
  */
 class TailnetNetworkMonitor private constructor() {
 
     companion object {
         val INSTANCE = TailnetNetworkMonitor()
     }
+
+    /** 注入点：默认直连 tsnetbridge；单测可替换为 fake bridge */
+    @Volatile
+    var bridge: TailnetBridge = TsnetBridge()
 
     private val registered = AtomicBoolean(false)
     @Volatile
@@ -107,9 +111,11 @@ class TailnetNetworkMonitor private constructor() {
         // 空快照不得顶替当前可用的接口读取器
         if (payload.length() == 0) return
         try {
-            Tsnetbridge.setAndroidNetworkInterfaces(payload.toString(), defaultIfName)
+            bridge.setAndroidNetworkInterfaces(payload.toString(), defaultIfName)
         } catch (_: Exception) {
             // bridge 拒绝（未运行/解析失败），等下次回调重试
+        } catch (_: LinkageError) {
+            // 原生库不可用（如 JVM 单测），等下次回调重试
         }
     }
 }

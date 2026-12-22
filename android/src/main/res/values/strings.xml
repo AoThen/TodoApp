@@ -140,7 +140,6 @@
     <string name="settings_tailnet_desc">加入私有网络，经共享子网路由访问局域网服务器</string>
     <string name="settings_tailnet_status_unconfigured">未配置</string>
     <string name="settings_tailnet_status_starting">启动中…</string>
-    <string name="settings_tailnet_status_pending">等待网页批准</string>
     <string name="settings_tailnet_status_connected">已连接</string>
     <string name="settings_tailnet_status_recovering">连接中断，恢复中…</string>
     <string name="settings_tailnet_status_error">连接失败</string>

@@ -38,16 +38,16 @@ object TailnetHttp {
         return builder
     }
 
-    /** 自签证书 pin：命中放行（含 IP/SAN 不匹配），其余 host 回退系统信任链 */
+    /** 自签证书 pin：命中且 host 匹配时放行（含 IP/SAN 不匹配），其余 host 回退系统信任链 */
     private fun applyCertPins(builder: OkHttpClient.Builder, context: Context) {
         val pins = try {
-            TailnetSettings(context).getCertPins().values.toSet()
+            TailnetSettings(context).getCertPins()
         } catch (e: Exception) {
-            emptySet()
+            emptyMap()
         }
         if (pins.isEmpty()) return
         try {
-            val (factory, trustManager) = TailnetCertPin.sslSocketFactory(pins)
+            val (factory, trustManager) = TailnetCertPin.sslSocketFactory(pins.values.toSet())
             builder.sslSocketFactory(factory, trustManager)
                 .hostnameVerifier(TailnetCertPin.hostnameVerifier(pins))
         } catch (e: Exception) {

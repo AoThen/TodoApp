@@ -113,6 +113,7 @@ class TailnetManagerTest {
         context = ApplicationProvider.getApplicationContext()
         fake = FakeTailnetBridge()
         TailnetManager.bridge = fake
+        TailnetNetworkMonitor.INSTANCE.bridge = fake
         resetSettings()
         TailnetManager.init(context)
         drainManager()

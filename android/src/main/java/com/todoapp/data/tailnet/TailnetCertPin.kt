@@ -29,11 +29,13 @@ object TailnetCertPin {
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(trusting), SecureRandom())
             val factory = ctx.socketFactory
-            val socket = factory.createSocket(host, port)
+            val socket = factory.createSocket()
             try {
+                socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
                 socket.soTimeout = timeoutMs
-                val session = (socket as javax.net.ssl.SSLSocket).session
-                val leaf = session.peerCertificates.firstOrNull() ?: return null
+                val ssl = socket as javax.net.ssl.SSLSocket
+                ssl.startHandshake()
+                val leaf = ssl.session.peerCertificates.firstOrNull() ?: return null
                 sha256Hex(leaf.encoded)
             } finally {
                 socket.close()
@@ -77,8 +79,12 @@ object TailnetCertPin {
         override fun getAcceptedIssuers(): Array<X509Certificate> = fallback.acceptedIssuers
     }
 
-    /** pin 命中时放行 hostname 不匹配（自签证书 SAN 常不含 IP）；其余走系统校验 */
-    fun hostnameVerifier(pins: Set<String>): HostnameVerifier {
+    /**
+     * pin 命中且目标 host 与 pin 键（"host:port" 的 host 部分）一致才放行
+     * （自签证书 SAN 常不含 IP）；否则回退系统校验。按 host 隔离可防止
+     * 为 A 信任的指纹被复用到 B（B 出示 A 证书时 TLS 通过但 host 校验失败）。
+     */
+    fun hostnameVerifier(pins: Map<String, String>): HostnameVerifier {
         val default = javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
         return HostnameVerifier { host, session ->
             val leaf = try {
@@ -86,11 +92,14 @@ object TailnetCertPin {
             } catch (e: Exception) {
                 null
             }
-            if (leaf != null && certFingerprintHex(leaf) in pins) {
-                true
-            } else {
-                default.isHostAllowed(host, session)
+            val fp = leaf?.let { certFingerprintHex(it) }
+            if (fp != null) {
+                val hostPins = pins.entries
+                    .filter { it.key.substringBefore(':') == host }
+                    .map { it.value }
+                if (fp in hostPins) return@HostnameVerifier true
             }
+            default.isHostAllowed(host, session)
         }
     }
 
