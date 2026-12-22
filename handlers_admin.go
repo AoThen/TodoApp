@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -413,13 +414,14 @@ func handleAdminGetConfig(w http.ResponseWriter, r *http.Request) {
 	response.SuccessResponse(w, config, http.StatusOK)
 }
 
-// editableConfigKeys 支持运行期热更新的配置键白名单（与 runtimeConfig.Apply 一致）：
-// 仅登录防护三键。其余键写库不生效，接受它们会在管理面板制造"可配置假象"，
-// 故直接拒绝而不是静默落库
+// editableConfigKeys 支持运行期热更新的配置键白名单：
+// 登录防护三键（经 runtimeConfig.Apply 即时生效）+ tailnet_control_url（配对时实时读库）。
+// 其余键写库不生效，接受它们会在管理面板制造"可配置假象"，故直接拒绝而不是静默落库
 var editableConfigKeys = map[string]bool{
 	"max_login_attempts":           true,
 	"login_attempt_window_minutes": true,
 	"lockout_duration_minutes":     true,
+	"tailnet_control_url":          true,
 }
 
 func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
@@ -436,14 +438,28 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !editableConfigKeys[req.Key] {
-		response.ErrorResponse(w, "不支持的配置键（仅支持 max_login_attempts / login_attempt_window_minutes / lockout_duration_minutes）", http.StatusBadRequest)
+		response.ErrorResponse(w, "不支持的配置键（仅支持 max_login_attempts / login_attempt_window_minutes / lockout_duration_minutes / tailnet_control_url）", http.StatusBadRequest)
 		return
 	}
-	// 上限 525600（一年分钟数）：防超大值在 time.Duration(n)*time.Minute 处溢出为负
-	n, err := strconv.Atoi(value)
-	if err != nil || n <= 0 || n > 525600 {
-		response.ErrorResponse(w, "配置值必须为 1-525600 之间的正整数", http.StatusBadRequest)
-		return
+	switch req.Key {
+	case "tailnet_control_url":
+		// Headscale 控制面地址：格式校验复用 URL 解析（http/https 均可，局域网自建常用 http）
+		if len(value) > 512 {
+			response.ErrorResponse(w, "控制面地址过长", http.StatusBadRequest)
+			return
+		}
+		parsed, perr := url.Parse(value)
+		if perr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			response.ErrorResponse(w, "控制面地址必须为 http/https URL", http.StatusBadRequest)
+			return
+		}
+	default:
+		// 上限 525600（一年分钟数）：防超大值在 time.Duration(n)*time.Minute 处溢出为负
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 || n > 525600 {
+			response.ErrorResponse(w, "配置值必须为 1-525600 之间的正整数", http.StatusBadRequest)
+			return
+		}
 	}
 
 	adminID := getUserIDFromContext(r.Context())
@@ -451,8 +467,11 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 		response.ErrorResponse(w, "设置配置失败", http.StatusInternalServerError)
 		return
 	}
-	// 登录防护类配置即时生效：写库成功后同步热更新进程内运行值（单实例部署前提）
-	rtConfig.Apply(map[string]string{req.Key: value})
+	// 登录防护类配置即时生效：写库成功后同步热更新进程内运行值（单实例部署前提）；
+	// tailnet_control_url 配对时实时读库，无需进程内缓存
+	if req.Key != "tailnet_control_url" {
+		rtConfig.Apply(map[string]string{req.Key: value})
+	}
 
 	adminEmail := getEmailFromContext(r.Context())
 	ip := getClientIP(r)
@@ -461,6 +480,93 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.SuccessResponse(w, map[string]string{"status": "config updated"}, http.StatusOK)
+}
+
+// -------------- T1 内网直连 AuthKey 池管理（管理员操作） --------------
+// 管理员在 Headscale 线下创建 pre-auth key 后录入池中，Android 配对成功时原子认领下发；
+// 服务端不调用 Headscale API，key 值仅经管理端点/配对响应传递。
+
+func handleAdminListTailnetKeys(w http.ResponseWriter, r *http.Request) {
+	items, err := db.ListTailnetAuthKeys()
+	if err != nil {
+		log.Printf("获取内网密钥池失败: %v", err)
+		response.ErrorResponse(w, "获取密钥池失败", http.StatusInternalServerError)
+		return
+	}
+	response.SuccessResponse(w, map[string]interface{}{"keys": items, "count": len(items)}, http.StatusOK)
+}
+
+type tailnetKeysRequest struct {
+	Keys []string `json:"keys"`
+}
+
+func handleAdminAddTailnetKeys(w http.ResponseWriter, r *http.Request) {
+	var req tailnetKeysRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		response.ErrorResponse(w, "无效的请求体", http.StatusBadRequest)
+		return
+	}
+	// 空条目（粘贴产生的空行）过滤掉；非空条目须不超过 512 字符
+	nonEmpty := make([]string, 0, len(req.Keys))
+	for _, k := range req.Keys {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if len(k) > 512 {
+			response.ErrorResponse(w, "密钥格式无效（非空且不超过 512 字符）", http.StatusBadRequest)
+			return
+		}
+		nonEmpty = append(nonEmpty, k)
+	}
+	if len(nonEmpty) == 0 {
+		response.ErrorResponse(w, "至少提供一个有效密钥", http.StatusBadRequest)
+		return
+	}
+
+	inserted, err := db.AddTailnetAuthKeys(nonEmpty)
+	if err != nil {
+		log.Printf("录入内网密钥失败: %v", err)
+		response.ErrorResponse(w, "录入密钥失败", http.StatusInternalServerError)
+		return
+	}
+
+	adminID := getUserIDFromContext(r.Context())
+	adminEmail := getEmailFromContext(r.Context())
+	ip := getClientIP(r)
+	if err := db.LogAdminAction(toInt(adminID), adminEmail, "add_tailnet_keys", "", 0, fmt.Sprintf("录入内网直连 AuthKey %d 条", inserted), ip); err != nil {
+		log.Printf("记录管理操作日志错误: %v", err)
+	}
+
+	response.SuccessResponse(w, map[string]interface{}{"inserted": inserted}, http.StatusOK)
+}
+
+func handleAdminDeleteTailnetKey(w http.ResponseWriter, r *http.Request) {
+	idStr := mux.Vars(r)["id"]
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorResponse(w, "无效的密钥 ID", http.StatusBadRequest)
+		return
+	}
+	deleted, err := db.DeleteTailnetAuthKey(id)
+	if err != nil {
+		log.Printf("删除内网密钥失败: %v", err)
+		response.ErrorResponse(w, "删除密钥失败", http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		response.ErrorResponse(w, "密钥不存在或已被认领，无法删除", http.StatusNotFound)
+		return
+	}
+
+	adminID := getUserIDFromContext(r.Context())
+	adminEmail := getEmailFromContext(r.Context())
+	ip := getClientIP(r)
+	if err := db.LogAdminAction(toInt(adminID), adminEmail, "delete_tailnet_key", "", 0, fmt.Sprintf("删除内网直连 AuthKey ID=%d", id), ip); err != nil {
+		log.Printf("记录管理操作日志错误: %v", err)
+	}
+
+	response.SuccessResponse(w, map[string]string{"status": "deleted"}, http.StatusOK)
 }
 
 // Helper functions

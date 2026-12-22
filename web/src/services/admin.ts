@@ -83,6 +83,21 @@ class AdminService {
   async setConfig(key: string, value: string, description?: string): Promise<void> {
     await this.client.put('/admin/config', { key, value, description });
   }
+
+  // T1 内网直连 AuthKey 池（管理员在 Headscale 线下创建 key 后录入，配对时认领下发）
+  async getTailnetKeys(): Promise<{ keys: TailnetAuthKey[]; count: number }> {
+    const response = await this.client.get('/admin/tailnet/keys');
+    return response.data;
+  }
+
+  async addTailnetKeys(keys: string[]): Promise<{ inserted: number }> {
+    const response = await this.client.post('/admin/tailnet/keys', { keys });
+    return response.data;
+  }
+
+  async deleteTailnetKey(id: number): Promise<void> {
+    await this.client.delete(`/admin/tailnet/keys/${id}`);
+  }
 }
 
 export interface Pagination {
@@ -92,6 +107,16 @@ export interface Pagination {
   pages: number;
   has_prev: boolean;
   has_next: boolean;
+}
+
+/** 内网直连 AuthKey 池条目（claimed 为已下发给设备的审计记录） */
+export interface TailnetAuthKey {
+  id: number;
+  key_value: string;
+  status: 'available' | 'claimed';
+  claimed_by_device_id?: string;
+  claimed_at?: string;
+  created_at: string;
 }
 
 export interface User {

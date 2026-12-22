@@ -50,6 +50,7 @@ const SystemConfig: React.FC = () => {
     max_login_attempts: '最大登录失败尝试次数',
     login_attempt_window_minutes: '登录尝试计数时间窗口（分钟）',
     lockout_duration_minutes: '账户锁定持续时间（分钟）',
+    tailnet_control_url: 'Headscale 控制面地址（内网直连，Android 配对时下发）',
   };
 
   if (loading) {

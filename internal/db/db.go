@@ -227,6 +227,17 @@ func InitDB(dataSourceName string) error {
 		`CREATE INDEX IF NOT EXISTS idx_devices_user_id ON devices(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_deleted_tasks_user ON deleted_tasks(user_id, is_restorable);`,
+		// T1 内网直连：管理员在 Headscale 线下创建的一次性 pre-auth key 池，
+		// 配对成功时按设备原子认领下发；服务端不调用 Headscale API
+		`CREATE TABLE IF NOT EXISTS tailnet_auth_keys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_value TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'available',
+            claimed_by_device_id TEXT,
+            claimed_at DATETIME,
+            created_at DATETIME DEFAULT (datetime('now'))
+        );`,
+		`CREATE INDEX IF NOT EXISTS idx_tailnet_keys_status ON tailnet_auth_keys(status);`,
 	}
 
 	tx, err := DB.Begin()

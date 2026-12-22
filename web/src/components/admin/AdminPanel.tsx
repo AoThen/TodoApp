@@ -4,9 +4,10 @@ import { adminService, User } from '../../services/admin';
 import UserManagement from './UserManagement';
 import SystemLogs from './SystemLogs';
 import SystemConfig from './SystemConfig';
+import TailnetKeys from './TailnetKeys';
 import './AdminPanel.css';
 
-type TabType = 'users' | 'logs' | 'config';
+type TabType = 'users' | 'logs' | 'config' | 'tailnet';
 
 interface AdminPanelProps {
   onBack: () => void;
@@ -77,12 +78,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onBack }) => {
         >
           系统配置
         </button>
+        <button
+          className={activeTab === 'tailnet' ? 'active' : ''}
+          onClick={() => setActiveTab('tailnet')}
+        >
+          内网直连
+        </button>
       </nav>
 
       <main className="admin-content">
         {activeTab === 'users' && <UserManagement />}
         {activeTab === 'logs' && <SystemLogs />}
         {activeTab === 'config' && <SystemConfig />}
+        {activeTab === 'tailnet' && <TailnetKeys />}
       </main>
     </div>
   );

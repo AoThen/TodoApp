@@ -149,6 +149,7 @@ func cleanTables(t *testing.T) {
 		"DELETE FROM delta_queue", "DELETE FROM tokens", "DELETE FROM devices",
 		"DELETE FROM login_logs", "DELETE FROM admin_logs", "DELETE FROM deleted_tasks",
 		"DELETE FROM system_config", "DELETE FROM sync_meta", "DELETE FROM token_blacklist",
+		"DELETE FROM tailnet_auth_keys",
 		// 重置测试账户的失败计数与锁定，避免限流/锁定测试污染后续用例
 		"UPDATE users SET failed_attempts = 0, locked_until = NULL",
 	} {
@@ -163,6 +164,7 @@ func cleanTables(t *testing.T) {
 			"DELETE FROM delta_queue", "DELETE FROM tokens", "DELETE FROM devices",
 			"DELETE FROM login_logs", "DELETE FROM admin_logs", "DELETE FROM deleted_tasks",
 			"DELETE FROM system_config", "DELETE FROM sync_meta", "DELETE FROM token_blacklist",
+		"DELETE FROM tailnet_auth_keys",
 		} {
 			_, _ = db.DB.Exec(q)
 		}

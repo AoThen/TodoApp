@@ -126,6 +126,11 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	admin.HandleFunc("/config", handleAdminGetConfig).Methods("GET")
 	admin.HandleFunc("/config", handleAdminSetConfig).Methods("PUT")
 
+	// T1 内网直连：Headscale AuthKey 池管理（管理员录入/查看/删除未认领条目）
+	admin.HandleFunc("/tailnet/keys", handleAdminListTailnetKeys).Methods("GET")
+	admin.HandleFunc("/tailnet/keys", handleAdminAddTailnetKeys).Methods("POST")
+	admin.HandleFunc("/tailnet/keys/{id}", handleAdminDeleteTailnetKey).Methods("DELETE")
+
 	// WebSocket endpoint（URL 零凭证：鉴权与加密协商均在首条握手消息内完成，
 	// 生产环境强制加密在握手鉴权阶段执行）
 	router.Handle("/ws", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

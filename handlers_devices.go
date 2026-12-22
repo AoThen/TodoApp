@@ -212,6 +212,22 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 	// 记录审计日志
 	log.Printf("用户 %d 注册设备: type=%s, id=%s", userID, req.DeviceType, req.DeviceID)
 
+	// T1 内网直连：Android 配对成功即原子认领一个 AuthKey 下发（池空/控制面未配置时
+	// 优雅降级为 tailnet=null，不影响既有公网/LAN 直连）；非 Android 设备不下发
+	var tailnetCfg interface{}
+	if req.DeviceType == "android" {
+		if controlURL, cerr := db.GetTailnetControlURL(); cerr == nil && controlURL != "" {
+			if authKey, ok, kerr := db.ClaimTailnetAuthKey(req.DeviceID); kerr != nil {
+				log.Printf("认领内网密钥失败: %v", kerr)
+			} else if ok {
+				tailnetCfg = map[string]string{
+					"control_url": controlURL,
+					"auth_key":    authKey,
+				}
+			}
+		}
+	}
+
 	response.SuccessResponse(w, map[string]interface{}{
 		"status":            "paired",
 		"device_id":         req.DeviceID,
@@ -220,6 +236,7 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 		"server_public_key": serverPublicKey,
 		"nonce":             nonce,
 		"key_exchange":      crypto.DeviceKeyWrapInfoPrefix,
+		"tailnet":           tailnetCfg,
 	}, http.StatusOK)
 }
 

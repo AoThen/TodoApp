@@ -219,7 +219,15 @@ data class PairingResponse(
     @SerializedName("wrapped_key") val wrappedKey: String?,
     @SerializedName("server_public_key") val serverPublicKey: String?,
     @SerializedName("nonce") val nonce: String?,
-    @SerializedName("key_exchange") val keyExchange: String?
+    @SerializedName("key_exchange") val keyExchange: String?,
+    // T1 内网直连：管理员已配置控制面与密钥池时配对成功即下发；旧服务端无此字段（null）
+    @SerializedName("tailnet") val tailnet: TailnetPairingConfig? = null
+)
+
+/** 内网直连下发配置：控制面地址 + 一次性 AuthKey（配对时原子认领） */
+data class TailnetPairingConfig(
+    @SerializedName("control_url") val controlUrl: String?,
+    @SerializedName("auth_key") val authKey: String?
 )
 
 data class InitPairingRequest(

@@ -13,6 +13,8 @@ import com.todoapp.data.crypto.KeyStorage
 import com.todoapp.data.remote.InitPairingRequest
 import com.todoapp.data.remote.PairingRequest
 import com.todoapp.data.remote.RetrofitClient
+import com.todoapp.data.tailnet.TailnetManager
+import com.todoapp.data.tailnet.TailnetSettings
 import com.todoapp.utils.ServerUrlValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,6 +137,25 @@ class PairingViewModel @Inject constructor() : ViewModel() {
                 RetrofitClient.setBaseUrl(serverUrl)
                 // 同步更新并持久化到 AppConfig，保证 Hilt 注入的登录/业务通道与同步通道指向同一服务器
                 AppConfig.setBaseUrl(context.applicationContext, serverUrl)
+
+                // T1 内网直连：配对响应携带配置时自动写入并启用（已有手动配置的设备名保持不变）；
+                // 无配置（null/不全）时静默跳过，继续走既有公网/LAN 直连
+                pairBody.tailnet?.let { cfg ->
+                    val controlUrl = cfg.controlUrl
+                    val authKey = cfg.authKey
+                    if (!controlUrl.isNullOrBlank() && !authKey.isNullOrBlank()) {
+                        val appCtx = context.applicationContext
+                        val existing = TailnetSettings(appCtx)
+                        TailnetManager.saveConfig(
+                            appCtx,
+                            existing.hostname.ifBlank { TailnetSettings.defaultHostname() },
+                            authKey,
+                            controlUrl,
+                            true
+                        )
+                        TailnetManager.setEnabled(appCtx, true)
+                    }
+                }
 
                 _pairingState.value = PairingState.Success(
                     context.getString(R.string.pairing_success)
