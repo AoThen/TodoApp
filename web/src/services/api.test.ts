@@ -426,7 +426,7 @@ describe('apiService HTTP 加密拦截器', () => {
   beforeEach(() => {
     vi.mocked(cryptoUtils.encrypt).mockReset();
     vi.mocked(cryptoUtils.decryptRaw).mockReset();
-    vi.mocked(cryptoUtils.isEncryptionConfigured).mockReset().mockReturnValue(true);
+    vi.mocked(cryptoUtils.isEncryptionConfigured).mockReset().mockResolvedValue(true);
   });
 
   function makeConfig(url: string, method: string, data?: unknown): any {
@@ -451,7 +451,7 @@ describe('apiService HTTP 加密拦截器', () => {
   });
 
   it('POST /sync 缺少设备密钥时 fail-closed 拒绝明文', async () => {
-    vi.mocked(cryptoUtils.isEncryptionConfigured).mockReturnValue(false);
+    vi.mocked(cryptoUtils.isEncryptionConfigured).mockResolvedValue(false);
 
     const config = makeConfig('/sync', 'post', { last_cursor: 0, changes: [] });
     await expect(requestFulfilled()(config)).rejects.toThrow('设备未配对或密钥不可用');

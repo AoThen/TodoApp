@@ -11,7 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.todoapp.R
-import com.todoapp.databinding.DialogChangepasswordBinding
+import com.todoapp.databinding.DialogChangePasswordBinding
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
@@ -27,7 +27,7 @@ import androidx.lifecycle.lifecycleScope
 @AndroidEntryPoint
 class ChangePasswordDialogFragment : DialogFragment() {
 
-    private var _binding: DialogChangepasswordBinding? = null
+    private var _binding: DialogChangePasswordBinding? = null
     private val binding get() = _binding!!
 
     private val viewModel: LoginViewModel
@@ -45,7 +45,7 @@ class ChangePasswordDialogFragment : DialogFragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        _binding = DialogChangepasswordBinding.inflate(inflater, container, false)
+        _binding = DialogChangePasswordBinding.inflate(inflater, container, false)
         return binding.root
     }
 
@@ -88,9 +88,9 @@ class ChangePasswordDialogFragment : DialogFragment() {
     }
 
     private fun submit() {
-        val oldPassword = binding.editChangepasswordCurrent.text.toString()
-        val newPassword = binding.editChangepasswordNew.text.toString()
-        val confirmPassword = binding.editChangepasswordConfirm.text.toString()
+        val oldPassword = binding.editChangeCurrentPassword.text.toString()
+        val newPassword = binding.editChangeNewPassword.text.toString()
+        val confirmPassword = binding.editChangeConfirmPassword.text.toString()
         if (oldPassword.isBlank() || newPassword.isBlank()) {
             return
         }

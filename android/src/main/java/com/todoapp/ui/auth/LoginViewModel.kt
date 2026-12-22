@@ -58,6 +58,8 @@ class LoginViewModel @Inject constructor(
         viewModelScope.launch {
             _loginState.value = LoginState.Loading
 
+            // runCatching 作用域内捕获标记，供 onSuccess 使用（loginResponse 仅块内可见）
+            var issuedMustChange = false
             val result = Result.runCatching {
                 // 动态解析：切换服务器后立刻指向新地址，避免持有旧服务端的接口实例
                 val response = RetrofitClient.getApiService(context).login(
@@ -93,11 +95,12 @@ class LoginViewModel @Inject constructor(
                     AppConfig.setGuestMode(context, false)
                 }
 
+                issuedMustChange = loginResponse.mustChangePassword
                 loginResponse.accessToken
             }
 
             result.onSuccess { token ->
-                _loginState.value = LoginState.Success(token, loginResponse.mustChangePassword)
+                _loginState.value = LoginState.Success(token, issuedMustChange)
             }.onError { e ->
                 _loginState.value = LoginState.Error(e.message ?: context.getString(R.string.login_failed))
             }

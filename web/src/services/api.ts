@@ -48,7 +48,7 @@ function isAuthRejection(error: unknown): boolean {
 
 class ApiService {
   private client: AxiosInstance;
-  private refreshPromise: Promise<void> | null = null;
+  private refreshPromise: Promise<boolean> | null = null;
   private refreshRevision: number | null = null;
 
   constructor() {
