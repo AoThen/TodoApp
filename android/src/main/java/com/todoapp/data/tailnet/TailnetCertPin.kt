@@ -35,7 +35,8 @@ object TailnetCertPin {
                 socket.soTimeout = timeoutMs
                 val ssl = socket as javax.net.ssl.SSLSocket
                 ssl.startHandshake()
-                val leaf = ssl.session.peerCertificates.firstOrNull() ?: return null
+                val leaf = ssl.session.peerCertificates.firstOrNull() as? X509Certificate
+                    ?: return null
                 sha256Hex(leaf.encoded)
             } finally {
                 socket.close()
@@ -54,8 +55,8 @@ object TailnetCertPin {
 
     /** 系统默认 TrustManager（pin 未命中时的回退校验） */
     fun systemTrustManager(): X509TrustManager {
-        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.defaultAlgorithm())
-        tmf.init(null)
+        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        tmf.init(null as java.security.KeyStore?)
         return tmf.trustManagers.firstOrNull { it is X509TrustManager }
             as? X509TrustManager
             ?: throw IllegalStateException("系统 X509TrustManager 不可用")
@@ -88,7 +89,7 @@ object TailnetCertPin {
         val default = javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
         return HostnameVerifier { host, session ->
             val leaf = try {
-                session.peerCertificates.firstOrNull()
+                session.peerCertificates.firstOrNull() as? X509Certificate
             } catch (e: Exception) {
                 null
             }
@@ -99,7 +100,7 @@ object TailnetCertPin {
                     .map { it.value }
                 if (fp in hostPins) return@HostnameVerifier true
             }
-            default.isHostAllowed(host, session)
+            default.verify(host, session)
         }
     }
 

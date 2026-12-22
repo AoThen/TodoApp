@@ -115,7 +115,7 @@ class TailnetSettings(context: Context) {
         val secure = securePrefs ?: return false
         val pins = getCertPins().toMutableMap()
         pins[hostPort] = sha256Hex.uppercase()
-        secure.edit().putString(KEY_CERT_PINS, JSONObject(pins).toString()).apply()
+        secure.edit().putString(KEY_CERT_PINS, JSONObject(pins as Map<String, Any?>).toString()).apply()
         return true
     }
 
@@ -123,7 +123,7 @@ class TailnetSettings(context: Context) {
         val secure = securePrefs ?: return false
         val pins = getCertPins().toMutableMap()
         if (pins.remove(hostPort) == null) return false
-        secure.edit().putString(KEY_CERT_PINS, JSONObject(pins).toString()).apply()
+        secure.edit().putString(KEY_CERT_PINS, JSONObject(pins as Map<String, Any?>).toString()).apply()
         return true
     }
 

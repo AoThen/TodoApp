@@ -70,7 +70,11 @@ object TailnetHttp {
             return listOf(Proxy(Proxy.Type.HTTP, address))
         }
 
-        override fun handleError(uri: URI, exception: IOException) {
+        override fun connectFailed(
+            uri: URI,
+            socketAddress: java.net.SocketAddress,
+            exception: IOException
+        ) {
             // 不降级直连：候选耗尽后 OkHttp 上报连接失败
         }
 

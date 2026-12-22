@@ -113,12 +113,18 @@ class TailnetCertPinTest {
     }
 
     private class StubSession(private val certs: Array<X509Certificate>) : SSLSession {
+        override fun getProtocol(): String = "TLSv1.3"
+        override fun invalidate() {}
+        override fun close() {}
         override fun getPeerPrincipal(): Principal =
             java.security.cert.X500Principal.parseName("CN=test-server")
         override fun getLocalPrincipal(): Principal? = null
-        override fun getPeerCertificates(): Array<X509Certificate> = certs
+        override fun getPeerCertificates(): Array<java.security.cert.Certificate> =
+            certs.map { it as java.security.cert.Certificate }.toTypedArray()
         override fun getCipherSuite(): String = "TLS_RSA_WITH_AES_128_GCM_SHA256"
         override fun getSessionID(): ByteArray = ByteArray(0)
+        override fun getSupportedSSLEngineSession(): javax.net.ssl.SSLEngineSession =
+            throw UnsupportedOperationException()
     }
 
     @Test
