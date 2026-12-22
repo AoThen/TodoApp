@@ -39,6 +39,9 @@ class TailnetHttpTest {
         s.authKey = "tskey-auth-http"
         s.controlUrl = ""
         s.acceptRoutes = true
+        TailnetManager.init(context)
+        drain()
+        TailnetManager.setEnabled(context, false)
         drain()
         fake.callOrder.clear()
         server = MockWebServer()

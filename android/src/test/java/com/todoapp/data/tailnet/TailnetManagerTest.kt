@@ -114,6 +114,9 @@ class TailnetManagerTest {
         fake = FakeTailnetBridge()
         TailnetManager.bridge = fake
         resetSettings()
+        TailnetManager.init(context)
+        drainManager()
+        TailnetManager.setEnabled(context, false)
         drainManager()
         fake.callOrder.clear()
     }

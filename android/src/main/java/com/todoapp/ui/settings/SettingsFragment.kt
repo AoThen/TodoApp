@@ -1,5 +1,6 @@
 package com.todoapp.ui.settings
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -9,7 +10,9 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavOptions
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -22,6 +25,9 @@ import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.remote.ServerSwitchHelper
 import com.todoapp.data.repository.AuthRepository
 import com.todoapp.data.repository.TaskRepository
+import com.todoapp.data.tailnet.TailnetCertPin
+import com.todoapp.data.tailnet.TailnetManager
+import com.todoapp.data.tailnet.TailnetSettings
 import com.todoapp.databinding.FragmentSettingsBinding
 import com.todoapp.utils.ServerUrlValidator
 import com.todoapp.utils.ThemeUtils
@@ -78,6 +84,7 @@ class SettingsFragment : Fragment() {
 
         setupDarkModeToggle()
         setupInfoRows()
+        setupTailnetSection()
         setupDataActions()
         setupLogout()
     }
@@ -111,6 +118,227 @@ class SettingsFragment : Fragment() {
         // 重新配对设备
         binding.btnRePair.setOnClickListener {
             findNavController().navigate(R.id.action_settingsFragment_to_pairingFragment)
+        }
+    }
+
+    // ---------- Tailnet 内网直连 ----------
+
+    private fun setupTailnetSection() {
+        val ctx = requireContext()
+        binding.switchTailnet.isChecked = TailnetSettings(ctx).isEnabled
+        binding.switchTailnet.setOnCheckedChangeListener { _, checked ->
+            TailnetManager.setEnabled(ctx, checked)
+            // 网络层代理/证书信任在 client 构建时定型，切换后必须重建
+            rebuildNetworkLayer()
+        }
+        binding.btnTailnetConfig.setOnClickListener { showTailnetConfigDialog() }
+        binding.btnTailnetDisconnect.setOnClickListener {
+            TailnetManager.setEnabled(ctx, false)
+            rebuildNetworkLayer()
+        }
+        binding.btnTailnetRetry.setOnClickListener {
+            TailnetManager.start()
+        }
+        binding.btnTailnetOpenLink.setOnClickListener {
+            openUrl(binding.tvTailnetLoginUrl.text.toString())
+        }
+        binding.btnTailnetProbeCert.setOnClickListener { probeServerCert() }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                TailnetManager.status.collect { renderTailnetState(it) }
+            }
+        }
+    }
+
+    private fun renderTailnetState(state: TailnetManager.TailnetUiState) {
+        if (_binding == null || !isAdded) return
+        binding.switchTailnet.isChecked = TailnetSettings(requireContext()).isEnabled
+
+        binding.tvTailnetStatus.text = when (state.status) {
+            "starting" -> getString(R.string.settings_tailnet_status_starting)
+            "running" -> getString(R.string.settings_tailnet_status_connected)
+            "recovering" -> getString(R.string.settings_tailnet_status_recovering)
+            "error" -> getString(R.string.settings_tailnet_status_error)
+            "closed" -> getString(R.string.settings_tailnet_status_closed)
+            else -> getString(R.string.settings_tailnet_status_unconfigured)
+        }
+
+        if (state.status == "running" && state.targetMode.isNotEmpty()) {
+            binding.tvTailnetMode.isVisible = true
+            binding.tvTailnetMode.text = when {
+                state.targetMode == "direct" ->
+                    getString(R.string.settings_tailnet_mode_direct)
+                state.targetMode.startsWith("relay:") ->
+                    getString(
+                        R.string.settings_tailnet_mode_relay_region,
+                        state.targetMode.removePrefix("relay:")
+                    )
+                else -> getString(R.string.settings_tailnet_mode_relay)
+            }
+        } else {
+            binding.tvTailnetMode.isVisible = false
+        }
+
+        val details = buildList {
+            if (state.selfIp.isNotEmpty()) add("Tailnet IP ${state.selfIp}")
+            if (state.subnetRoutes.isNotEmpty()) {
+                add("共享子网 ${state.subnetRoutes.joinToString(", ")}")
+            }
+        }
+        binding.tvTailnetDetail.isVisible = details.isNotEmpty()
+        if (details.isNotEmpty()) {
+            binding.tvTailnetDetail.text = details.joinToString(" · ")
+        }
+
+        val pendingVisible = state.status == "starting" && state.loginUrl.isNotEmpty()
+        binding.layoutTailnetPending.isVisible = pendingVisible
+        if (pendingVisible) {
+            binding.tvTailnetLoginUrl.text = state.loginUrl
+        }
+
+        binding.tvTailnetError.isVisible = state.status == "error" && state.lastError.isNotEmpty()
+        if (binding.tvTailnetError.isVisible) {
+            binding.tvTailnetError.text = state.lastError
+        }
+
+        binding.btnTailnetRetry.isVisible = state.status == "error"
+        binding.btnTailnetDisconnect.isVisible =
+            state.status == "running" || state.status == "recovering" || state.status == "starting"
+
+        renderTailnetCertRow()
+    }
+
+    /** 证书指纹确认状态（按当前服务器地址的 host:port 维度展示） */
+    private fun renderTailnetCertRow() {
+        val (host, port) = currentServerHostPort()
+        val baseUrl = AppConfig.getBaseUrl()
+        if (host.isEmpty()) {
+            binding.tvTailnetCert.setText(R.string.settings_tailnet_cert_title)
+            binding.btnTailnetProbeCert.isEnabled = false
+            return
+        }
+        if (baseUrl.startsWith("http://")) {
+            binding.tvTailnetCert.setText(R.string.settings_tailnet_cert_http)
+            binding.btnTailnetProbeCert.isEnabled = false
+            return
+        }
+        val pinned = TailnetSettings(requireContext()).isCertPinned("$host:$port")
+        binding.tvTailnetCert.text = if (pinned) {
+            getString(R.string.settings_tailnet_cert_pinned)
+        } else {
+            getString(R.string.settings_tailnet_cert_unpinned)
+        }
+        binding.btnTailnetProbeCert.isEnabled = true
+    }
+
+    private fun showTailnetConfigDialog() {
+        val ctx = requireContext()
+        val s = TailnetSettings(ctx)
+        val view = LayoutInflater.from(ctx).inflate(R.layout.dialog_tailnet_config, null)
+        val editHostname = view.findViewById<com.google.android.material.textfield.TextInputEditText>(
+            R.id.editTailnetHostname
+        )
+        val editAuthKey = view.findViewById<com.google.android.material.textfield.TextInputEditText>(
+            R.id.editTailnetAuthKey
+        )
+        val editControl = view.findViewById<com.google.android.material.textfield.TextInputEditText>(
+            R.id.editTailnetControlUrl
+        )
+        val chkRoutes = view.findViewById<com.google.android.material.checkbox.MaterialCheckBox>(
+            R.id.chkTailnetRoutes
+        )
+        editHostname.setText(s.hostname.ifEmpty { TailnetSettings.defaultHostname() })
+        editAuthKey.setText(s.authKey)
+        editControl.setText(s.controlUrl)
+        chkRoutes.isChecked = s.acceptRoutes
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.settings_tailnet_btn_config)
+            .setView(view)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val hostname = editHostname.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: TailnetSettings.defaultHostname()
+                val authKey = editAuthKey.text?.toString()?.trim().orEmpty()
+                val controlUrl = editControl.text?.toString()?.trim().orEmpty()
+                TailnetManager.saveConfig(ctx, hostname, authKey, controlUrl, chkRoutes.isChecked)
+                Toast.makeText(ctx, R.string.settings_tailnet_saved, Toast.LENGTH_SHORT).show()
+                rebuildNetworkLayer()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** 探测当前服务器证书指纹并引导 TOFU 确认（换证书需重新确认） */
+    private fun probeServerCert() {
+        val (host, port) = currentServerHostPort()
+        if (host.isEmpty()) return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val fingerprint = withContext(Dispatchers.IO) {
+                TailnetCertPin.probeFingerprint(host, port)
+            }
+            if (_binding == null || !isAdded) return@launch
+            if (fingerprint == null) {
+                Toast.makeText(
+                    requireContext(),
+                    R.string.settings_tailnet_cert_probe_failed,
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.settings_tailnet_cert_confirm_title)
+                .setMessage(
+                    getString(R.string.settings_tailnet_cert_confirm_message, host, port, fingerprint)
+                )
+                .setPositiveButton(R.string.settings_tailnet_btn_trust) { _, _ ->
+                    val saved = TailnetSettings(requireContext())
+                        .setCertPin("$host:$port", fingerprint)
+                    if (saved) {
+                        rebuildNetworkLayer()
+                        renderTailnetCertRow()
+                    } else {
+                        Toast.makeText(
+                            requireContext(),
+                            R.string.settings_tailnet_cert_save_failed,
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    /** 当前服务器地址的 host/port（证书探测与 pin 查找共用） */
+    private fun currentServerHostPort(): Pair<String, Int> {
+        val baseUrl = AppConfig.getBaseUrl()
+        return try {
+            val uri = java.net.URI(baseUrl)
+            val host = uri.host ?: return "" to 0
+            val port = when {
+                uri.port > 0 -> uri.port
+                baseUrl.startsWith("https") -> 443
+                else -> 80
+            }
+            host to port
+        } catch (e: Exception) {
+            "" to 0
+        }
+    }
+
+    /** Tailnet/证书状态变化后重建网络栈与通知长连接 */
+    private fun rebuildNetworkLayer() {
+        RetrofitClient.rebuild()
+        NotificationSocketController.restart(requireContext())
+    }
+
+    private fun openUrl(url: String) {
+        if (url.isBlank()) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Toast.makeText(this@SettingsFragment, url, Toast.LENGTH_LONG).show()
         }
     }
 

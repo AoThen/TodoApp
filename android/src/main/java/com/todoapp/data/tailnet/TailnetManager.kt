@@ -68,6 +68,9 @@ object TailnetManager {
     private var background: Boolean = true
     @Volatile
     private var periodicScheduled = false
+    /** 轻量启用标志：避免每次 OkHttp 连接（proxySelector 热路径）重建 TailnetSettings/EncryptedSP */
+    @Volatile
+    private var enabledFlag = false
 
     private val state = MutableStateFlow(TailnetUiState())
     val status: StateFlow<TailnetUiState> = state.asStateFlow()
@@ -93,17 +96,20 @@ object TailnetManager {
                 state.update { it.copy(configured = settings()?.isConfigured() ?: false) }
             }
         }
-        if (settings()?.isEnabled == true) {
+        val enabled = settings()?.isEnabled ?: false
+        enabledFlag = enabled
+        if (enabled) {
             start()
         }
     }
 
-    fun isEnabled(): Boolean = settings()?.isEnabled ?: false
+    /** 是否启用 Tailnet（轻量标志；网络层热路径使用） */
+    fun isEnabled(): Boolean = enabledFlag
 
     /** 未就绪或关闭时返回 false；网络层据此选择直连或 fail-closed */
     fun awaitReady(timeoutMs: Long): Boolean {
         val ctx = appContext ?: return false
-        if (!TailnetSettings(ctx).isEnabled) return false
+        if (!enabledFlag) return false
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val s = uiState
@@ -148,6 +154,7 @@ object TailnetManager {
     fun setEnabled(context: Context, enabled: Boolean) {
         val s = settings() ?: return
         s.isEnabled = enabled
+        enabledFlag = enabled
         if (enabled) {
             start()
         } else {
@@ -458,17 +465,15 @@ object TailnetManager {
         // 仅保留日志钩子供排障；不转发到 UI
     }
 
+    /** Go 回调在任意线程触发：StateFlow.update 为原子 CAS，直接归并（UI 经 collect 切线程） */
     private fun postStatus(newStatus: String, lastError: String = "") {
-        // 归并到主线程，避免与轮询任务竞争更新状态流
-        main.post {
-            state.update { prev ->
-                prev.copy(
-                    status = newStatus,
-                    lastError = lastError.ifEmpty { prev.lastError },
-                    loginUrl = if (newStatus == "running" || newStatus == "idle" || newStatus == "closed") "" else prev.loginUrl,
-                    targetMode = if (newStatus == "running") prev.targetMode else ""
-                )
-            }
+        state.update { prev ->
+            prev.copy(
+                status = newStatus,
+                lastError = lastError.ifEmpty { prev.lastError },
+                loginUrl = if (newStatus == "running" || newStatus == "idle" || newStatus == "closed") "" else prev.loginUrl,
+                targetMode = if (newStatus == "running") prev.targetMode else ""
+            )
         }
     }
 
