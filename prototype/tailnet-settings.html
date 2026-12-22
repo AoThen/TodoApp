@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TodoApp · Tailnet 设置原型</title>
+<style>
+:root{--bg:#f7f4fb;--surface:#fff;--surface2:#f1ecf7;--text:#1d1b20;--muted:#615f66;--primary:#6750a4;--primary-fg:#fff;--ok:#2e7d32;--warn:#b26a00;--err:#b3261e;--border:#cac4d0;--r:16px}
+@media (prefers-color-scheme:dark){:root{--bg:#141218;--surface:#211f26;--surface2:#2b2930;--text:#e6e0e9;--muted:#a5a1aa;--primary:#cfbcff;--primary-fg:#381e72;--ok:#7ddb84;--warn:#ffb95c;--err:#ff8a80;--border:#49454f}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;background:#e9e5ee;color:var(--text);display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px 12px}
+@media (prefers-color-scheme:dark){body{background:#0d0b10}}
+.phone{width:390px;max-width:100%;min-height:780px;background:var(--bg);border-radius:28px;box-shadow:0 12px 48px rgba(0,0,0,.28);overflow:hidden;position:relative;display:flex;flex-direction:column}
+.topbar{padding:18px 20px 10px}.topbar h1{font-size:20px;margin:0;font-weight:600}
+.content{flex:1;overflow:auto;padding:4px 16px 24px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--surface);border-radius:var(--r);padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.card h2{font-size:13px;color:var(--muted);margin:0 0 10px;font-weight:600;letter-spacing:.3px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0}
+.row+.row{border-top:1px solid var(--surface2)}
+.label{font-size:14px}.sub{font-size:12px;color:var(--muted);margin-top:3px;line-height:1.45}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600}
+.chip .dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.chip.idle{background:var(--surface2);color:var(--muted)}
+.chip.start,.chip.warn{background:rgba(178,106,0,.15);color:var(--warn)}
+.chip.ok{background:rgba(46,125,50,.15);color:var(--ok)}
+.chip.err{background:rgba(179,38,30,.15);color:var(--err)}
+.btn{border:none;border-radius:999px;padding:10px 18px;font-size:14px;font-weight:600;cursor:pointer;background:var(--primary);color:var(--primary-fg);font-family:inherit}
+.btn.outline{background:transparent;color:var(--primary);border:1px solid var(--border)}
+.btn.ghost{background:var(--surface2);color:var(--text)}
+.btn.danger{background:transparent;color:var(--err);border:1px solid var(--border)}
+.btn:active{transform:scale(.97)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.switch{position:relative;width:46px;height:26px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:var(--border);border-radius:999px;transition:.2s}
+.slider:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked+.slider{background:var(--primary)}
+.switch input:checked+.slider:before{transform:translateX(20px)}
+.spinner{width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.linkbox{background:var(--surface2);border-radius:12px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all;color:var(--primary);margin-top:10px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.overlay{position:absolute;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;opacity:0;pointer-events:none;transition:.2s}
+.overlay.show{opacity:1;pointer-events:auto}
+.sheet{background:var(--surface);width:100%;max-height:86%;overflow:auto;border-radius:24px 24px 0 0;padding:20px 18px 26px;transform:translateY(24px);transition:.2s}
+.overlay.show .sheet{transform:translateY(0)}
+.sheet h3{margin:0 0 14px;font-size:18px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px;font-weight:600}
+.field input[type=text],.field input[type=password]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:14px;font-family:inherit}
+.field input:focus{outline:2px solid var(--primary);outline-offset:-1px}
+.hint{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5}
+.demo{width:390px;max-width:100%;background:var(--surface);border-radius:16px;padding:14px 16px;box-shadow:0 2px 10px rgba(0,0,0,.1)}
+.demo h4{margin:0 0 8px;font-size:12px;color:var(--muted);letter-spacing:.3px}
+.demo .btns{margin-top:4px}.demo .btn{padding:7px 12px;font-size:12px}
+.hidden{display:none!important}
+.banner{border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5;margin-top:10px}
+.banner.warn{background:rgba(178,106,0,.12);color:var(--warn)}
+.banner.err{background:rgba(179,38,30,.12);color:var(--err)}
+.banner.ok{background:rgba(46,125,50,.12);color:var(--ok)}
+</style>
+</head>
+<body>
+
+<div class="phone">
+  <div class="topbar"><h1>设置</h1></div>
+  <div class="content">
+
+    <div class="card">
+      <h2>连接</h2>
+      <div class="row">
+        <div>
+          <div class="label">服务器地址</div>
+          <div class="sub mono" id="serverUrl">https://192.168.1.50:8443/api/v1/</div>
+        </div>
+        <button class="btn outline" onclick="alert('原型演示：沿用现有地址编辑弹窗')">修改</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>TAILNET 内网直连</h2>
+      <div class="row">
+        <div>
+          <div class="label">启用 Tailnet</div>
+          <div class="sub">加入你的私有网络，经共享子网路由访问局域网服务器</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="enableSwitch" checked onchange="onToggleEnable()"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div>
+          <div class="label">连接状态</div>
+          <div class="sub" id="statusText">未配置</div>
+        </div>
+        <span class="chip idle" id="statusChip"><span class="dot"></span>未配置</span>
+      </div>
+
+      <div id="connectedPanel" class="hidden">
+        <div class="row">
+          <div>
+            <div class="label">连接模式</div>
+            <div class="sub" id="modeDetail">与对端直连（打洞成功）</div>
+          </div>
+          <span class="chip ok" id="modeChip"><span class="dot"></span>直连</span>
+        </div>
+        <div class="row"><span class="label">节点名称</span><span class="mono" id="nodeName">android-a1b2c3</span></div>
+        <div class="row"><span class="label">Tailnet IP</span><span class="mono">100.101.102.103</span></div>
+        <div class="row"><span class="label">共享子网</span><span class="mono">192.168.1.0/24</span></div>
+        <div class="row"><span class="label">登录方式</span><span id="loginMode">网页批准</span></div>
+        <div class="row"><span class="label">流量路径</span><span>App 代理（令牌保护）</span></div>
+      </div>
+
+      <div id="pendingPanel" class="hidden">
+        <div class="banner warn">首次加入需要浏览器批准。请打开下面的链接完成登录（15 分钟内有效）。</div>
+        <div class="linkbox" id="loginUrl">https://login.tailscale.com/a/xxxxxxxxxxxx</div>
+        <div class="btns">
+          <button class="btn" onclick="simulateApprove()">我已在浏览器批准</button>
+          <button class="btn ghost" onclick="copyLink()">复制链接</button>
+        </div>
+      </div>
+
+      <div id="errorPanel" class="hidden">
+        <div class="banner err" id="errorText">E_TIMEOUT：等待网页批准超时，请重试。</div>
+      </div>
+
+      <div class="btns" id="actionBtns">
+        <button class="btn" id="btnConfig" onclick="openSheet()">配置 Tailnet</button>
+        <button class="btn danger hidden" id="btnDisconnect" onclick="disconnect()">断开</button>
+        <button class="btn ghost hidden" id="btnRetry" onclick="connect()">重试</button>
+      </div>
+    </div>
+
+    <div class="card" id="certCard">
+      <h2>服务器证书（自签名）</h2>
+      <div class="row">
+        <div>
+          <div class="label">192.168.1.50:8443</div>
+          <div class="sub">首次连接需确认证书指纹，之后仅信任该指纹；换证书需重新确认</div>
+        </div>
+        <span class="chip ok" id="certChip"><span class="dot"></span>已信任</span>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="overlay" id="sheet">
+    <div class="sheet">
+      <h3>配置 Tailnet</h3>
+      <div class="field">
+        <label>设备名称</label>
+        <input type="text" id="fHostname" value="android-a1b2c3" placeholder="android-xxxxxx">
+      </div>
+      <div class="field">
+        <label>Auth Key（留空 = 网页批准登录）</label>
+        <input type="password" id="fAuthKey" placeholder="tskey-auth-...">
+        <div class="hint">留空时首次连接会在浏览器中完成批准；已有密钥则直接连接。</div>
+      </div>
+      <div class="field">
+        <label>Control 服务器（留空 = 官方）</label>
+        <input type="text" id="fControl" placeholder="https://controlplane.tailscale.com">
+        <div class="hint">自建 Headscale 填其地址（http 或受信证书的 https）。</div>
+      </div>
+      <div class="row">
+        <div>
+          <div class="label">接受共享子网路由</div>
+          <div class="sub">访问 tailnet 内其他设备分享的局域网网段（如 192.168.1.0/24）</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="fRoutes" checked><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div>
+          <div class="label">信任服务器自签证书</div>
+          <div class="sub mono">SHA-256: 9F:2C:...:A1（按服务器地址各存一个指纹）</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="fTrust" checked><span class="slider"></span></label>
+      </div>
+      <div class="btns">
+        <button class="btn" onclick="saveConfig()">保存</button>
+        <button class="btn outline" onclick="closeSheet()">取消</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="demo">
+  <h4>演示控制（仅原型）</h4>
+  <div class="btns">
+    <button class="btn ghost" onclick="setState('unconfigured')">未配置</button>
+    <button class="btn ghost" onclick="setState('starting')">启动中</button>
+    <button class="btn ghost" onclick="setState('pending')">等待网页批准</button>
+    <button class="btn ghost" onclick="setState('connected')">已连接</button>
+    <button class="btn ghost" onclick="setState('error')">错误</button>
+  </div>
+  <div class="btns">
+    <button class="btn ghost" onclick="setMode('direct')">模式：直连</button>
+    <button class="btn ghost" onclick="setMode('relay')">模式：中继</button>
+  </div>
+</div>
+
+<script>
+var state = 'unconfigured';
+var connMode = 'direct';
+var config = { hostname: 'android-a1b2c3', authKey: '', control: '', acceptRoutes: true, trustCert: true, enabled: true };
+var loginUrl = 'https://login.tailscale.com/a/7f3c2a91d4e8';
+var timers = [];
+function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
+function chipClass(s){ return s==='connected'?'ok':(s==='starting'||s==='pending')?'start':s==='error'?'err':'idle'; }
+function chipText(s){ return {unconfigured:'未配置',starting:'启动中',pending:'等待批准',connected:'已连接',error:'连接失败'}[s]; }
+function statusLine(s){
+  if(s==='unconfigured') return config.enabled ? '未加入 Tailnet' : '已关闭';
+  if(s==='starting') return '正在加入 Tailnet…';
+  if(s==='pending') return '等待在浏览器中批准登录';
+  if(s==='connected') return '已连接，App 流量经 Tailnet 代理（' + (connMode==='direct'?'直连':'中继') + '）';
+  return '连接失败，可重试';
+}
+function render(){
+  var chip = document.getElementById('statusChip');
+  chip.className = 'chip ' + chipClass(state);
+  var running = state==='starting' || state==='pending';
+  chip.innerHTML = '<span class="dot"></span>' + (running ? '<span class="spinner"></span>' : '') + chipText(state);
+  document.getElementById('statusText').textContent = statusLine(state);
+  document.getElementById('connectedPanel').classList.toggle('hidden', state!=='connected');
+  document.getElementById('pendingPanel').classList.toggle('hidden', state!=='pending');
+  document.getElementById('errorPanel').classList.toggle('hidden', state!=='error');
+  document.getElementById('loginUrl').textContent = loginUrl;
+  document.getElementById('btnConfig').classList.toggle('hidden', !(state==='unconfigured'||state==='connected'||state==='error'));
+  document.getElementById('btnDisconnect').classList.toggle('hidden', !(state==='connected'||state==='starting'||state==='pending'));
+  document.getElementById('btnRetry').classList.toggle('hidden', state!=='error');
+  document.getElementById('enableSwitch').checked = config.enabled;
+  document.getElementById('loginMode').textContent = config.authKey ? 'Auth Key' : '网页批准';
+  document.getElementById('nodeName').textContent = config.hostname;
+  var mc = document.getElementById('modeChip');
+  var md = document.getElementById('modeDetail');
+  if(connMode==='direct'){
+    mc.className = 'chip ok'; mc.innerHTML = '<span class="dot"></span>直连';
+    md.textContent = '与对端直连（打洞成功）';
+  } else {
+    mc.className = 'chip warn'; mc.innerHTML = '<span class="dot"></span>中继 · tok';
+    md.textContent = '无法直连，经 DERP 中继（tok）转发';
+  }
+  document.getElementById('certChip').className = 'chip ' + (config.trustCert ? 'ok' : 'idle');
+  document.getElementById('certChip').innerHTML = '<span class="dot"></span>' + (config.trustCert ? '已信任' : '待确认');
+}
+function setState(s){
+  clearTimers(); state = s;
+  render();
+}
+function setMode(m){ connMode = m; render(); }
+function openSheet(){ document.getElementById('sheet').classList.add('show'); }
+function closeSheet(){ document.getElementById('sheet').classList.remove('show'); }
+function saveConfig(){
+  config.hostname = document.getElementById('fHostname').value.trim() || 'android-a1b2c3';
+  config.authKey = document.getElementById('fAuthKey').value.trim();
+  config.control = document.getElementById('fControl').value.trim();
+  config.acceptRoutes = document.getElementById('fRoutes').checked;
+  config.trustCert = document.getElementById('fTrust').checked;
+  config.enabled = true;
+  closeSheet(); connect();
+}
+function connect(){
+  clearTimers();
+  if(!config.enabled) return;
+  state = 'starting'; render();
+  timers.push(setTimeout(function(){
+    if(!config.authKey){ state = 'pending'; render(); }
+    else { state = 'connected'; render(); }
+  }, 1400));
+}
+function simulateApprove(){ clearTimers(); state = 'connected'; render(); }
+function disconnect(){ clearTimers(); config.enabled = false; state = 'unconfigured'; render(); }
+function onToggleEnable(){
+  if(document.getElementById('enableSwitch').checked){ config.enabled = true; connect(); }
+  else { disconnect(); }
+}
+function copyLink(){
+  if(navigator.clipboard){ navigator.clipboard.writeText(loginUrl).catch(function(){}); }
+  var box = document.getElementById('loginUrl'); var old = box.textContent;
+  box.textContent = '已复制'; setTimeout(function(){ box.textContent = old; }, 900);
+}
+render();
+</script>
+</body>
+</html>
