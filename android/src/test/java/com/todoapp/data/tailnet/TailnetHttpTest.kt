@@ -78,7 +78,7 @@ class TailnetHttpTest {
         assertFalse(TailnetManager.isEnabled())
         val body = get(server.url("/ok").toString(), clientWithInterceptor())
         assertEquals("{\"success\":true}", body)
-        val recorded = server.takeRequest().header(TailnetHttp.ORIGIN_TOKEN_HEADER)
+        val recorded = server.takeRequest().getHeader(TailnetHttp.ORIGIN_TOKEN_HEADER)
         assertEquals("未启用时不应注入令牌头", null, recorded)
     }
 
@@ -95,7 +95,7 @@ class TailnetHttpTest {
         get(server.url("/ok").toString(), clientWithInterceptor())
         val token = fake.lastToken
         assertFalse("代理令牌不应为空", token.isNullOrEmpty())
-        assertEquals(token, server.takeRequest().header(TailnetHttp.ORIGIN_TOKEN_HEADER))
+        assertEquals(token, server.takeRequest().getHeader(TailnetHttp.ORIGIN_TOKEN_HEADER))
     }
 
     @Test

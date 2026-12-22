@@ -193,7 +193,7 @@ class TailnetManagerTest {
         val proxies = TailnetHttp.TailnetProxySelector.select(URI("https://192.168.1.50:8443/"))
         assertEquals(1, proxies.size)
         assertEquals(Proxy.Type.HTTP, proxies[0].type())
-        val addr = proxies[0].address as InetSocketAddress
+        val addr = proxies[0].getAddress() as InetSocketAddress
         assertEquals(1, addr.port)
     }
 
