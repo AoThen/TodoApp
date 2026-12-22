@@ -3,6 +3,7 @@ package com.todoapp.data.notify
 import android.content.Context
 import com.todoapp.data.crypto.AesGcmManager
 import com.todoapp.data.crypto.KeyStorage
+import com.todoapp.data.tailnet.TailnetHttp
 import kotlinx.coroutines.*
 import okhttp3.*
 import okio.ByteString
@@ -18,9 +19,14 @@ class NotificationWebSocket(
     private val encryptionEnabled: Boolean = true,
     externalScope: CoroutineScope? = null
 ) {
-    private val okHttpClient = OkHttpClient.Builder()
-        .pingInterval(30, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+    // Tailnet 启用时经 TailnetHttp 挂本地代理/证书 pin；未启用时 builder 原样构建（行为不变）
+    private val okHttpClient = TailnetHttp
+        .configure(
+            OkHttpClient.Builder()
+                .pingInterval(30, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS),
+            context
+        )
         .build()
 
     private var webSocket: WebSocket? = null

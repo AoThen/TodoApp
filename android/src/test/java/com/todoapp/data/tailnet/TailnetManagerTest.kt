@@ -1,0 +1,270 @@
+package com.todoapp.data.tailnet
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
+
+/**
+ * TailnetManager 状态机测试：注入 FakeTailnetBridge，不触碰原生库。
+ */
+@RunWith(RobolectricTestRunner::class)
+class TailnetManagerTest {
+
+    class FakeTailnetBridge : TailnetBridge {
+        val callOrder = mutableListOf<String>()
+        var statusValue = "idle"
+        var proxyPortOnStart: Long = 43210
+        var startShouldThrow: Exception? = null
+        var startDelayMs = 0L
+        var loginUrlValue = ""
+        var lastWatcherMs: Long? = null
+        var lastToken: String? = null
+        var lastRoutes = "[]"
+        var lastConnInfo = "{}"
+        var onStatus: ((String) -> Unit)? = null
+
+        override fun setCallbacks(onStatus: (String) -> Unit, onLog: (String) -> Unit) {
+            this.onStatus = onStatus
+            callOrder += "setCallbacks"
+        }
+
+        override fun configure(dataDir: String, hostname: String, authKey: String, controlUrl: String) {
+            callOrder += "configure:$hostname:$authKey:$controlUrl"
+        }
+
+        override fun start() {
+            if (startDelayMs > 0) Thread.sleep(startDelayMs)
+            startShouldThrow?.let { throw it }
+            statusValue = "running"
+            onStatus?.invoke("running")
+            callOrder += "start"
+        }
+
+        override fun stop() {
+            statusValue = "closed"
+            callOrder += "stop"
+        }
+
+        override fun status(): String = statusValue
+
+        override fun setAcceptRoutes(enabled: Boolean) {
+            callOrder += "setAcceptRoutes:$enabled"
+        }
+
+        override fun setWatcherInterval(ms: Long) {
+            lastWatcherMs = ms
+            callOrder += "setWatcherInterval:$ms"
+        }
+
+        override fun setProxyOriginToken(token: String) {
+            lastToken = token
+            callOrder += "setProxyOriginToken"
+        }
+
+        override fun startHttpProxyOn(host: String, port: Long): Long {
+            callOrder += "startHttpProxyOn:$host"
+            return proxyPortOnStart
+        }
+
+        override fun stopHttpProxy() {
+            callOrder += "stopHttpProxy"
+        }
+
+        override fun isHttpProxyRunning(): Boolean =
+            callOrder.any { it.startsWith("startHttpProxyOn") }
+
+        override fun listRoutes(): String {
+            callOrder += "listRoutes"
+            return lastRoutes
+        }
+
+        override fun connectionInfo(): String {
+            callOrder += "connectionInfo"
+            return lastConnInfo
+        }
+
+        override fun getLoginUrl(): String = loginUrlValue
+
+        override fun dataPlaneLastError(): String = ""
+
+        override fun setAndroidNetworkInterfaces(payload: String, defaultIfName: String) {
+            callOrder += "networkInterfaces"
+        }
+    }
+
+    private lateinit var context: Context
+    private lateinit var fake: FakeTailnetBridge
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        fake = FakeTailnetBridge()
+        TailnetManager.bridge = fake
+        resetSettings()
+        drainManager()
+        fake.callOrder.clear()
+    }
+
+    @After
+    fun tearDown() {
+        drainManager()
+    }
+
+    private fun resetSettings() {
+        val s = TailnetSettings(context)
+        s.isEnabled = false
+        s.hostname = "test-node"
+        s.authKey = "tskey-auth-test"
+        s.controlUrl = ""
+        s.acceptRoutes = true
+    }
+
+    /** 等待 worker 线程排空，避免异步残留影响下一个用例 */
+    private fun drainManager() {
+        TailnetManager.stopNode()
+        Thread.sleep(200)
+    }
+
+    private fun waitForReady(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (TailnetManager.awaitReady(0)) return true
+            Thread.sleep(50)
+        }
+        return false
+    }
+
+    @Test
+    fun testEnableStartsNodeAndProxy() {
+        TailnetManager.setEnabled(context, true)
+        assertTrue("未能在超时内就绪", waitForReady(10_000))
+
+        val calls = fake.callOrder
+        assertTrue(calls.contains("configure:test-node:tskey-auth-test:"))
+        assertTrue(calls.contains("setAcceptRoutes:true"))
+        assertTrue("token 必须先于 start 设置", calls.indexOf("setProxyOriginToken") < calls.indexOf("start"))
+        val proxyCall = calls.first { it.startsWith("startHttpProxyOn:") }
+        assertTrue("代理应绑定随机 loopback host", proxyCall.startsWith("startHttpProxyOn:127."))
+        assertNotNull(fake.lastToken)
+
+        // 代理地址对外可见，供 OkHttp ProxySelector 使用
+        val addr = TailnetManager.proxyAddress()
+        assertEquals(fake.proxyPortOnStart.toInt(), addr!!.port)
+    }
+
+    @Test
+    fun testDisabledAwaitReadyFalseAndDirect() {
+        assertFalse(TailnetManager.isEnabled())
+        assertFalse(TailnetManager.awaitReady(200))
+        val proxies = TailnetHttp.TailnetProxySelector.select(URI("https://192.168.1.50:8443/"))
+        assertTrue("未启用应直连（空列表）", proxies.isEmpty())
+    }
+
+    @Test
+    fun testFailClosedWhenStartFails() {
+        fake.startShouldThrow = RuntimeException("tsnetbridge[E_TIMEOUT]: wait ready timeout")
+        TailnetManager.setEnabled(context, true)
+        // 等待启动流程走完（error 状态）
+        val deadline = System.currentTimeMillis() + 5_000
+        while (TailnetManager.status.value.status != "error" && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        assertEquals("error", TailnetManager.status.value.status)
+        assertFalse(TailnetManager.awaitReady(200))
+
+        // 代理未就绪时选择器必须 fail-closed（指向必死端口，而非直连）
+        val proxies = TailnetHttp.TailnetProxySelector.select(URI("https://192.168.1.50:8443/"))
+        assertEquals(1, proxies.size)
+        assertEquals(Proxy.Type.HTTP, proxies[0].type())
+        val addr = proxies[0].address as InetSocketAddress
+        assertEquals(1, addr.port)
+    }
+
+    @Test
+    fun testForegroundBackgroundWatcherInterval() {
+        TailnetManager.setEnabled(context, true)
+        waitForReady(10_000)
+        TailnetManager.onBackground()
+        assertEquals(60_000L, fake.lastWatcherMs ?: -1L)
+        TailnetManager.onForeground()
+        assertEquals(5_000L, fake.lastWatcherMs ?: -1L)
+    }
+
+    @Test
+    fun testSaveConfigRestartsNode() {
+        TailnetManager.setEnabled(context, true)
+        waitForReady(10_000)
+        val startsBefore = fake.callOrder.count { it == "start" }
+        TailnetManager.saveConfig(context, "new-node", "tskey-2", "https://headscale.local:8443", true)
+        val deadline = System.currentTimeMillis() + 10_000
+        while (fake.callOrder.count { it == "start" } <= startsBefore &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(50)
+        }
+        assertTrue(fake.callOrder.contains("configure:new-node:tskey-2:https://headscale.local:8443"))
+    }
+
+    @Test
+    fun testConnectionModeSubnetRouteMatch() {
+        val info = JSONObject()
+        info.put("selfIPs", JSONArray().put("100.1.2.3"))
+        val nas = JSONObject()
+        nas.put("active", true)
+        nas.put("direct", "192.168.1.2:41642")
+        nas.put("relay", "")
+        nas.put("routes", JSONArray().put("192.168.1.0/24"))
+        nas.put("dnsName", "nas.tailnet.local.")
+        val office = JSONObject()
+        office.put("active", true)
+        office.put("direct", "")
+        office.put("relay", "tok")
+        office.put("routes", JSONArray())
+        office.put("dnsName", "office.tailnet.local.")
+        val peers = JSONArray().put(nas).put(office)
+        info.put("peers", peers)
+
+        val (mode, selfIp) = TailnetManager.resolveTargetMode(info.toString(), "192.168.1.50")
+        assertEquals("direct", mode)
+        assertEquals("100.1.2.3", selfIp)
+    }
+
+    @Test
+    fun testConnectionModeRelayPeer() {
+        val info = JSONObject()
+        info.put("selfIPs", JSONArray().put("100.1.2.3"))
+        val office = JSONObject()
+        office.put("active", true)
+        office.put("direct", "")
+        office.put("relay", "tok")
+        office.put("routes", JSONArray().put("10.9.0.0/16"))
+        office.put("dnsName", "office.tailnet.local.")
+        val peers = JSONArray().put(office)
+        info.put("peers", peers)
+
+        val (mode, _) = TailnetManager.resolveTargetMode(info.toString(), "10.9.1.1")
+        assertEquals("relay:tok", mode)
+    }
+
+    @Test
+    fun testConnectionModeInvalidInput() {
+        assertEquals(Pair("", ""), TailnetManager.resolveTargetMode("not-json", "1.2.3.4"))
+        val empty = JSONObject()
+        empty.put("selfIPs", JSONArray())
+        empty.put("peers", JSONArray())
+        assertEquals(Pair("", ""), TailnetManager.resolveTargetMode(empty.toString(), "1.2.3.4"))
+    }
+}

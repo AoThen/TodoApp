@@ -59,6 +59,16 @@ object NotificationSocketController {
         activeToken = null
     }
 
+    /**
+     * 网络模式切换（如 Tailnet 开/关）后重建长连接：
+     * 旧连接的 OkHttpClient 代理配置已定型，必须销毁重建才能按新模式生效
+     */
+    @Synchronized
+    fun restart(context: Context) {
+        stop()
+        start(context)
+    }
+
     private fun handleNotification(manager: NotificationManager, json: JSONObject) {
         val data = json.optJSONObject("data") ?: return
         scope.launch {

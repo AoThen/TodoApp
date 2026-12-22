@@ -63,7 +63,7 @@ object RetrofitClient {
      */
     fun getPairingApiService(context: Context, serverUrl: String): ApiService {
         val appContext = context.applicationContext
-        val client = OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .addInterceptor(EnvelopeUnwrapInterceptor())
             // 注入当前访问令牌：配对端点服务端需认证（注册到该用户名下）
             .addInterceptor { chain ->
@@ -81,7 +81,7 @@ object RetrofitClient {
             .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
-            .build()
+        val client = com.todoapp.data.tailnet.TailnetHttp.configure(builder, appContext).build()
         return Retrofit.Builder()
             .baseUrl(normalizeBaseUrl(serverUrl))
             .client(client)
@@ -111,7 +111,7 @@ object RetrofitClient {
     }
 
     private fun createOkHttpClient(context: Context): OkHttpClient {
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .cookieJar(getCookieJar(context.applicationContext))
             // 信封解包拦截器最先添加 → 响应阶段最后执行：此时内层 CryptoInterceptor
             // 已把加密响应解密为 JSON，本拦截器再统一解开 {success,data} 信封
@@ -124,7 +124,8 @@ object RetrofitClient {
             .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-            .build()
+        // Tailnet 启用时挂本地代理/证书 pin，否则原样构建（行为不变）
+        return com.todoapp.data.tailnet.TailnetHttp.configure(builder, context.applicationContext).build()
     }
 
     private fun getCookieJar(appContext: Context): PersistentCookieJar {
@@ -196,7 +197,7 @@ object RetrofitClient {
     }
 
     private fun createRefreshOkHttpClient(appContext: Context): OkHttpClient {
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .cookieJar(getCookieJar(appContext))
             // 刷新响应同为 {success,data} 信封，需统一解包
             .addInterceptor(EnvelopeUnwrapInterceptor())
@@ -204,7 +205,7 @@ object RetrofitClient {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
-            .build()
+        return com.todoapp.data.tailnet.TailnetHttp.configure(builder, appContext).build()
     }
 
     private fun createLoggingInterceptor(): HttpLoggingInterceptor {
@@ -314,6 +315,16 @@ object RetrofitClient {
         cookieJar?.clear()
         // 磁盘持久化的访问令牌通过 clearToken(context) 由调用方清除
         // （本方法无 Context；PairingViewModel 在扫码配对路径显式调用）
+    }
+
+    /**
+     * Tailnet 开关切换/证书 pin 变更后重建网络栈：client 的代理选择器/证书信任
+     * 在构建时定型，须丢弃缓存让下次请求按新模式重建（不清会话与 Cookie）。
+     */
+    fun rebuild() {
+        retrofit = null
+        apiService = null
+        refreshRetrofit = null
     }
 
     fun getBaseUrl(): String {
