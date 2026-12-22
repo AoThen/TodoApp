@@ -10,9 +10,9 @@ beforeAll(() => {
 });
 
 describe('crypto (WebCrypto AES-GCM)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
-    clearDeviceKey();
+    await clearDeviceKey();
   });
 
   it('generateKey 生成 64 位 hex 且随机', () => {
@@ -74,40 +74,40 @@ describe('crypto (WebCrypto AES-GCM)', () => {
   });
 
   it('setDeviceKey 后 isEncryptionConfigured 为真，可免传 key 加解密', async () => {
-    expect(isEncryptionConfigured()).toBe(false);
-    setDeviceKey(KEY_HEX);
-    expect(isEncryptionConfigured()).toBe(true);
+    expect(await isEncryptionConfigured()).toBe(false);
+    await setDeviceKey(KEY_HEX);
+    expect(await isEncryptionConfigured()).toBe(true);
     const ct = await encrypt('storage key works');
     expect(await decrypt(ct)).toBe('storage key works');
   });
 
-  it('localStorage 写入失败时 setDeviceKey 静默降级', () => {
+  it('localStorage 写入失败时 setDeviceKey 静默降级', async () => {
     const storageSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota exceeded');
     });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => setDeviceKey(KEY_HEX)).not.toThrow();
+    await expect(setDeviceKey(KEY_HEX)).resolves.toBeUndefined();
     expect(errSpy).toHaveBeenCalled();
     storageSpy.mockRestore();
     errSpy.mockRestore();
   });
 
-  it('localStorage 移除失败时 clearDeviceKey 静默降级', () => {
+  it('localStorage 移除失败时 clearDeviceKey 静默降级', async () => {
     const storageSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
       throw new Error('boom');
     });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => clearDeviceKey()).not.toThrow();
+    await expect(clearDeviceKey()).resolves.toBeUndefined();
     expect(errSpy).toHaveBeenCalled();
     storageSpy.mockRestore();
     errSpy.mockRestore();
   });
 
-  it('localStorage 读取失败时视为未配置', () => {
+  it('localStorage 读取失败时视为未配置', async () => {
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('denied');
     });
-    expect(isEncryptionConfigured()).toBe(false);
+    expect(await isEncryptionConfigured()).toBe(false);
     spy.mockRestore();
   });
 });

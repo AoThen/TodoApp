@@ -101,8 +101,21 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    const token = safeStorage.get('access_token');
-    const start = token ? activateAccount(token) : Promise.resolve(false);
+    const start = (async () => {
+      let token = safeStorage.get('access_token');
+      if (!token) {
+        // 页面刷新后冷启动（内存令牌为空）：靠 HttpOnly refresh cookie 重建一次；
+        // 无 cookie/已失效则保持未登录态，交由登录页处理
+        try {
+          await apiService.refreshToken();
+          token = safeStorage.get('access_token');
+        } catch {
+          // 忽略：走登录页
+        }
+      }
+      if (cancelled || !token) return false;
+      return activateAccount(token);
+    })();
     void start.catch(error => {
       if (!cancelled) {
         console.error('无法恢复账号会话:', error);

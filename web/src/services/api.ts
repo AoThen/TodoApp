@@ -91,7 +91,7 @@ class ApiService {
           typeof config.data === 'string' && config.headers['X-Encrypted'] === 'true';
 
         if (shouldEncryptRequest(config.url, method) && hasBody && !alreadyEncrypted) {
-          if (!isEncryptionConfigured()) {
+          if (!(await isEncryptionConfigured())) {
             // fail-closed：需要加密的接口缺密钥时直接失败，绝不降级明文（与 Android 一致）
             throw new Error('设备未配对或密钥不可用');
           }

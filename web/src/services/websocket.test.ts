@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { safeStorage } from '../utils/safeStorage';
 import { websocketService, WSMessage } from './websocket';
 
 // jsdom 的 Blob 未实现 arrayBuffer，测试环境补齐（浏览器原生支持）
@@ -255,7 +256,7 @@ describe('websocketService', () => {
     await flushAsync();
 
     // 模拟断线期间 access_token 已被刷新
-    sessionStorage.setItem('access_token', 'tok-new');
+    safeStorage.set('access_token', 'tok-new');
     MockWebSocket.instances[0].onclose?.();
     await vi.advanceTimersByTimeAsync(2000);
 
@@ -269,7 +270,7 @@ describe('websocketService', () => {
     );
     expect(JSON.parse(hs as string).token).toBe('tok-new');
 
-    sessionStorage.removeItem('access_token');
+    safeStorage.remove('access_token');
   });
 
   it('字符串帧不走解密路径，直接解析并分发', async () => {
@@ -352,7 +353,7 @@ describe('websocketService', () => {
 
   it('重连耗尽后 online 事件触发 tryResume 恢复连接', async () => {
     vi.useFakeTimers();
-    sessionStorage.setItem('access_token', 'tok-resume');
+    safeStorage.set('access_token', 'tok-resume');
     try {
       await websocketService.connect('tok-resume', true);
       await flushAsync();
@@ -373,14 +374,14 @@ describe('websocketService', () => {
       expect(MockWebSocket.instances).toHaveLength(7);
       expect(websocketService.isReconnectExhausted()).toBe(false);
     } finally {
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
       vi.useRealTimers();
     }
   });
 
   it('重连耗尽且无可用令牌时 online 事件不恢复', async () => {
     vi.useFakeTimers();
-    sessionStorage.setItem('access_token', 'tok-notoken');
+    safeStorage.set('access_token', 'tok-notoken');
     try {
       await websocketService.connect('tok-notoken', true);
       await flushAsync();
@@ -395,7 +396,7 @@ describe('websocketService', () => {
       expect(websocketService.isReconnectExhausted()).toBe(true);
 
       // 令牌被清（登出后存储清空 + 内存令牌失效）：online 不应无力地重建连接
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
       localStorage.removeItem('access_token');
       (websocketService as unknown as { token: string }).token = '';
 
@@ -403,7 +404,7 @@ describe('websocketService', () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(MockWebSocket.instances).toHaveLength(6);
     } finally {
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
       vi.useRealTimers();
     }
   });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
+import { safeStorage } from '../utils/safeStorage';
 import { setAccountScope } from '../utils/accountScope';
 import { apiService } from './api';
 import * as cryptoUtils from '../utils/crypto';
@@ -49,6 +50,7 @@ describe('apiService', () => {
     });
     localStorage.clear();
     sessionStorage.clear();
+    safeStorage.clearAppSession();
     setAccountScope(null);
   });
 
@@ -65,9 +67,9 @@ describe('apiService', () => {
 
     expect(getClient().post).toHaveBeenCalledWith('/auth/login', { email: 'a@b.com', password: 'pw' });
     expect(result).toEqual({ access_token: 'at-1', expires_in: 900 });
-    expect(sessionStorage.getItem('access_token')).toBe('at-1');
+    expect(safeStorage.get('access_token')).toBe('at-1');
     expect(sessionStorage.getItem('refresh_token')).toBeNull();
-    expect(Number(sessionStorage.getItem('token_expires_at'))).toBeGreaterThan(Date.now());
+    expect(Number(safeStorage.get('token_expires_at'))).toBeGreaterThan(Date.now());
   });
 
   it('login 响应缺少 access_token 时抛错', async () => {
@@ -90,64 +92,64 @@ describe('apiService', () => {
     await apiService.refreshToken();
 
     expect(getClient().post).toHaveBeenCalledWith('/auth/refresh');
-    expect(sessionStorage.getItem('access_token')).toBe('at-2');
+    expect(safeStorage.get('access_token')).toBe('at-2');
   });
 
   it('refreshToken 瞬态失败(网络)时保留令牌并抛错', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     getClient().post.mockRejectedValueOnce(new Error('network down'));
 
     await expect(apiService.refreshToken()).rejects.toThrow('network down');
-    expect(sessionStorage.getItem('access_token')).toBe('stale');
+    expect(safeStorage.get('access_token')).toBe('stale');
   });
 
   it('refreshToken 被服务端 401 拒绝时清理令牌并抛错', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     const err: any = new Error('unauthorized');
     err.response = { status: 401 };
     getClient().post.mockRejectedValueOnce(err);
 
     await expect(apiService.refreshToken()).rejects.toBe(err);
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 
   it('refreshToken 被服务端 403 拒绝时清理令牌并抛错', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     const err: any = new Error('forbidden');
     err.response = { status: 403 };
     getClient().post.mockRejectedValueOnce(err);
 
     await expect(apiService.refreshToken()).rejects.toBe(err);
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 
   it('logout：调用登出接口并清理本地令牌', async () => {
-    sessionStorage.setItem('access_token', 'at-3');
+    safeStorage.set('access_token', 'at-3');
     getClient().post.mockResolvedValueOnce({ data: {} });
 
     await apiService.logout();
 
     expect(getClient().post).toHaveBeenCalledWith('/auth/logout');
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
     expect(sessionStorage.length).toBe(0);
   });
 
   it('logout：接口失败仍清理本地令牌', async () => {
-    sessionStorage.setItem('access_token', 'at-4');
+    safeStorage.set('access_token', 'at-4');
     getClient().post.mockRejectedValueOnce(new Error('boom'));
 
     await apiService.logout();
 
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 
   it('isTokenExpired：无记录/已过期/未过期三分支', () => {
     expect(apiService.isTokenExpired()).toBe(true);
 
-    sessionStorage.setItem('token_expires_at', String(Date.now() - 1000));
+    safeStorage.set('token_expires_at', String(Date.now() - 1000));
     expect(apiService.isTokenExpired()).toBe(true);
 
-    sessionStorage.setItem('token_expires_at', String(Date.now() + 60000));
+    safeStorage.set('token_expires_at', String(Date.now() + 60000));
     expect(apiService.isTokenExpired()).toBe(false);
   });
 
@@ -247,7 +249,7 @@ describe('apiService', () => {
   });
 
   it('请求拦截器：注入 Authorization 与 X-Request-ID', async () => {
-    sessionStorage.setItem('access_token', 'tok-1');
+    safeStorage.set('access_token', 'tok-1');
     const config: any = { headers: {} };
 
     const result = await requestFulfilled()(config);
@@ -288,7 +290,7 @@ describe('apiService', () => {
   });
 
   it('401 刷新请求自身失败：清理令牌、跳转登录并抛错', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     const error: any = {
       config: { url: '/auth/refresh' },
       response: { status: 401 },
@@ -296,12 +298,12 @@ describe('apiService', () => {
     };
 
     await expect(responseRejected()(error)).rejects.toThrow('Refresh token invalid');
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
     expect(window.location.href).toBe('/login');
   });
 
   it('401 业务请求：刷新成功后携带新令牌重放请求', async () => {
-    sessionStorage.setItem('access_token', 'old');
+    safeStorage.set('access_token', 'old');
     getClient().post.mockResolvedValueOnce({ data: { access_token: 'new-at', expires_in: 900 } });
     getClient().mockResolvedValueOnce({ data: { ok: true } });
     const error: any = {
@@ -326,12 +328,12 @@ describe('apiService', () => {
     };
 
     await expect(responseRejected()(error)).rejects.toThrow('Token refresh failed after multiple attempts');
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
     expect(window.location.href).toBe('/login');
   });
 
   it('401 业务请求：刷新瞬态失败时保留令牌、不跳转并抛出原错误', async () => {
-    sessionStorage.setItem('access_token', 'keep');
+    safeStorage.set('access_token', 'keep');
     getClient().post.mockRejectedValueOnce(new Error('refresh exploded'));
     const error: any = {
       config: { url: '/tasks', headers: {} },
@@ -340,12 +342,12 @@ describe('apiService', () => {
     };
 
     await expect(responseRejected()(error)).rejects.toThrow('refresh exploded');
-    expect(sessionStorage.getItem('access_token')).toBe('keep');
+    expect(safeStorage.get('access_token')).toBe('keep');
     expect(window.location.href).not.toBe('/login');
   });
 
   it('401 业务请求：刷新被服务端 401 拒绝时清理令牌并跳转登录', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     const rerr: any = new Error('refresh rejected');
     rerr.response = { status: 401 };
     getClient().post.mockRejectedValueOnce(rerr);
@@ -356,12 +358,12 @@ describe('apiService', () => {
     };
 
     await expect(responseRejected()(error)).rejects.toBe(rerr);
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
     expect(window.location.href).toBe('/login');
   });
 
   it('401 业务请求：并发刷新共享同一次请求，不重复调用刷新接口', async () => {
-    sessionStorage.setItem('access_token', 'stale');
+    safeStorage.set('access_token', 'stale');
     let resolveRefresh!: (v: { data: { access_token: string; expires_in: number } }) => void;
     getClient().post.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
 
@@ -378,7 +380,7 @@ describe('apiService', () => {
 
     resolveRefresh({ data: { access_token: 'fresh-token', expires_in: 3600 } });
     await Promise.all([first, second]);
-    expect(sessionStorage.getItem('access_token')).toBe('fresh-token');
+    expect(safeStorage.get('access_token')).toBe('fresh-token');
   });
 
   it('does not replay an old request into another account', async () => {
@@ -396,7 +398,7 @@ describe('apiService', () => {
     const different = `header.${btoa(JSON.stringify({ sub: '2' }))}.signature`;
     getClient().post.mockResolvedValueOnce({ data: { access_token: different, expires_in: 900 } });
     await expect(apiService.refreshToken()).rejects.toThrow('会话已切换');
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 
   it('非 401 错误：开发模式下记录日志并原样抛出', async () => {
@@ -422,7 +424,7 @@ describe('apiService HTTP 加密拦截器', () => {
   it('POST /sync 有密钥时加密请求体并附加设备头', async () => {
     vi.mocked(cryptoUtils.encrypt).mockResolvedValue('ENC-B64');
     localStorage.setItem('todoapp_web_device_id', 'web-dev-1');
-    sessionStorage.setItem('access_token', 'at-1');
+    safeStorage.set('access_token', 'at-1');
 
     const config = makeConfig('/sync', 'post', { last_cursor: 3, changes: [] });
     const out = await requestFulfilled()(config);

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
+import { safeStorage } from './utils/safeStorage';
 import App from './App';
 
 vi.mock('./services/indexedDB', () => ({
@@ -34,6 +35,7 @@ vi.mock('./services/api', () => ({
     getCurrentUser: vi.fn(async () => ({ id: 1, email: 'user@test.local' })),
     login: vi.fn(async () => ({ access_token: 'tok-login' })),
     changePassword: vi.fn(async () => ({ access_token: 'tok-change', expires_in: 900, must_change_password: false })),
+    refreshToken: vi.fn(async () => undefined),
     logout: vi.fn(async () => undefined),
     batchDeleteTasks: vi.fn(async () => undefined),
     restoreTask: vi.fn(async () => undefined),
@@ -77,7 +79,7 @@ vi.mock('react-toastify', () => ({
 describe('App 通知容器常驻', () => {
   it('任意视图下均挂载 toast 容器，防止提醒静默失效', async () => {
     cleanup();
-    sessionStorage.clear();
+    sessionStorage.clear(); safeStorage.clearAppSession();
     render(<App />);
     expect(await screen.findByTestId('toast-container')).toBeInTheDocument();
   });
@@ -86,7 +88,7 @@ describe('App 通知容器常驻', () => {
 describe('App 登录守卫', () => {
   beforeEach(() => {
     cleanup();
-    sessionStorage.clear();
+    sessionStorage.clear(); safeStorage.clearAppSession();
     vi.clearAllMocks();
   });
 
@@ -97,7 +99,7 @@ describe('App 登录守卫', () => {
   });
 
   it('持有访问令牌时直接进入任务主界面', async () => {
-    sessionStorage.setItem('access_token', 'token-abc');
+    safeStorage.set('access_token', 'token-abc');
     render(<App />);
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /login/i })).not.toBeInTheDocument();
@@ -106,7 +108,7 @@ describe('App 登录守卫', () => {
   it('管理员邮箱持有令牌时主界面正常渲染并恢复管理态', async () => {
     const { apiService } = await import('./services/api');
     vi.mocked(apiService.getCurrentUser).mockResolvedValue({ id: 1, email: 'admin@e2e.local', role: 'admin' });
-    sessionStorage.setItem('access_token', 'admin-token');
+    safeStorage.set('access_token', 'admin-token');
     render(<App />);
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
     // 刷新/二次进入时也应恢复管理员标识（getCurrentUser 被调用）
@@ -114,7 +116,7 @@ describe('App 登录守卫', () => {
   });
 
   it('已登录用户可添加任务', async () => {
-    sessionStorage.setItem('access_token', 'token-add');
+    safeStorage.set('access_token', 'token-add');
     render(<App />);
     const input = await screen.findByPlaceholderText('输入新任务...');
     fireEvent.change(input, { target: { value: '新任务甲' } });
@@ -147,7 +149,7 @@ describe('App 登录守卫', () => {
       ],
       pagination: { page: 1, pages: 1, total: 1 },
     } as never);
-    sessionStorage.setItem('access_token', 'token-ops');
+    safeStorage.set('access_token', 'token-ops');
     render(<App />);
     expect(await screen.findByText('任务甲')).toBeInTheDocument();
 
@@ -193,7 +195,7 @@ describe('App 登录守卫', () => {
     vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([
       { id: 1, local_id: 'l-offline', op: 'insert', payload: { local_id: 'l-offline', title: '本地离线任务' }, client_version: 0, timestamp: 't' },
     ]);
-    sessionStorage.setItem('access_token', 'token-empty-page');
+    safeStorage.set('access_token', 'token-empty-page');
     render(<App />);
 
     // 本地回读渲染的任务不应被服务端空列表抹掉
@@ -227,7 +229,7 @@ describe('App 登录守卫', () => {
       },
     ]);
     vi.mocked(indexedDBService.getPendingDeltas).mockResolvedValue([]);
-    sessionStorage.setItem('access_token', 'token-empty-page-2');
+    safeStorage.set('access_token', 'token-empty-page-2');
     render(<App />);
 
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
@@ -242,9 +244,9 @@ describe('App 登录守卫', () => {
     const { apiService } = await import('./services/api');
     // 真实 logout 会在 finally 中清除本地令牌，mock 同步该副作用
     vi.mocked(apiService.logout).mockImplementation(async () => {
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
     });
-    sessionStorage.setItem('access_token', 'token-out');
+    safeStorage.set('access_token', 'token-out');
     render(<App />);
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
 
@@ -254,7 +256,7 @@ describe('App 登录守卫', () => {
       expect(screen.getByRole('button', { name: /login/i })).toBeInTheDocument();
     });
     expect(vi.mocked(apiService.logout)).toHaveBeenCalled();
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 
   it('登出停止自动同步并关闭账号数据库，保留未同步数据', async () => {
@@ -262,10 +264,10 @@ describe('App 登录守卫', () => {
     const { indexedDBService } = await import('./services/indexedDB');
     const { syncManager } = await import('./services/syncManager');
     vi.mocked(apiService.logout).mockImplementation(async () => {
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
     });
     vi.mocked(syncManager.sync).mockRejectedValueOnce(new Error('flush failed'));
-    sessionStorage.setItem('access_token', 'token-out2');
+    safeStorage.set('access_token', 'token-out2');
     render(<App />);
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
 
@@ -283,9 +285,9 @@ describe('App 登录守卫', () => {
     const { apiService } = await import('./services/api');
     const { syncManager } = await import('./services/syncManager');
     vi.mocked(apiService.logout).mockImplementation(async () => {
-      sessionStorage.removeItem('access_token');
+      safeStorage.remove('access_token');
     });
-    sessionStorage.setItem('access_token', 'token-relogin');
+    safeStorage.set('access_token', 'token-relogin');
     render(<App />);
     expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
     // 挂载时已启动一次后台同步
@@ -335,13 +337,13 @@ describe('App 登录守卫', () => {
     const { indexedDBService } = await import('./services/indexedDB');
     const { syncManager } = await import('./services/syncManager');
     vi.mocked(apiService.getCurrentUser).mockRejectedValueOnce(new Error('offline'));
-    sessionStorage.setItem('access_token', 'unverified-token');
+    safeStorage.set('access_token', 'unverified-token');
     render(<App />);
     expect(await screen.findByRole('button', { name: /login/i })).toBeInTheDocument();
     expect(indexedDBService.init).not.toHaveBeenCalled();
     expect(syncManager.startAutoSync).not.toHaveBeenCalled();
     expect(apiService.getTasks).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem('access_token')).toBeNull();
+    expect(safeStorage.get('access_token')).toBeNull();
   });
 });
 
@@ -356,14 +358,14 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
 
   beforeEach(() => {
     cleanup();
-    sessionStorage.clear();
+    sessionStorage.clear(); safeStorage.clearAppSession();
     vi.clearAllMocks();
   });
 
   it('全选并确认批量删除：调用批量接口、展示撤销条，撤销恢复任务', async () => {
     const { apiService } = await import('./services/api');
     vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
-    sessionStorage.setItem('access_token', 'token-batch');
+    safeStorage.set('access_token', 'token-batch');
     render(<App />);
     await screen.findByText('批量甲');
 
@@ -383,7 +385,7 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
     const { apiService } = await import('./services/api');
     vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
     vi.mocked(apiService.batchDeleteTasks).mockRejectedValueOnce(new Error('500'));
-    sessionStorage.setItem('access_token', 'token-batch-fail');
+    safeStorage.set('access_token', 'token-batch-fail');
     render(<App />);
     await screen.findByText('批量甲');
 
@@ -400,7 +402,7 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
     const { apiService } = await import('./services/api');
     const { syncManager } = await import('./services/syncManager');
     vi.mocked(apiService.getTasks).mockResolvedValue(twoTasks as never);
-    sessionStorage.setItem('access_token', 'token-manual-sync');
+    safeStorage.set('access_token', 'token-manual-sync');
     render(<App />);
     await screen.findByText('批量甲');
 
@@ -421,7 +423,7 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
       tasks: [twoTasks.tasks[0]],
       pagination: twoTasks.pagination,
     } as never);
-    sessionStorage.setItem('access_token', 'token-cancel-del');
+    safeStorage.set('access_token', 'token-cancel-del');
     render(<App />);
     await screen.findByText('批量甲');
 
@@ -444,7 +446,7 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
       tasks: [twoTasks.tasks[0]],
       pagination: twoTasks.pagination,
     } as never);
-    sessionStorage.setItem('access_token', 'token-edit-save');
+    safeStorage.set('access_token', 'token-edit-save');
     render(<App />);
     await screen.findByText('批量甲');
 
@@ -478,7 +480,7 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
 describe('App 强制改密', () => {
   beforeEach(() => {
     cleanup();
-    sessionStorage.clear();
+    sessionStorage.clear(); safeStorage.clearAppSession();
     vi.clearAllMocks();
   });
 
@@ -494,7 +496,7 @@ describe('App 强制改密', () => {
       expires_in: 900,
       must_change_password: false,
     });
-    sessionStorage.setItem('access_token', 'old-pw-token');
+    safeStorage.set('access_token', 'old-pw-token');
     render(<App />);
 
     // 改密弹层优先渲染，主界面被拦截
@@ -525,7 +527,7 @@ describe('App 强制改密', () => {
       response: { status: 400, data: { error: '旧密码错误' } },
       message: 'Request failed',
     });
-    sessionStorage.setItem('access_token', 'old-pw-token');
+    safeStorage.set('access_token', 'old-pw-token');
     render(<App />);
 
     // 等待异步会话恢复完成、改密弹层出现后再操作

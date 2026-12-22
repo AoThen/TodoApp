@@ -50,7 +50,7 @@ export function clearWebDeviceId(): void {
 let inflight: { revision: number; promise: Promise<boolean> } | null = null;
 
 export async function ensureDeviceKey(): Promise<boolean> {
-  if (isEncryptionConfigured()) {
+  if (await isEncryptionConfigured()) {
     return true;
   }
   // 并发调用（如多组件同时挂载）合并为一次领取，避免重复配对消耗多个一次性码
@@ -81,8 +81,8 @@ export async function ensureDeviceKey(): Promise<boolean> {
       init.key
     );
     checkAccount();
-    setDeviceKey(deviceKey);
-    if (!isEncryptionConfigured()) {
+    await setDeviceKey(deviceKey);
+    if (!(await isEncryptionConfigured())) {
       throw new Error('本地存储不可用，无法保存设备密钥');
     }
     return true;

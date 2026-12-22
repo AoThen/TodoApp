@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { safeStorage } from '../utils/safeStorage';
 import { apiService } from './api';
 import { indexedDBService } from './indexedDB';
 import { ensureDeviceKey } from './deviceKey';
@@ -40,7 +41,7 @@ function makeDelta(id: number, localId: string) {
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    sessionStorage.setItem('access_token', 'test-token');
+    safeStorage.set('access_token', 'test-token');
     mockedSync.mockResolvedValue({ server_changes: [], client_changes: [], conflicts: [], last_cursor: 1 });
     mockedDb.takeSyncBatch.mockResolvedValue([]);
     mockedDb.getSyncMeta.mockResolvedValue(undefined);
@@ -50,7 +51,7 @@ describe('syncManager', () => {
   afterEach(() => {
     syncManager.stopAutoSync();
     setAccountScope(null);
-    sessionStorage.removeItem('access_token');
+    safeStorage.remove('access_token');
   });
 
   it('无待同步增量时也调用服务端拉取其他设备变更', async () => {
@@ -65,7 +66,7 @@ describe('syncManager', () => {
   });
 
   it('未登录时即使有增量也不调用服务端（防登录页整页刷新循环）', async () => {
-    sessionStorage.removeItem('access_token');
+    safeStorage.remove('access_token');
     // 仅示意"存在待同步数据"；守卫在读取增量前即返回，真正的判别断言是下方不调用服务端
     mockedDb.takeSyncBatch.mockResolvedValue([makeDelta(1, 'l1')]);
     await syncManager.sync();

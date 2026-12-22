@@ -4,6 +4,21 @@ const STORAGE_KEY = 'todoapp_device_key_v2';
 const LEGACY_STORAGE_KEY = 'todoapp_device_key';
 const DEVICE_KEY_INFO_PREFIX = 'todoapp/device-key-v2';
 
+// 设备密钥优先存 IndexedDB 的不可导出 CryptoKey（页面脚本读不到明文），
+// 存量 localStorage hex 在首次加载时一次性迁移后删除；
+// crypto.subtle 不可用（非安全上下文，如局域网 http）或 IDB 不可用时降级为既有 hex 存储（行为等价）。
+const IDB_NAME = 'todoapp-device-keys';
+const IDB_STORE = 'keys';
+
+let cachedKey: CryptoKey | null = null;
+let cachedAccountKey: string | null = null;
+let loadPromise: Promise<CryptoKey | null> | null = null;
+let loadAccountKey: string | null = null;
+
+function subtleAvailable(): boolean {
+  return typeof crypto !== 'undefined' && !!crypto.subtle;
+}
+
 function getStoredKey(): string | null {
   try {
     const key = localStorage.getItem(accountStorageKey(STORAGE_KEY));
@@ -17,22 +32,155 @@ function getStoredKey(): string | null {
   }
 }
 
-export function setDeviceKey(key: string): void {
+function removeStoredHex(): void {
+  try {
+    localStorage.removeItem(accountStorageKey(STORAGE_KEY));
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // 清理失败仅遗留待迁移的 hex，下次加载会再次尝试迁移
+  }
+}
+
+function openKeyDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(IDB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbReadKey(accountKey: string): Promise<CryptoKey | null> {
+  const db = await openKeyDB();
+  try {
+    return await new Promise<CryptoKey | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(accountKey);
+      req.onsuccess = () => resolve((req.result as CryptoKey | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbWriteKey(accountKey: string, key: CryptoKey): Promise<void> {
+  const db = await openKeyDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(key, accountKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbDeleteKey(accountKey: string): Promise<void> {
+  const db = await openKeyDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(accountKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 加载已存设备密钥：优先 IndexedDB；无记录时把存量 localStorage hex 一次性
+ * 迁移为不可导出密钥（迁移后删除 hex）。任何环节失败返回 null，交回 hex 降级路径。
+ * 账号维度以 accountStorageKey 为键，与既有 hex 存储的账号隔离一致。
+ */
+async function loadStoredKey(): Promise<CryptoKey | null> {
+  const accountKey = accountStorageKey(STORAGE_KEY);
+  if (cachedKey && cachedAccountKey === accountKey) return cachedKey;
+  if (loadPromise && loadAccountKey === accountKey) return loadPromise;
+  loadAccountKey = accountKey;
+  loadPromise = (async () => {
+    if (!subtleAvailable()) return null;
+    try {
+      const existing = await idbReadKey(accountKey);
+      if (existing) {
+        cachedKey = existing;
+        cachedAccountKey = accountKey;
+        return existing;
+      }
+      const hex = getStoredKey();
+      if (hex) {
+        const imported = await getKeyFromHex(hex);
+        await idbWriteKey(accountKey, imported);
+        removeStoredHex();
+        cachedKey = imported;
+        cachedAccountKey = accountKey;
+        return imported;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })();
+  return loadPromise;
+}
+
+async function resolveKey(keyHex?: string): Promise<CryptoKey> {
+  if (keyHex) return getKeyFromHex(keyHex);
+  const loaded = await loadStoredKey();
+  if (loaded) return loaded;
+  const hex = getStoredKey();
+  if (!hex) {
+    throw new Error('Encryption key not configured');
+  }
+  return getKeyFromHex(hex);
+}
+
+export async function setDeviceKey(key: string): Promise<void> {
+  try {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // 旧版全局密钥清理失败不阻断新密钥保存
+  }
+  if (subtleAvailable()) {
+    try {
+      const imported = await getKeyFromHex(key);
+      await idbWriteKey(accountStorageKey(STORAGE_KEY), imported);
+      cachedKey = imported;
+      cachedAccountKey = accountStorageKey(STORAGE_KEY);
+      removeStoredHex();
+      return;
+    } catch (e) {
+      console.error('Failed to store device key in IndexedDB, falling back to local storage:', e);
+    }
+  }
   try {
     localStorage.setItem(accountStorageKey(STORAGE_KEY), key);
-    // 迁移：清理可能残留的旧版全局密钥
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch (e) {
     console.error('Failed to store device key:', e);
   }
 }
 
-export function clearDeviceKey(): void {
-  try {
-    localStorage.removeItem(accountStorageKey(STORAGE_KEY));
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
-  } catch (e) {
-    console.error('Failed to clear device key:', e);
+export async function clearDeviceKey(): Promise<void> {
+  cachedKey = null;
+  cachedAccountKey = null;
+  loadPromise = null;
+  loadAccountKey = null;
+  removeStoredHex();
+  if (subtleAvailable()) {
+    try {
+      await idbDeleteKey(accountStorageKey(STORAGE_KEY));
+    } catch (e) {
+      console.error('Failed to clear device key in IndexedDB:', e);
+    }
   }
 }
 
@@ -53,12 +201,8 @@ async function getKeyFromHex(hexKey: string): Promise<CryptoKey> {
 }
 
 export async function encrypt(plaintext: string, keyHex?: string): Promise<string> {
-  const key = keyHex || getStoredKey();
-  if (!key) {
-    throw new Error('Encryption key not configured');
-  }
+  const cryptoKey = await resolveKey(keyHex);
 
-  const cryptoKey = await getKeyFromHex(key);
   const iv = crypto.getRandomValues(new Uint8Array(12));
 
   const encoder = new TextEncoder();
@@ -78,12 +222,7 @@ export async function encrypt(plaintext: string, keyHex?: string): Promise<strin
 }
 
 export async function decrypt(encryptedBase64: string, keyHex?: string): Promise<string> {
-  const key = keyHex || getStoredKey();
-  if (!key) {
-    throw new Error('Encryption key not configured');
-  }
-
-  const cryptoKey = await getKeyFromHex(key);
+  const cryptoKey = await resolveKey(keyHex);
   const combined = new Uint8Array(
     atob(encryptedBase64).split('').map(c => c.charCodeAt(0))
   );
@@ -107,19 +246,17 @@ export function generateKey(): string {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function isEncryptionConfigured(): boolean {
-  return !!getStoredKey();
+export async function isEncryptionConfigured(): Promise<boolean> {
+  if (cachedKey && cachedAccountKey === accountStorageKey(STORAGE_KEY)) return true;
+  if (getStoredKey()) return true;
+  const loaded = await loadStoredKey();
+  return !!loaded || !!getStoredKey();
 }
 
 // 服务端加密响应为原始字节 nonce(12B) || GCM 密文（非 base64），
 // 与请求侧 base64 格式不对称，故单独提供 raw 字节解密入口
 export async function decryptRaw(raw: Uint8Array, keyHex?: string): Promise<string> {
-  const key = keyHex || getStoredKey();
-  if (!key) {
-    throw new Error('Encryption key not configured');
-  }
-
-  const cryptoKey = await getKeyFromHex(key);
+  const cryptoKey = await resolveKey(keyHex);
   const iv = raw.slice(0, 12);
   const ciphertext = raw.slice(12);
 
