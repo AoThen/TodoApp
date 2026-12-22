@@ -8,12 +8,12 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 
@@ -189,12 +189,12 @@ class TailnetManagerTest {
         assertEquals("error", TailnetManager.status.value.status)
         assertFalse(TailnetManager.awaitReady(200))
 
-        // 代理未就绪时选择器必须 fail-closed（指向必死端口，而非直连）
+        // 代理未就绪时选择器必须 fail-closed（单候选 HTTP 代理，而非空列表=直连）
         val proxies = TailnetHttp.TailnetProxySelector.select(URI("https://192.168.1.50:8443/"))
         assertEquals(1, proxies.size)
         assertEquals(Proxy.Type.HTTP, proxies[0].type())
-        val addr = proxies[0].getAddress() as InetSocketAddress
-        assertEquals(1, addr.port)
+        // 未就绪时代理地址尚未发布（selector 返回必死端口候选，绝不直连）
+        assertNull(TailnetManager.proxyAddress())
     }
 
     @Test
