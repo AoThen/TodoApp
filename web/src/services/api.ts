@@ -145,6 +145,10 @@ class ApiService {
 
         // 刷新请求自身 401：refresh cookie 已失效，直接终止，避免刷新递归死锁
         if (error.response?.status === 401 && originalRequest.url?.includes('/auth/refresh')) {
+          // 冷启动探测（_probe）：无 cookie 属正常未登录态，不登出不跳转，直接抛错给探测方
+          if ((originalRequest as { _probe?: boolean })._probe) {
+            throw error;
+          }
           this.forceLogout();
           throw new Error('Refresh token invalid');
         }
@@ -159,18 +163,8 @@ class ApiService {
           }
 
           try {
-            // 并发 401 时所有等待者共享同一次刷新；
-            // 只有创建者负责清理引用，避免某个等待者提前置 null 导致重复刷新
-            if (!this.refreshPromise || this.refreshRevision !== revision) {
-              const refresh = this.performTokenRefresh();
-              this.refreshPromise = refresh;
-              this.refreshRevision = revision;
-              void refresh.finally(() => {
-                if (this.refreshPromise === refresh) this.refreshPromise = null;
-              }).catch(() => { /* 拒绝由下方 await 统一处理 */ });
-            }
-
-            await this.refreshPromise;
+            // 并发 401 时所有等待者共享同一次刷新（单飞在 performTokenRefresh 内实现）
+            await this.performTokenRefresh();
             if (revision !== getAccountRevision()) throw sessionChanged();
 
             const newToken = safeStorage.get('access_token');
@@ -236,7 +230,7 @@ class ApiService {
     try {
       const response = await this.client.post('/auth/login', { email, password });
       // refresh_token 由后端写入 HttpOnly cookie，响应体仅含 access_token
-      const { access_token, expires_in } = response.data;
+      const { access_token, expires_in, must_change_password } = response.data;
 
       if (!access_token) {
         throw new Error('No tokens received');
@@ -246,7 +240,7 @@ class ApiService {
       safeStorage.remove('refresh_token');
       safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
 
-      return { access_token, expires_in };
+      return { access_token, expires_in, must_change_password };
     } catch (error) {
       if (import.meta.env.DEV) {
         console.error('Login error:', error);
@@ -255,18 +249,39 @@ class ApiService {
     }
   }
 
-  async refreshToken(): Promise<void> {
-    return this.performTokenRefresh();
+  async refreshToken(probe = false): Promise<boolean> {
+    return this.performTokenRefresh(probe);
   }
 
-  private async performTokenRefresh(): Promise<void> {
+  /**
+   * 单飞刷新：同账号维度并发调用共享同一次在途请求（拦截器 401 路径与冷启动探测共用），
+   * 避免携同一 refresh cookie 并发轮换互相踢下线。probe=true 为冷启动探测（不强制登出）。
+   * 返回服务端下发的 must_change_password 标记（无该字段时为 false）。
+   */
+  private performTokenRefresh(probe = false): Promise<boolean> {
+    const revision = getAccountRevision();
+    if (this.refreshPromise && this.refreshRevision === revision) {
+      return this.refreshPromise;
+    }
+    const refresh = this.doTokenRefresh(probe);
+    this.refreshPromise = refresh;
+    this.refreshRevision = revision;
+    void refresh.finally(() => {
+      if (this.refreshPromise === refresh) this.refreshPromise = null;
+    }).catch(() => { /* 拒绝由各 await 方统一处理 */ });
+    return refresh;
+  }
+
+  private async doTokenRefresh(probe: boolean): Promise<boolean> {
     // 刷新 Cookie 跨标签共享。只有与本标签原凭据或已验证身份相同的响应才可使用。
     const revision = getAccountRevision();
     const previous = this.getAccessToken();
     const expected = getVerifiedUserId() ?? (previous ? tokenUserId(previous) : null);
     try {
-      const response = await this.client.post('/auth/refresh');
-      const { access_token, expires_in } = response.data;
+      const response = probe
+        ? await this.client.post('/auth/refresh', undefined, { _probe: true } as AxiosRequestConfig)
+        : await this.client.post('/auth/refresh');
+      const { access_token, expires_in, must_change_password } = response.data;
 
       if (!access_token) {
         // 服务端 2xx 却未下发令牌:会话异常,清理后抛错
@@ -282,6 +297,7 @@ class ApiService {
       safeStorage.set('access_token', access_token);
       safeStorage.remove('refresh_token');
       safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
+      return !!must_change_password;
     } catch (error) {
       // 仅服务端明确拒绝时清理令牌;瞬态错误保留会话,交由上层重试
       if (revision === getAccountRevision() && isAuthRejection(error)) {

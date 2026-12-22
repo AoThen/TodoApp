@@ -98,6 +98,15 @@ describe('App 登录守卫', () => {
     expect(screen.queryByPlaceholderText('输入新任务...')).not.toBeInTheDocument();
   });
 
+  it('冷启动无令牌且 refresh 探测被拒时停留在登录页（probe 模式）', async () => {
+    const { apiService } = await import('./services/api');
+    vi.mocked(apiService.refreshToken).mockRejectedValueOnce(new Error('401'));
+    render(<App />);
+    expect(await screen.findByRole('button', { name: /login/i })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('输入新任务...')).not.toBeInTheDocument();
+    expect(vi.mocked(apiService.refreshToken)).toHaveBeenCalledWith(true);
+  });
+
   it('持有访问令牌时直接进入任务主界面', async () => {
     safeStorage.set('access_token', 'token-abc');
     render(<App />);

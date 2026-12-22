@@ -353,13 +353,17 @@ func handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 旧密码校验（含哑比较对齐）；失败与登录失败共享计数器
+	// 旧密码校验（含哑比较对齐）；失败与登录失败共享计数器（凭据敏感操作，落审计日志）
 	uid, oldHash, err := db.ValidateUserCredentials(email, req.OldPassword)
 	if err != nil {
 		maxAttempts, _, lockout := rtConfig.Values()
 		if ferr := db.RecordFailedLogin(email, maxAttempts, lockout); ferr != nil {
 			log.Printf("记录改密失败尝试错误: %v", ferr)
 		}
+		if lerr := db.LogLoginAttempt(email, getClientIP(r), false); lerr != nil {
+			log.Printf("记录改密失败审计错误: %v", lerr)
+		}
+		log.Printf("用户 %s 改密旧密码校验失败", maskEmail(email))
 		if locked, lockedUntil, lerr := db.IsAccountLocked(email); lerr == nil && locked {
 			response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
 			return

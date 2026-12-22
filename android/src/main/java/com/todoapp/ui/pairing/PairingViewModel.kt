@@ -139,21 +139,25 @@ class PairingViewModel @Inject constructor() : ViewModel() {
                 AppConfig.setBaseUrl(context.applicationContext, serverUrl)
 
                 // T1 内网直连：配对响应携带配置时自动写入并启用（已有手动配置的设备名保持不变）；
-                // 无配置（null/不全）时静默跳过，继续走既有公网/LAN 直连
+                // 无配置（null/不全）时静默跳过，继续走既有公网/LAN 直连。
+                // acceptRoutes 保留设置页既有开关；已启用时 saveConfig 内部已重启，未启用才补 setEnabled，避免双重启
                 pairBody.tailnet?.let { cfg ->
                     val controlUrl = cfg.controlUrl
                     val authKey = cfg.authKey
                     if (!controlUrl.isNullOrBlank() && !authKey.isNullOrBlank()) {
                         val appCtx = context.applicationContext
                         val existing = TailnetSettings(appCtx)
+                        val wasEnabled = existing.isEnabled
                         TailnetManager.saveConfig(
                             appCtx,
                             existing.hostname.ifBlank { TailnetSettings.defaultHostname() },
                             authKey,
                             controlUrl,
-                            true
+                            existing.acceptRoutes
                         )
-                        TailnetManager.setEnabled(appCtx, true)
+                        if (!wasEnabled) {
+                            TailnetManager.setEnabled(appCtx, true)
+                        }
                     }
                 }
 

@@ -53,6 +53,18 @@ class ServerUrlValidatorTest {
     fun `主机名 http 无法判定网段按警示处理`() {
         assertTrue(ServerUrlValidator.requiresPlainHttpWarning("http://server.example.com"))
         assertTrue(ServerUrlValidator.requiresPlainHttpWarning("http://myserver"))
+        // 以 fe80 开头的主机名不是 IPv6 字面量，不应误判受信
+        assertTrue(ServerUrlValidator.requiresPlainHttpWarning("http://fe80evil.com"))
+    }
+
+    @Test
+    fun `通用 ULA 与链路本地 IPv6 视为受信`() {
+        assertFalse(ServerUrlValidator.requiresPlainHttpWarning("http://[fd00::1]"))
+        assertFalse(ServerUrlValidator.requiresPlainHttpWarning("http://[fc12:3456::1]"))
+        assertFalse(ServerUrlValidator.requiresPlainHttpWarning("http://[fe80::1%25en0]"))
+        assertFalse(ServerUrlValidator.requiresPlainHttpWarning("http://[febf::1]"))
+        // 公网 IPv6 触发警示
+        assertTrue(ServerUrlValidator.requiresPlainHttpWarning("http://[2606:4700:4700::1111]"))
     }
 
     @Test

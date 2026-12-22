@@ -97,9 +97,12 @@ class LoginFragment : Fragment() {
                             binding.btnLogin.isEnabled = true
                             if (state.mustChangePassword) {
                                 // 强制改密：不可取消对话框拦截；改密成功 VM 会重发
-                                // Success（标记清零），再次进入本分支完成导航
-                                ChangePasswordDialogFragment()
-                                    .show(childFragmentManager, "change-password")
+                                // Success（标记清零），再次进入本分支完成导航。
+                                // StateFlow 重放（旋转/恢复）不重复弹窗
+                                if (childFragmentManager.findFragmentByTag("change-password") == null) {
+                                    ChangePasswordDialogFragment()
+                                        .show(childFragmentManager, "change-password")
+                                }
                             } else {
                                 Toast.makeText(requireContext(), R.string.login_success, Toast.LENGTH_SHORT).show()
                                 // 登录成功即申请通知权限：避免用户不进通知页时推送被系统静默丢弃（Android 13+）

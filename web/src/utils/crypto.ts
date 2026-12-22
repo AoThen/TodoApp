@@ -130,7 +130,15 @@ async function loadStoredKey(): Promise<CryptoKey | null> {
       return null;
     }
   })();
-  return loadPromise;
+  // 结算后清掉单飞引用：命中时走 cachedKey 短路，未命中允许下次再次尝试（迁移/瞬时故障可重试）
+  const pending = loadPromise;
+  void pending.then(() => {
+    if (loadPromise === pending) {
+      loadPromise = null;
+      loadAccountKey = null;
+    }
+  });
+  return pending;
 }
 
 async function resolveKey(keyHex?: string): Promise<CryptoKey> {
@@ -162,6 +170,9 @@ export async function setDeviceKey(key: string): Promise<void> {
       console.error('Failed to store device key in IndexedDB, falling back to local storage:', e);
     }
   }
+  // 降级到 hex 存储：先清内存缓存，避免 resolveKey 继续用旧密钥加密
+  cachedKey = null;
+  cachedAccountKey = null;
   try {
     localStorage.setItem(accountStorageKey(STORAGE_KEY), key);
   } catch (e) {

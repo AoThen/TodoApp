@@ -45,8 +45,11 @@ object ServerUrlValidator {
     private fun isTrustedHost(host: String): Boolean {
         val h = host.removeSurrounding("[", "]").lowercase()
         if (h == "localhost" || h == "::1" || h.startsWith("127.")) return true
-        if (h.startsWith("fe80")) return true
-        if (h.startsWith("fd7a:115c:a1e0")) return true
+        if (h.contains(':')) {
+            // IPv6 字面量：按首个 hextet 判定 ULA(fc00::/7，含 Tailscale fd7a:115c:a1e0::/48)/链路本地(fe80::/10)
+            val firstHextet = h.substringBefore(':').toIntOrNull(16) ?: return false
+            return firstHextet in 0xfc00..0xfdff || firstHextet in 0xfe80..0xfebf
+        }
         val octets = h.split(".")
         if (octets.size == 4) {
             val o = octets.mapNotNull { it.toIntOrNull() }

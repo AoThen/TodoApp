@@ -2,7 +2,9 @@ package com.todoapp.ui.auth
 
 import android.app.Dialog
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.Lifecycle
@@ -32,16 +34,24 @@ class ChangePasswordDialogFragment : DialogFragment() {
         get() = (requireParentFragment() as LoginFragment).loginViewModel
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
-        _binding = DialogChangepasswordBinding.inflate(layoutInflater)
         return AlertDialog.Builder(requireContext())
             .setTitle(R.string.change_password_title)
-            .setView(binding.root)
             .setCancelable(false)
             .create()
     }
 
-    override fun onStart() {
-        super.onStart()
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = DialogChangepasswordBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        isCancelable = false
         observeState()
         binding.buttonChangepasswordSubmit.setOnClickListener { submit() }
     }

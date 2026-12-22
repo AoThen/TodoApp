@@ -302,6 +302,18 @@ describe('apiService', () => {
     expect(window.location.href).toBe('/login');
   });
 
+  it('401 冷启动探测（_probe）：不强制登出不跳转，仅抛错', async () => {
+    safeStorage.set('access_token', 'stale');
+    const error: any = {
+      config: { url: '/auth/refresh', _probe: true },
+      response: { status: 401 },
+      message: 'unauthorized',
+    };
+
+    await expect(responseRejected()(error)).rejects.toThrow();
+    expect(window.location.href).not.toBe('/login');
+  });
+
   it('401 业务请求：刷新成功后携带新令牌重放请求', async () => {
     safeStorage.set('access_token', 'old');
     getClient().post.mockResolvedValueOnce({ data: { access_token: 'new-at', expires_in: 900 } });

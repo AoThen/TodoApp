@@ -70,4 +70,16 @@ describe('设备密钥 IndexedDB 存储（不可导出密钥）', () => {
     expect(await mod.isEncryptionConfigured()).toBe(false);
     await expect(mod.encrypt('x')).rejects.toThrow('Encryption key not configured');
   });
+
+  it('首次加载未命中后再次触发仍可迁移存量 hex（单飞结算后可重试）', async () => {
+    vi.resetModules();
+    const mod = await loadFreshCrypto();
+    // 首次探测无密钥（单飞结算为 null）
+    expect(await mod.isEncryptionConfigured()).toBe(false);
+    // 此后播种 hex：再次使用应触发迁移并删除明文
+    localStorage.setItem(SCOPED_KEY, KEY_HEX);
+    const ct = await mod.encrypt('retry works');
+    expect(await mod.decrypt(ct)).toBe('retry works');
+    expect(localStorage.getItem(SCOPED_KEY)).toBeNull();
+  });
 });

@@ -104,10 +104,10 @@ const AppContent: React.FC = () => {
     const start = (async () => {
       let token = safeStorage.get('access_token');
       if (!token) {
-        // 页面刷新后冷启动（内存令牌为空）：靠 HttpOnly refresh cookie 重建一次；
-        // 无 cookie/已失效则保持未登录态，交由登录页处理
+        // 页面刷新后冷启动（内存令牌为空）：靠 HttpOnly refresh cookie 探测重建一次
+        // （probe 模式：无 cookie 属正常未登录态，拦截器不强制登出、不跳转）
         try {
-          await apiService.refreshToken();
+          await apiService.refreshToken(true);
           token = safeStorage.get('access_token');
         } catch {
           // 忽略：走登录页
