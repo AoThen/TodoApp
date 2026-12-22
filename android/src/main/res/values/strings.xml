@@ -62,6 +62,10 @@
     <string name="change_password_mismatch">两次输入的新密码不一致</string>
     <string name="change_password_failed">修改密码失败</string>
     <string name="change_password_success">密码修改成功</string>
+
+    <!-- 公网明文地址警示 -->
+    <string name="plain_http_warning_title">公网明文地址警示</string>
+    <string name="plain_http_warning_message">该服务器为公网 http 明文通道：登录凭据与配对数据仅依赖传输层保护，建议改用 https 或 tailnet 私有通道。确认继续？</string>
     
     <!-- Tasks -->
     <string name="tasks_title">任务列表</string>

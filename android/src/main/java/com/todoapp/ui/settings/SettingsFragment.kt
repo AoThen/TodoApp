@@ -376,8 +376,22 @@ class SettingsFragment : Fragment() {
                 }
                 val normalized = ServerUrlValidator.normalizeBaseUrl(url)
                 if (normalized == AppConfig.getBaseUrl()) return@setPositiveButton
-                showConfirmServerChangeDialog(normalized)
+                if (ServerUrlValidator.requiresPlainHttpWarning(url)) {
+                    showPlainHttpWarningDialog(normalized)
+                } else {
+                    showConfirmServerChangeDialog(normalized)
+                }
             }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** 公网 http 强警告（不阻断）：确认后进入既有切换确认流程 */
+    private fun showPlainHttpWarningDialog(normalized: String) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.plain_http_warning_title)
+            .setMessage(R.string.plain_http_warning_message)
+            .setPositiveButton(R.string.ok) { _, _ -> showConfirmServerChangeDialog(normalized) }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }

@@ -284,6 +284,12 @@ todoapp/
 - ✅ 安全响应头（XSS Protection, HSTS, CSP）
 - ✅ SameSite HttpOnly Cookie
 
+**加密覆盖边界（重要）：**
+- 应用层加密（AES-256-GCM，服务端可解密）仅覆盖 `/sync` 与非 GET 的 `/tasks` 及其响应（Web/Android/服务端三端 `ShouldEncrypt` 一致）；登录、导入/导出、设备配对、管理员建号与通知写操作走明文，**依赖传输层保护（HTTPS 或 Tailnet 通道加密）**。
+- 配对响应下发的设备密钥与 Tailnet 凭据同样依赖传输层；在局域网明文部署（http 直连）时，这些内容可被局域网嗅探，属本项目的已知边界——无 TLS 的局域网部署仅作开发/调试用途。
+- Android 对手动输入的公网 http 地址弹窗强警告（不阻断）；私网/CGNAT/Tailnet 段（100.64.0.0/10、ULA fd7a:115c:a1e0::/48）直接放行。二维码配对按管理员生成放行，不弹窗。
+  (`network_security_config.xml` 保持全局明文放行：Tailnet 流量经本地代理转发，平台按目标 URL 主机判定，域名白名单无法豁免 IP 段，故拦截只能做在应用层校验。）
+
 **安全环境变量：**
 - `JWT_SECRET` - JWT 签名密钥（必需，最少32字符）
 - `DEVICE_KEY_KEK` - 设备密钥的库内包装密钥（32字节hex，仅服务端持有，绝不下发）

@@ -246,7 +246,17 @@ class PairingFragment : Fragment() {
                     Toast.makeText(requireContext(), R.string.pairing_invalid_server, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                applyCustomServer(url)
+                if (ServerUrlValidator.requiresPlainHttpWarning(url)) {
+                    // 公网 http 强警告（不阻断）：用户确认后继续
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(R.string.plain_http_warning_title)
+                        .setMessage(R.string.plain_http_warning_message)
+                        .setPositiveButton(R.string.ok) { _, _ -> applyCustomServer(url) }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                } else {
+                    applyCustomServer(url)
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
