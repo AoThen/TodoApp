@@ -19,6 +19,7 @@ import com.todoapp.config.AppConfig
 import com.todoapp.data.notify.NotificationSocketController
 import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.remote.SessionEvents
+import com.todoapp.data.tailnet.TailnetManager
 import com.todoapp.utils.JwtUtils
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -39,11 +40,13 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         // 前台时建立通知实时通道（未登录/未配对时内部会安全跳过）
         NotificationSocketController.start(this)
+        TailnetManager.onForeground()
     }
 
     override fun onStop() {
         super.onStop()
         NotificationSocketController.stop()
+        TailnetManager.onBackground()
     }
 
     private fun setupNavigation(savedInstanceState: Bundle?) {

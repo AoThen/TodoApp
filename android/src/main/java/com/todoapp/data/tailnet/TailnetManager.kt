@@ -1,0 +1,479 @@
+package com.todoapp.data.tailnet
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.todoapp.config.AppConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/**
+ * Tailnet（嵌入式 Tailscale）节点生命周期编排：
+ * - 启动/停止、本地 HTTP 代理（origin 令牌门禁）、配置持久化
+ * - 未就绪等待（供网络层 fail-closed）、共享子网路由与连接模式轮询
+ * - 前后台节奏调整（watcher 降频）
+ *
+ * 线程模型：
+ * - [startBlocking] 的阻塞调用在单线程 worker 上执行（keyless 首次批准最长 15 分钟）
+ * - stop 必须走独立线程：start() 阻塞等待期间，同线程调 stop 会死锁
+ * - Go 侧回调在非主线程触发，经主线程 Handler 归并到 [status] 流
+ *
+ * 未启用（isEnabled=false）时全部行为 no-op，App 网络层回到默认系统栈。
+ */
+object TailnetManager {
+
+    private const val ROUTE_REFRESH_FOREGROUND_MS = 30_000L
+    private const val ROUTE_REFRESH_BACKGROUND_MS = 60_000L
+    private const val CONNINFO_REFRESH_FOREGROUND_MS = 10_000L
+    private const val CONNINFO_REFRESH_BACKGROUND_MS = 30_000L
+    private const val LOGIN_URL_POLL_MS = 1_500L
+    private const val WATCHER_INTERVAL_FOREGROUND_MS = 5_000L
+    private const val WATCHER_INTERVAL_BACKGROUND_MS = 60_000L
+
+    /** UI 状态快照（由 Go 状态回调与轮询任务驱动更新） */
+    data class TailnetUiState(
+        val enabled: Boolean = false,
+        val status: String = "idle",
+        val configured: Boolean = false,
+        val loginUrl: String = "",
+        val lastError: String = "",
+        val selfIp: String = "",
+        val targetMode: String = "",
+        val subnetRoutes: List<String> = emptyList()
+    )
+
+    var bridge: TailnetBridge = TsnetBridge()
+        internal set
+
+    private var appContext: Context? = null
+    private val workerExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "tailnet-worker").apply { isDaemon = true }
+    }
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var proxyHost: String = ""
+    @Volatile
+    private var proxyPort: Int = -1
+    @Volatile
+    var proxyToken: String = ""
+        private set
+    @Volatile
+    private var background: Boolean = true
+    @Volatile
+    private var periodicScheduled = false
+
+    private val state = MutableStateFlow(TailnetUiState())
+    val status: StateFlow<TailnetUiState> = state.asStateFlow()
+
+    private val uiState: TailnetUiState
+        get() = state.value
+
+    private fun settings(): TailnetSettings? {
+        val ctx = appContext ?: return null
+        return try {
+            TailnetSettings(ctx)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Application.onCreate 调用：恢复上次配置并自动重连（未配置时 no-op） */
+    fun init(context: Context) {
+        val app = context.applicationContext
+        synchronized(this) {
+            if (appContext == null) {
+                appContext = app
+                state.update { it.copy(configured = settings()?.isConfigured() ?: false) }
+            }
+        }
+        if (settings()?.isEnabled == true) {
+            start()
+        }
+    }
+
+    fun isEnabled(): Boolean = settings()?.isEnabled ?: false
+
+    /** 未就绪或关闭时返回 false；网络层据此选择直连或 fail-closed */
+    fun awaitReady(timeoutMs: Long): Boolean {
+        val ctx = appContext ?: return false
+        if (!TailnetSettings(ctx).isEnabled) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val s = uiState
+            if (s.status == "running" && proxyPort > 0) return true
+            if (s.status == "error") return false
+            try {
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        val s = uiState
+        return s.status == "running" && proxyPort > 0
+    }
+
+    /** 本地代理监听地址；未就绪返回 null（调用方 fail-closed） */
+    fun proxyAddress(): java.net.InetSocketAddress? {
+        val port = proxyPort
+        if (port <= 0 || proxyHost.isEmpty()) return null
+        return java.net.InetSocketAddress(proxyHost, port)
+    }
+
+    /** 保存配置并（若已启用）重启节点使新配置生效 */
+    fun saveConfig(
+        context: Context,
+        hostname: String,
+        authKey: String,
+        controlUrl: String,
+        acceptRoutes: Boolean
+    ) {
+        val s = settings() ?: return
+        s.hostname = hostname.trim()
+        s.authKey = authKey.trim()
+        s.controlUrl = controlUrl.trim()
+        s.acceptRoutes = acceptRoutes
+        if (s.isEnabled) {
+            start()
+        }
+    }
+
+    /** 启用/停用开关：停用时停止节点并清空代理；启用时启动节点 */
+    fun setEnabled(context: Context, enabled: Boolean) {
+        val s = settings() ?: return
+        s.isEnabled = enabled
+        if (enabled) {
+            start()
+        } else {
+            stopNode()
+        }
+        state.update { it.copy(enabled = enabled) }
+    }
+
+    fun start() {
+        workerExec.execute { startBlocking() }
+    }
+
+    private fun startBlocking() {
+        val ctx = appContext ?: return
+        val s = TailnetSettings(ctx)
+        if (!s.isConfigured()) {
+            postStatus("error", lastError = "尚未配置 Tailnet（设备名或 AuthKey）")
+            return
+        }
+        stopAllBlocking()
+        try {
+            bridge.setCallbacks(::onStatus, ::onLog)
+            bridge.configure(
+                ctx.filesDir.absolutePath,
+                s.hostname.ifEmpty { TailnetSettings.defaultHostname() },
+                s.authKey,
+                s.controlUrl
+            )
+            bridge.setAcceptRoutes(s.acceptRoutes)
+            proxyToken = UUID.randomUUID().toString()
+            bridge.setProxyOriginToken(proxyToken)
+            proxyHost = randomLoopbackHost()
+            postStatus("starting")
+            // 阻塞直至 running 或失败/超时；watcher 会在断线后自动重启并回调 recovering/starting
+            bridge.start()
+            startProxyAndPeriodic()
+        } catch (e: Exception) {
+            proxyPort = -1
+            postStatus(
+                "error",
+                lastError = e.message ?: e.javaClass.simpleName
+            )
+        } catch (e: LinkageError) {
+            proxyPort = -1
+            postStatus("error", lastError = "原生库加载失败: ${e.message}")
+        }
+    }
+
+    private fun startProxyAndPeriodic() {
+        try {
+            proxyPort = bridge.startHttpProxyOn(proxyHost, 0L).toInt()
+        } catch (e: Exception) {
+            proxyPort = -1
+            postStatus("error", lastError = "本地代理启动失败: ${e.message}")
+            return
+        }
+        TailnetNetworkMonitor.INSTANCE.start(appContext)
+        TailnetNetworkMonitor.INSTANCE.inject()
+        refreshPeriodicNow()
+        schedulePeriodic()
+    }
+
+    /** 停用节点（保留配置，isEnabled 不变；UI 可再点“连接”重启） */
+    fun stopNode() {
+        workerExec.execute {
+            stopAllBlocking()
+            TailnetNetworkMonitor.INSTANCE.stop()
+            proxyPort = -1
+            postStatus("idle")
+        }
+    }
+
+    /** 停节点并清空代理；独立线程执行 stop，避免与阻塞中的 start() 死锁 */
+    private fun stopAllBlocking() {
+        val st = bridge.status()
+        if (st == "idle" || st == "closed") {
+            // 仅清理可能残留的本地代理
+            try {
+                bridge.stopHttpProxy()
+            } catch (_: Exception) {
+            } catch (_: LinkageError) {
+            }
+            return
+        }
+        val stopper = Thread({
+            try {
+                bridge.stopHttpProxy()
+            } catch (_: Exception) {
+            } catch (_: LinkageError) {
+            }
+            try {
+                bridge.stop()
+            } catch (_: Exception) {
+            } catch (_: LinkageError) {
+            }
+        }, "tailnet-stop").apply { isDaemon = true }
+        stopper.start()
+        stopper.join(15_000)
+    }
+
+    // ---- 前后台节奏 ----
+
+    fun onForeground() {
+        background = false
+        adjustWatcher()
+        reschedulePeriodic()
+    }
+
+    fun onBackground() {
+        background = true
+        adjustWatcher()
+        reschedulePeriodic()
+    }
+
+    private fun adjustWatcher() {
+        try {
+            bridge.setWatcherInterval(
+                if (background) WATCHER_INTERVAL_BACKGROUND_MS else WATCHER_INTERVAL_FOREGROUND_MS
+            )
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
+    }
+
+    // ---- 轮询任务 ----
+
+    private fun refreshPeriodicNow() {
+        workerExec.execute {
+            refreshSubnetRoutes()
+            refreshConnectionInfo()
+            pollLoginUrlOnce()
+        }
+    }
+
+    private fun schedulePeriodic() {
+        if (periodicScheduled) return
+        periodicScheduled = true
+        main.postDelayed(periodicRunnable, nextPeriodicDelay())
+    }
+
+    private fun reschedulePeriodic() {
+        if (!periodicScheduled) return
+        main.removeCallbacks(periodicRunnable)
+        main.postDelayed(periodicRunnable, nextPeriodicDelay())
+    }
+
+    private fun nextPeriodicDelay(): Long =
+        if (background) maxOf(ROUTE_REFRESH_BACKGROUND_MS, CONNINFO_REFRESH_BACKGROUND_MS)
+        else minOf(ROUTE_REFRESH_FOREGROUND_MS, CONNINFO_REFRESH_FOREGROUND_MS)
+
+    private val periodicRunnable = object : Runnable {
+        override fun run() {
+            refreshPeriodicNow()
+            main.postDelayed(this, nextPeriodicDelay())
+        }
+    }
+
+    /** 刷新 Go 侧共享子网缓存（代理目标白名单依赖 ListRoutes 的缓存） */
+    private fun refreshSubnetRoutes() {
+        try {
+            val json = bridge.listRoutes()
+            val routes = parseStringArray(json)
+            state.update { it.copy(subnetRoutes = routes) }
+        } catch (_: Exception) {
+            // 保留旧缓存；watcher 重启后下一轮再刷
+        } catch (_: LinkageError) {
+        }
+    }
+
+    /** 刷新连接模式（直连/中继）：取承载当前服务器地址的 peer 的 CurAddr/Relay */
+    private fun refreshConnectionInfo() {
+        try {
+            val info = bridge.connectionInfo()
+            val target = targetHostFromServerUrl()
+            val (mode, selfIp) = resolveTargetMode(info, target)
+            state.update {
+                it.copy(
+                    targetMode = mode,
+                    selfIp = selfIp.ifEmpty { it.selfIp }
+                )
+            }
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
+    }
+
+    private fun pollLoginUrlOnce() {
+        val s = uiState
+        if (s.status != "starting" && s.status != "recovering") return
+        try {
+            val url = bridge.getLoginUrl()
+            if (url.isNotEmpty()) {
+                state.update { it.copy(loginUrl = url) }
+            }
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
+    }
+
+    private fun targetHostFromServerUrl(): String {
+        return try {
+            val baseUrl = AppConfig.getBaseUrl()
+            val host = java.net.URI(baseUrl).host
+            host ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * 从 ConnectionInfo JSON 解析目标 peer 的连接模式。
+     * 返回 Pair(mode, selfIp)：mode 为 ""(未知) / "direct" / "relay:<region>"。
+     *
+     * 匹配策略：
+     * 1. 目标为 IP 字面量：优先取 PrimaryRoutes CIDR 覆盖该 IP 的 peer（子网路由器）
+     * 2. 否则取 Active 的 peer（当前承担路由/流量职责的节点）
+     * 3. 兜底取任一在线 peer
+     */
+    fun resolveTargetMode(connectionInfoJson: String, targetHost: String): Pair<String, String> {
+        val root = try {
+            JSONObject(connectionInfoJson)
+        } catch (e: Exception) {
+            return Pair("", "")
+        }
+        val selfIps = root.optJSONArray("selfIPs")
+        val selfIp = if (selfIps != null && selfIps.length() > 0) selfIps.getString(0) else ""
+
+        val peers = root.optJSONArray("peers") ?: return Pair("", selfIp)
+        val all = ArrayList<JSONObject>(peers.length())
+        for (i in 0 until peers.length()) {
+            all.add(peers.getJSONObject(i))
+        }
+        if (all.isEmpty()) return Pair("", selfIp)
+
+        val targetIp = targetHost.ifEmpty { null }?.let {
+            try {
+                java.net.InetAddress.getByName(it).hostAddress ?: null
+            } catch (e: Exception) {
+                null
+            }
+        }
+        val matched: JSONObject? = when {
+            targetIp != null -> all.firstOrNull { containsCidr(it, targetIp) }
+            else -> all.firstOrNull { it.optBoolean("active", false) }
+                ?: all.first()
+        }
+        val peer = matched ?: return Pair("", selfIp)
+        val direct = peer.optString("direct", "")
+        return if (direct.isNotEmpty()) {
+            Pair("direct", selfIp)
+        } else {
+            val relay = peer.optString("relay", "")
+            Pair(if (relay.isNotEmpty()) "relay:$relay" else "relay", selfIp)
+        }
+    }
+
+    private fun containsCidr(peer: JSONObject, targetIp: String): Boolean {
+        val routes = peer.optJSONArray("routes") ?: return false
+        for (i in 0 until routes.length()) {
+            val cidr = routes.optString(i, "")
+            if (cidr.isEmpty()) continue
+            if (ipInCidr(targetIp, cidr)) return true
+        }
+        return false
+    }
+
+    private fun ipInCidr(ip: String, cidr: String): Boolean {
+        val parts = cidr.split("/")
+        if (parts.size != 2) return false
+        val prefixLen = parts[1].toIntOrNull() ?: return false
+        val ipNum = ipToLong(ip) ?: return false
+        val cidrNum = ipToLong(parts[0]) ?: return false
+        return if (prefixLen == 0) true else (ipNum shr (32 - prefixLen)) == (cidrNum shr (32 - prefixLen))
+    }
+
+    private fun ipToLong(ip: String): Long? {
+        return try {
+            val parts = ip.split(".")
+            if (parts.size != 4) return null
+            var result = 0L
+            for (p in parts) {
+                val v = p.toLongOrNull() ?: return null
+                if (v !in 0..255) return null
+                result = (result shl 8) or v
+            }
+            result
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun parseStringArray(json: String): List<String> {
+        return try {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { arr.getString(it) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    // ---- 回调（Go 线程触发）----
+
+    private fun onStatus(stateStr: String) {
+        postStatus(stateStr)
+    }
+
+    private fun onLog(line: String) {
+        // 仅保留日志钩子供排障；不转发到 UI
+    }
+
+    private fun postStatus(newStatus: String, lastError: String = "") {
+        // 归并到主线程，避免与轮询任务竞争更新状态流
+        main.post {
+            state.update { prev ->
+                prev.copy(
+                    status = newStatus,
+                    lastError = lastError.ifEmpty { prev.lastError },
+                    loginUrl = if (newStatus == "running" || newStatus == "idle" || newStatus == "closed") "" else prev.loginUrl,
+                    targetMode = if (newStatus == "running") prev.targetMode else ""
+                )
+            }
+        }
+    }
+
+    private fun randomLoopbackHost(): String {
+        val rnd = java.util.concurrent.ThreadLocalRandom.current()
+        return "127." + rnd.nextInt(1, 255) + "." + rnd.nextInt(1, 255) + "." + rnd.nextInt(1, 255)
+    }
+}
