@@ -69,3 +69,7 @@ coverage/
 
 # SQLite 维护快照与临时数据
 /backup/
+
+# tsnet-android 构建产物（AAR/so 由 CI 现场生成，不入库）
+tailnet/tsnet-android/out/
+
