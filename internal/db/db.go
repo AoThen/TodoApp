@@ -826,9 +826,10 @@ func ValidateUserCredentials(email, password string) (userID, passwordHash strin
 func GetUserByID(userID string) (map[string]interface{}, error) {
 	var id int64
 	var email string
+	var mustChange bool
 	var createdAt, updatedAt string
 
-	err := DB.QueryRow("SELECT id, email, created_at, updated_at FROM users WHERE id = ?", userID).Scan(&id, &email, &createdAt, &updatedAt)
+	err := DB.QueryRow("SELECT id, email, must_change_password, created_at, updated_at FROM users WHERE id = ?", userID).Scan(&id, &email, &mustChange, &createdAt, &updatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("用户不存在")
@@ -837,10 +838,11 @@ func GetUserByID(userID string) (map[string]interface{}, error) {
 	}
 
 	return map[string]interface{}{
-		"id":         id,
-		"email":      email,
-		"created_at": createdAt,
-		"updated_at": updatedAt,
+		"id":                   id,
+		"email":                email,
+		"must_change_password": mustChange,
+		"created_at":           createdAt,
+		"updated_at":           updatedAt,
 	}, nil
 }
 
@@ -855,6 +857,19 @@ func GetUserEmail(userID int64) (string, error) {
 		return "", err
 	}
 	return email, nil
+}
+
+// MustChangePassword 返回用户的强制改密标记（管理员建号/重置密码时置位）
+func MustChangePassword(userID string) (bool, error) {
+	var must bool
+	err := DB.QueryRow("SELECT must_change_password FROM users WHERE id = ?", userID).Scan(&must)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, fmt.Errorf("用户不存在")
+		}
+		return false, err
+	}
+	return must, nil
 }
 
 // GetTasksStreaming 流式获取任务（用于大规模导出）
@@ -1672,6 +1687,52 @@ func ResetUserPassword(userID int64, newPassword string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+var (
+	// ErrSamePassword 新密码与旧密码相同
+	ErrSamePassword = errors.New("新密码必须与旧密码不同")
+	// ErrPasswordStateChanged 提交前旧哈希已被并发操作（如管理员重置）改变
+	ErrPasswordStateChanged = errors.New("账户状态已变更")
+)
+
+// ChangeOwnPassword 自助改密：旧哈希匹配才更新（CAS，防覆盖并发管理员重置），
+// 同事务内撤销该用户全部刷新令牌并抬升凭证水位；清掉强制改密标记。
+// 返回新哈希，供调用方以哈希匹配校验签发新会话。
+// 水位在取得写锁后取值：调用方须在本函数返回（提交）之后再签发新令牌，
+// 新令牌 iat 晚于水位，CheckAccess 的 issuedAt >= token_valid_before 才成立。
+func ChangeOwnPassword(userID, oldHash, newPassword string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+	if err != nil {
+		return "", err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(oldHash), []byte(newPassword)) == nil {
+		return "", ErrSamePassword
+	}
+
+	tx, err := DB.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer rollbackOnExit(tx)
+
+	// 与 ResetUserPassword 同构：先写（取得写锁）再取水位时间
+	if _, err = tx.Exec("DELETE FROM tokens WHERE user_id = ?", userID); err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	res, err := tx.Exec(
+		"UPDATE users SET password_hash = ?, must_change_password = 0, token_valid_before = ?, updated_at = ? WHERE id = ? AND password_hash = ?",
+		string(hash), now, now, userID, oldHash)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", err
+	} else if n != 1 {
+		return "", ErrPasswordStateChanged
+	}
+	return string(hash), tx.Commit()
 }
 
 // GetTokenValidBefore 返回用户的凭证最早生效时间；NULL 表示不做时间校验（历史账号）。

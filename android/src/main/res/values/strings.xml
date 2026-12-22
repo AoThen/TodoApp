@@ -50,6 +50,18 @@
     <string name="login_network_error">网络错误: %1$s</string>
     <string name="login_subtitle">跨平台任务管理 · 离线优先 · 实时同步</string>
     <string name="login_hint">WorkManager 后台同步 · Room 本地存储</string>
+
+    <!-- 强制改密 -->
+    <string name="change_password_title">修改密码</string>
+    <string name="change_password_message">管理员已更新账号密码，请设置新密码后继续使用</string>
+    <string name="change_password_current">当前密码</string>
+    <string name="change_password_new">新密码</string>
+    <string name="change_password_confirm">确认新密码</string>
+    <string name="change_password_submit">修改密码</string>
+    <string name="change_password_submitting">提交中...</string>
+    <string name="change_password_mismatch">两次输入的新密码不一致</string>
+    <string name="change_password_failed">修改密码失败</string>
+    <string name="change_password_success">密码修改成功</string>
     
     <!-- Tasks -->
     <string name="tasks_title">任务列表</string>

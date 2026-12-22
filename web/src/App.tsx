@@ -13,6 +13,7 @@ import ErrorBoundary from './components/common/ErrorBoundary';
 import ConfirmDialog from './components/common/ConfirmDialog';
 import Header from './components/layout/Header';
 import LoginPage from './components/auth/LoginPage';
+import ChangePasswordModal from './components/auth/ChangePasswordModal';
 import TaskList from './components/tasks/TaskList';
 import TaskForm from './components/tasks/TaskForm';
 import TaskEditModal from './components/tasks/TaskEditModal';
@@ -56,6 +57,7 @@ const AppContent: React.FC = () => {
   const activation = useRef(0);
   const [isAdmin, setIsAdmin] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [showPairing, setShowPairing] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
@@ -91,6 +93,7 @@ const AppContent: React.FC = () => {
     setTasks(localTasks.filter(t => !t.is_deleted));
     safeStorage.set('user_email', user.email);
     setIsAdmin(user.role === 'admin');
+    setMustChangePassword(!!user.must_change_password);
     setAuthToken(currentToken);
     syncManager.startAutoSync(30000);
     return true;
@@ -522,11 +525,25 @@ const AppContent: React.FC = () => {
     setTasks([]);
     setIsAdmin(false);
     setShowAdminPanel(false);
+    setMustChangePassword(false);
     setIsLoading(false);
   };
 
+  // 改密成功后旧令牌已失效：换新令牌续会话（服务端已在改密响应中签发新会话）
+  const handlePasswordChanged = useCallback((newToken: string) => {
+    setAuthToken(newToken);
+    setMustChangePassword(false);
+    queryClient.invalidateQueries();
+    toast.success('密码修改成功');
+  }, []);
+
   if (isLoading) {
     return <div className="loading">Loading...</div>;
+  }
+
+  // 账号级强制改密：优先于管理面板/主界面展示，不可关闭直至改密成功
+  if (mustChangePassword && authToken) {
+    return <ChangePasswordModal onCompleted={handlePasswordChanged} />;
   }
 
   if (showAdminPanel) {

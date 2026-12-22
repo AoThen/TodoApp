@@ -49,6 +49,7 @@ class LoginViewModelTest {
     private val loginResponse = mockk<LoginResponse> {
         every { accessToken } returns "access-token-x"
         every { refreshToken } returns "refresh-token-x"
+        every { mustChangePassword } returns false
     }
 
     @Before
@@ -190,11 +191,72 @@ class LoginViewModelTest {
     fun `login 非游客模式不触发迁移与对账`() {
         coEvery { apiService.login(any<LoginRequest>()) } returns Response.success(loginResponse)
 
-        viewModel.login("user@example.com", "password123")
+        viewModel.login("user@example.com", "password")
 
         assertTrue(viewModel.loginState.value is LoginState.Success)
         coVerify(exactly = 0) { taskRepository.migrateGuestTasks(any()) }
         coVerify(exactly = 0) { guestTaskReconciler.reconcile() }
         assertFalse(AppConfig.isGuestMode(appContext))
     }
+
+    @Test
+    fun `login 响应携带强制改密标记时 Success 透传`() {
+        val flaggedResponse = mockk<LoginResponse> {
+            every { accessToken } returns "access-token-flag"
+            every { refreshToken } returns null
+            every { mustChangePassword } returns true
+        }
+        coEvery { apiService.login(any<LoginRequest>()) } returns Response.success(flaggedResponse)
+
+        viewModel.login("user@example.com", "password")
+
+        val state = viewModel.loginState.value
+        assertTrue(state is LoginState.Success)
+        assertTrue((state as LoginState.Success).mustChangePassword)
+    }
+
+    @Test
+    fun `changePassword 成功保存新令牌并发出无标记 Success`() {
+        val changeResponse = mockk<com.todoapp.data.remote.ChangePasswordResponse> {
+            every { accessToken } returns "changed-access-token"
+        }
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
+            returns Response.success(changeResponse)
+
+        viewModel.changePassword("old-password", "password")
+
+        val state = viewModel.loginState.value
+        assertTrue(state is LoginState.Success)
+        assertEquals("changed-access-token", (state as LoginState.Success).token)
+        assertFalse(state.mustChangePassword)
+        io.mockk.verify { RetrofitClient.saveAccessToken(any(), "changed-access-token") }
+        assertEquals(ChangePasswordState(), viewModel.changePasswordState.value)
+    }
+
+    @Test
+    fun `changePassword HTTP错误时内联报错且登录态不变`() {
+        val errorBody = """{"success":false,"error":"旧password错误"}"""
+            .toResponseBody("application/json".toMediaType())
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
+            returns Response.error(400, errorBody)
+
+        viewModel.changePassword("wrong", "password")
+
+        val state = viewModel.changePasswordState.value
+        assertEquals("旧password错误", state.error)
+        assertFalse(state.submitting)
+        // 失败不改变登录态（原令牌仍有效，用户可重试）
+        assertTrue(viewModel.loginState.value is LoginState.Idle)
+    }
+
+    @Test
+    fun `changePassword 网络异常时回退通用错误文案`() {
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
+            throws java.net.ConnectException("network down")
+
+        viewModel.changePassword("old", "password")
+
+        assertNotNull(viewModel.changePasswordState.value.error)
+    }
+}
 }

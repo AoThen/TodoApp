@@ -15,6 +15,9 @@ interface ApiService {
     @POST("auth/logout")
     suspend fun logout(): Response<Unit>
 
+    @POST("users/me/password")
+    suspend fun changePassword(@Body request: ChangePasswordRequest): Response<ChangePasswordResponse>
+
     @GET("tasks")
     suspend fun getTasksPage(
         @Query("page") page: Int,
@@ -68,10 +71,23 @@ data class LoginRequest(
 data class LoginResponse(
     @SerializedName("access_token") val accessToken: String,
     @SerializedName("refresh_token") val refreshToken: String? = null,
-    @SerializedName("expires_in") val expiresIn: Int
+    @SerializedName("expires_in") val expiresIn: Int,
+    // 管理员建号/重置密码后置位：客户端须强制改密
+    @SerializedName("must_change_password") val mustChangePassword: Boolean = false
 )
 
 data class RefreshResponse(
+    @SerializedName("access_token") val accessToken: String,
+    @SerializedName("expires_in") val expiresIn: Int,
+    @SerializedName("must_change_password") val mustChangePassword: Boolean = false
+)
+
+data class ChangePasswordRequest(
+    @SerializedName("old_password") val oldPassword: String,
+    @SerializedName("new_password") val newPassword: String
+)
+
+data class ChangePasswordResponse(
     @SerializedName("access_token") val accessToken: String,
     @SerializedName("expires_in") val expiresIn: Int
 )

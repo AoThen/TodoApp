@@ -231,6 +231,7 @@ class ApiService {
   async login(email: string, password: string): Promise<{
     access_token: string;
     expires_in: number;
+    must_change_password?: boolean;
   }> {
     try {
       const response = await this.client.post('/auth/login', { email, password });
@@ -418,8 +419,27 @@ class ApiService {
   }
 
   // User operations
-  async getCurrentUser(): Promise<{ id: number; email: string; role?: string }> {
+  async getCurrentUser(): Promise<{ id: number; email: string; role?: string; must_change_password?: boolean }> {
     const response = await this.client.get('/users/me');
+    return response.data;
+  }
+
+  // 自助改密：成功后服务端撤销全部旧令牌并签发新会话（当前设备无感，其他设备失效）
+  async changePassword(oldPassword: string, newPassword: string): Promise<{
+    access_token: string;
+    expires_in: number;
+    must_change_password: boolean;
+  }> {
+    const response = await this.client.post('/users/me/password', {
+      old_password: oldPassword,
+      new_password: newPassword,
+    });
+    const { access_token, expires_in } = response.data;
+    if (!access_token) {
+      throw new Error('No tokens received');
+    }
+    safeStorage.set('access_token', access_token);
+    safeStorage.set('token_expires_at', String(Date.now() + expires_in * 1000));
     return response.data;
   }
 

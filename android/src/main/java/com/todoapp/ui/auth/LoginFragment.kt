@@ -29,6 +29,8 @@ class LoginFragment : Fragment() {
     private val binding get() = _binding!!
 
     private val viewModel: LoginViewModel by viewModels()
+    // 供子对话框（ChangePasswordDialogFragment）共享同一 VM 实例
+    val loginViewModel: LoginViewModel get() = viewModel
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -93,17 +95,24 @@ class LoginFragment : Fragment() {
                         is LoginState.Success -> {
                             binding.progressBar.visibility = View.GONE
                             binding.btnLogin.isEnabled = true
-                            Toast.makeText(requireContext(), R.string.login_success, Toast.LENGTH_SHORT).show()
-                            // 登录成功即申请通知权限：避免用户不进通知页时推送被系统静默丢弃（Android 13+）
-                            ensureNotificationPermission()
-                            // 登录成功后接通通知实时通道（未配对时内部会安全跳过）
-                            com.todoapp.data.notify.NotificationSocketController.start(requireContext())
-                            val app = requireActivity().application as TodoApp
-                            if (app.isUserPaired()) {
-                                navigateToMainApp()
+                            if (state.mustChangePassword) {
+                                // 强制改密：不可取消对话框拦截；改密成功 VM 会重发
+                                // Success（标记清零），再次进入本分支完成导航
+                                ChangePasswordDialogFragment()
+                                    .show(childFragmentManager, "change-password")
                             } else {
-                                // 未配对：返回配对页完成设备配对
-                                findNavController().navigate(R.id.pairingFragment)
+                                Toast.makeText(requireContext(), R.string.login_success, Toast.LENGTH_SHORT).show()
+                                // 登录成功即申请通知权限：避免用户不进通知页时推送被系统静默丢弃（Android 13+）
+                                ensureNotificationPermission()
+                                // 登录成功后接通通知实时通道（未配对时内部会安全跳过）
+                                com.todoapp.data.notify.NotificationSocketController.start(requireContext())
+                                val app = requireActivity().application as TodoApp
+                                if (app.isUserPaired()) {
+                                    navigateToMainApp()
+                                } else {
+                                    // 未配对：返回配对页完成设备配对
+                                    findNavController().navigate(R.id.pairingFragment)
+                                }
                             }
                         }
                         is LoginState.Error -> {

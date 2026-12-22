@@ -72,6 +72,8 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	protected.Use(em.EncryptResponse)
 
 	protected.HandleFunc("/users/me", handleMe).Methods("GET")
+	// 自助改密：改密成功后当前会话换取新令牌，其他设备凭旧令牌失效
+	protected.HandleFunc("/users/me/password", handleChangePassword).Methods("POST")
 	// logout 需要登录态（撤销当前用户的 refresh token），必须挂在受保护段
 	protected.HandleFunc("/auth/logout", handleLogout).Methods("POST")
 	protected.HandleFunc("/tasks", handleTasks).Methods("GET", "POST")

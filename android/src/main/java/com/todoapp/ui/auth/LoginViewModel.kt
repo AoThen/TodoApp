@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.todoapp.R
 import com.todoapp.config.AppConfig
+import com.todoapp.data.remote.ChangePasswordRequest
 import com.todoapp.data.remote.LoginRequest
 import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.repository.TaskRepository
@@ -28,9 +29,14 @@ data class LoginFormState(
 sealed class LoginState {
     object Idle : LoginState()
     object Loading : LoginState()
-    data class Success(val token: String) : LoginState()
+    data class Success(val token: String, val mustChangePassword: Boolean = false) : LoginState()
     data class Error(val message: String) : LoginState()
 }
+
+data class ChangePasswordState(
+    val submitting: Boolean = false,
+    val error: String? = null
+)
 
 @HiltViewModel
 class LoginViewModel @Inject constructor(
@@ -41,6 +47,9 @@ class LoginViewModel @Inject constructor(
 
     private val _loginState = MutableStateFlow<LoginState>(LoginState.Idle)
     val loginState: StateFlow<LoginState> = _loginState.asStateFlow()
+
+    private val _changePasswordState = MutableStateFlow(ChangePasswordState())
+    val changePasswordState: StateFlow<ChangePasswordState> = _changePasswordState.asStateFlow()
 
     private val _formState = MutableStateFlow(LoginFormState())
     val formState: StateFlow<LoginFormState> = _formState.asStateFlow()
@@ -88,9 +97,39 @@ class LoginViewModel @Inject constructor(
             }
 
             result.onSuccess { token ->
-                _loginState.value = LoginState.Success(token)
+                _loginState.value = LoginState.Success(token, loginResponse.mustChangePassword)
             }.onError { e ->
                 _loginState.value = LoginState.Error(e.message ?: context.getString(R.string.login_failed))
+            }
+        }
+    }
+
+    /** 强制改密：成功后保存新访问令牌并发出 Success（无需再改密），由登录观察逻辑完成导航 */
+    fun changePassword(oldPassword: String, newPassword: String) {
+        viewModelScope.launch {
+            _changePasswordState.value = ChangePasswordState(submitting = true)
+            val result = Result.runCatching {
+                val response = RetrofitClient.getApiService(context).changePassword(
+                    ChangePasswordRequest(oldPassword, newPassword)
+                )
+                if (!response.isSuccessful) {
+                    val errorBody = response.errorBody()?.string()
+                    throw Exception(parseErrorMessage(errorBody))
+                }
+                val body = response.body() ?: throw Exception(
+                    context.getString(R.string.login_response_empty)
+                )
+                RetrofitClient.saveAccessToken(context, body.accessToken)
+                body.accessToken
+            }
+            result.onSuccess { token ->
+                _changePasswordState.value = ChangePasswordState()
+                // 改密成功即强制标记清零：复用登录成功导航（配对检查/通知权限等）
+                _loginState.value = LoginState.Success(token, mustChangePassword = false)
+            }.onError { e ->
+                _changePasswordState.value = ChangePasswordState(
+                    error = e.message ?: context.getString(R.string.change_password_failed)
+                )
             }
         }
     }
@@ -152,7 +191,8 @@ class LoginViewModel @Inject constructor(
             if (errorBody != null) {
                 val gson = com.google.gson.Gson()
                 val errorMap = gson.fromJson(errorBody, Map::class.java)
-                errorMap["message"] as? String ?: context.getString(R.string.login_failed)
+                // 服务端 ErrorResponse 信封错误键为 "error"（旧客户端兼容 "message"）
+                (errorMap["error"] ?: errorMap["message"]) as? String ?: context.getString(R.string.login_failed)
             } else {
                 context.getString(R.string.login_failed)
             }

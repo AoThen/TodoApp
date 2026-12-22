@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import App from './App';
 
 vi.mock('./services/indexedDB', () => ({
@@ -33,6 +33,7 @@ vi.mock('./services/api', () => ({
     getTasks: vi.fn(async () => ({ tasks: [], pagination: { page: 1, pages: 1, total: 0 } })),
     getCurrentUser: vi.fn(async () => ({ id: 1, email: 'user@test.local' })),
     login: vi.fn(async () => ({ access_token: 'tok-login' })),
+    changePassword: vi.fn(async () => ({ access_token: 'tok-change', expires_in: 900, must_change_password: false })),
     logout: vi.fn(async () => undefined),
     batchDeleteTasks: vi.fn(async () => undefined),
     restoreTask: vi.fn(async () => undefined),
@@ -471,5 +472,73 @@ describe('App 批量删除 / 手动同步 / 编辑保存', () => {
       expect(last[1]).toMatchObject({ status: 'todo' });
       expect((last[1] as unknown as Record<string, unknown>).completed_at).toBeUndefined();
     });
+  });
+});
+
+describe('App 强制改密', () => {
+  beforeEach(() => {
+    cleanup();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it('must_change_password 置位时改密弹层拦截主界面，成功后换新令牌恢复', async () => {
+    const { apiService } = await import('./services/api');
+    vi.mocked(apiService.getCurrentUser).mockResolvedValue({
+      id: 1,
+      email: 'user@test.local',
+      must_change_password: true,
+    });
+    vi.mocked(apiService.changePassword).mockResolvedValue({
+      access_token: 'tok-after-change',
+      expires_in: 900,
+      must_change_password: false,
+    });
+    sessionStorage.setItem('access_token', 'old-pw-token');
+    render(<App />);
+
+    // 改密弹层优先渲染，主界面被拦截
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('输入新任务...')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('当前密码'), { target: { value: 'old-1' } });
+    fireEvent.change(screen.getByPlaceholderText('新密码'), { target: { value: 'NewPassw0rd!' } });
+    fireEvent.change(screen.getByPlaceholderText('确认新密码'), { target: { value: 'NewPassw0rd!' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '修改密码' }));
+    });
+
+    // 改密成功：回主界面且会话使用新令牌
+    expect(await screen.findByPlaceholderText('输入新任务...')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(vi.mocked(apiService.changePassword)).toHaveBeenCalledWith('old-1', 'NewPassw0rd!');
+  });
+
+  it('改密失败停留在弹层（服务端 400 透出错误）', async () => {
+    const { apiService } = await import('./services/api');
+    vi.mocked(apiService.getCurrentUser).mockResolvedValue({
+      id: 1,
+      email: 'user@test.local',
+      must_change_password: true,
+    });
+    vi.mocked(apiService.changePassword).mockRejectedValue({
+      response: { status: 400, data: { error: '旧密码错误' } },
+      message: 'Request failed',
+    });
+    sessionStorage.setItem('access_token', 'old-pw-token');
+    render(<App />);
+
+    // 等待异步会话恢复完成、改密弹层出现后再操作
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('当前密码'), { target: { value: 'wrong' } });
+    fireEvent.change(screen.getByPlaceholderText('新密码'), { target: { value: 'NewPassw0rd!' } });
+    fireEvent.change(screen.getByPlaceholderText('确认新密码'), { target: { value: 'NewPassw0rd!' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '修改密码' }));
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('旧密码错误');
+    expect(screen.queryByPlaceholderText('输入新任务...')).not.toBeInTheDocument();
   });
 });

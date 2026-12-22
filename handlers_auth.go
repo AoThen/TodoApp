@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -147,9 +148,18 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: cookieSameSite,
 	})
 
+	// 强制改密标记（管理员建号/重置后置位）：下发给客户端触发强制改密流程；
+	// 读取失败不阻断登录，客户端可在 /users/me 再次获得
+	mustChange, merr := db.MustChangePassword(userID)
+	if merr != nil {
+		log.Printf("读取强制改密标记失败 user_id=%s: %v", userID, merr)
+		mustChange = false
+	}
+
 	response.SuccessResponse(w, map[string]interface{}{
-		"access_token": accessToken,
-		"expires_in":   int(accessTokenDuration.Seconds()),
+		"access_token":       accessToken,
+		"expires_in":         int(accessTokenDuration.Seconds()),
+		"must_change_password": mustChange,
 	}, http.StatusOK)
 }
 
@@ -218,9 +228,17 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 		SameSite: cookieSameSite,
 	})
 
+	// 刷新是设备重新上线的自然时机：顺带下发强制改密标记
+	mustChange, merr := db.MustChangePassword(claims.UserID)
+	if merr != nil {
+		log.Printf("读取强制改密标记失败 user_id=%s: %v", claims.UserID, merr)
+		mustChange = false
+	}
+
 	response.SuccessResponse(w, map[string]interface{}{
-		"access_token": newAccess,
-		"expires_in":   int(accessTokenDuration.Seconds()),
+		"access_token":       newAccess,
+		"expires_in":         int(accessTokenDuration.Seconds()),
+		"must_change_password": mustChange,
 	}, http.StatusOK)
 }
 
@@ -286,6 +304,132 @@ func handleMe(w http.ResponseWriter, r *http.Request) {
 
 	user["role"] = getRoleFromContext(r.Context())
 	response.SuccessResponse(w, user, http.StatusOK)
+}
+
+type changePasswordReq struct {
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
+// handleChangePassword 自助改密：账号级防爆破与登录失败共享 failed_attempts 计数
+//（锁定经 CheckAccess 全端点生效）；成功后抬升凭证水位并签发新会话——
+// 当前设备无感继续，其他设备凭旧令牌立即失效。
+func handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
+	userID, err := strconv.ParseInt(userIDStr, 10, 64)
+	if err != nil {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
+
+	var req changePasswordReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		response.ErrorResponse(w, "无效的请求体", http.StatusBadRequest)
+		return
+	}
+	if req.OldPassword == "" || req.NewPassword == "" {
+		response.ErrorResponse(w, "旧密码和新密码是必填项", http.StatusBadRequest)
+		return
+	}
+	if err := validator.ValidatePassword(req.NewPassword); err != nil {
+		response.ErrorResponse(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// 邮箱以库内值为准（token 携带的邮箱在管理员改邮后可能已过期）
+	email, err := db.GetUserEmail(userID)
+	if err != nil {
+		response.ErrorResponse(w, "获取用户信息失败", http.StatusInternalServerError)
+		return
+	}
+
+	locked, lockedUntil, lockErr := db.IsAccountLocked(email)
+	if lockErr == nil && locked {
+		response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
+		return
+	}
+
+	// 旧密码校验（含哑比较对齐）；失败与登录失败共享计数器
+	uid, oldHash, err := db.ValidateUserCredentials(email, req.OldPassword)
+	if err != nil {
+		maxAttempts, _, lockout := rtConfig.Values()
+		if ferr := db.RecordFailedLogin(email, maxAttempts, lockout); ferr != nil {
+			log.Printf("记录改密失败尝试错误: %v", ferr)
+		}
+		if locked, lockedUntil, lerr := db.IsAccountLocked(email); lerr == nil && locked {
+			response.ErrorResponse(w, fmt.Sprintf("账户已被锁定，将在 %s 后解锁", lockedUntil.Format("2006-01-02 15:04:05")), http.StatusLocked)
+			return
+		}
+		response.ErrorResponse(w, "旧密码错误", http.StatusBadRequest)
+		return
+	}
+
+	newHash, err := db.ChangeOwnPassword(uid, oldHash, req.NewPassword)
+	switch {
+	case errors.Is(err, db.ErrSamePassword):
+		response.ErrorResponse(w, "新密码不能与旧密码相同", http.StatusBadRequest)
+		return
+	case errors.Is(err, db.ErrPasswordStateChanged):
+		response.ErrorResponse(w, "账户状态已变更，请重新登录", http.StatusUnauthorized)
+		return
+	case err != nil:
+		log.Printf("自助改密失败 user_id=%s: %v", userIDStr, err)
+		response.ErrorResponse(w, "修改密码失败", http.StatusInternalServerError)
+		return
+	}
+
+	// 改密成功：重置共享失败计数
+	if rerr := db.ResetFailedLogin(email); rerr != nil {
+		log.Printf("重置改密失败计数错误: %v", rerr)
+	}
+
+	// 水位已在 ChangeOwnPassword 提交时抬升：此刻起签发的新令牌 iat 晚于水位，
+	// 旧令牌的 CheckAccess 判定因此立即失效
+	accessToken, err := auth.GenerateAccessToken(uid, email, accessTokenDuration)
+	if err != nil {
+		log.Printf("生成访问令牌失败: %v", err)
+		response.ErrorResponse(w, "内部服务器错误", http.StatusInternalServerError)
+		return
+	}
+	refreshToken, err := auth.GenerateRefreshToken(uid, refreshTokenDuration)
+	if err != nil {
+		log.Printf("生成刷新令牌失败: %v", err)
+		response.ErrorResponse(w, "内部服务器错误", http.StatusInternalServerError)
+		return
+	}
+	expiresAt := time.Now().Add(refreshTokenDuration)
+	saved, err := db.SaveLoginSession(r.Context(), uid, newHash, refreshToken, expiresAt)
+	if err != nil {
+		log.Printf("保存新会话失败: %v", err)
+		response.ErrorResponse(w, "密码修改后保存会话失败，请重新登录", http.StatusServiceUnavailable)
+		return
+	}
+	if !saved {
+		response.ErrorResponse(w, "账户状态已变更，请重新登录", http.StatusUnauthorized)
+		return
+	}
+
+	isSecure := os.Getenv("ENVIRONMENT") == "production"
+	http.SetCookie(w, &http.Cookie{
+		Name:     "refresh_token",
+		Value:    refreshToken,
+		Path:     "/api/v1/auth",
+		HttpOnly: true,
+		Secure:   isSecure,
+		Expires:  expiresAt,
+		SameSite: cookieSameSite,
+	})
+
+	log.Printf("用户 %s 完成自助改密", maskEmail(email))
+	response.SuccessResponse(w, map[string]interface{}{
+		"access_token":       accessToken,
+		"expires_in":         int(accessTokenDuration.Seconds()),
+		"must_change_password": false,
+	}, http.StatusOK)
 }
 
 type task struct {
