@@ -1,0 +1,52 @@
+name: 'Build tsnet AAR'
+description: >-
+  现场编译 tsnet-android 的 gomobile AAR（双 ABI debug 版），供 Android 构建使用。
+  命中源码哈希缓存时跳过编译。
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: tailnet/tsnet-android/go/go.mod
+        cache: true
+        cache-dependency-path: tailnet/tsnet-android/go/go.sum
+
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Cache tsnet AAR
+      uses: actions/cache@v4
+      with:
+        path: tailnet/tsnet-android/out
+        key: tsnet-aar-${{ runner.os }}-${{ hashFiles('tailnet/tsnet-android/go/**', 'tailnet/tsnet-android/Makefile') }}
+
+    # Android SDK 由 runner 镜像预装（ANDROID_HOME 内置）；仅补装 NDK 与平台组件。
+    # 不用 android-actions/setup-android：其默认安装的废弃 'tools' 包在新镜像上回归失败。
+    - name: Install Android NDK
+      if: ${{ !hashFiles('tailnet/tsnet-android/out/tsnetbridge-debug.aar') }}
+      shell: bash
+      run: |
+        SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        if [ ! -x "$SDKMANAGER" ]; then
+          for d in "$ANDROID_HOME"/cmdline-tools/*/bin; do
+            [ -x "$d/sdkmanager" ] && SDKMANAGER="$d/sdkmanager" && break
+          done
+        fi
+        [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
+        yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+        "$SDKMANAGER" 'ndk;28.0.13004108' 'platforms;android-36' 'build-tools;35.0.0'
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Build tsnet AAR (dual ABI)
+      if: ${{ !hashFiles('tailnet/tsnet-android/out/tsnetbridge-debug.aar') }}
+      shell: bash
+      run: |
+        cd tailnet/tsnet-android
+        make aar-debug
+        ls -la out/tsnetbridge-debug.aar

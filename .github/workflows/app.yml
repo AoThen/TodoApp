@@ -8,10 +8,14 @@ on:
       - master
     paths:
       - 'android/**'
+      - 'tailnet/**'
+      - '.github/actions/build-tsnet-aar/**'
       - '.github/workflows/app.yml'
   pull_request:
     paths:
       - 'android/**'
+      - 'tailnet/**'
+      - '.github/actions/build-tsnet-aar/**'
       - '.github/workflows/app.yml'
 
 jobs:
@@ -59,9 +63,22 @@ jobs:
             ${{ runner.os }}-gradle-
 
 
+      - name: Build tsnet AAR
+        uses: ./.github/actions/build-tsnet-aar
+
       - name: Build Android Debug APK
         run: ./gradlew assembleDebug  --no-daemon
         working-directory: android
+
+      # 双 ABI 原生库必须完整打进 APK（release 冒烟跑在 x86_64 模拟器）
+      - name: Verify native libs in APK
+        run: |
+          APK="android/build/outputs/apk/debug/$(ls android/build/outputs/apk/debug/ | grep '\.apk$' | head -1)"
+          LIST="$(unzip -l "$APK" | grep 'libgojni.so')"
+          echo "$LIST"
+          echo "$LIST" | grep -q 'lib/arm64-v8a/libgojni.so'
+          echo "$LIST" | grep -q 'lib/x86_64/libgojni.so'
+
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -139,6 +156,10 @@ jobs:
             echo "KEYSTORE_BASE64 解码后为空，请检查 Secret（需 base64 单行内容）"
             exit 1
           fi
+
+      # 与 build job 共享 AAR 源码哈希缓存；未命中时现场编译（双 ABI）
+      - name: Build tsnet AAR
+        uses: ./.github/actions/build-tsnet-aar
 
       - name: Build release APK (signed)
         working-directory: android
