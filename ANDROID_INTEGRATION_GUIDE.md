@@ -482,4 +482,38 @@ suspend fun createNotificationsBatch(notifications: List<NotificationData>) {
 5. 自定义样式和配置
 6. 添加到生产环境
 
+## Tailnet 内网直连（嵌入式 Tailscale）
+
+Android 端默认内置 tsnet（Tailscale 嵌入式节点）：设置页「Tailnet 内网直连」开启后，
+加入私有网络并启动本地 HTTP 代理，全部请求（REST / 刷新 / 配对 / WebSocket）经代理
+直达 tailnet 内的服务器（含共享子网中的局域网自托管服务器）。未开启时行为与默认
+完全一致（直连、无代理）。
+
+### 构建前置
+
+所有 Android 构建（本地与 CI）都依赖 gomobile 生成的 AAR（`tsnetbridge` 类 +
+`libgojni.so`，双 ABI）。本地构建需 Go 1.27+、Android NDK（CI 用 28.0.13004108）、
+gomobile（`make gomobile-install` 自动安装固定版本）：
+
+```bash
+make -C tailnet/tsnet-android aar-debug
+./gradlew -p android assembleDebug
+# 或用已有 AAR：./gradlew -p android assembleDebug -PTAILNET_AAR=/path/tsnetbridge-debug.aar
+```
+
+CI 经 `.github/actions/build-tsnet-aar` 现场编译（按 tailnet 源码哈希缓存 AAR，
+命中即跳过），接入 app.yml（build/release）、ci.yml（android-test + 独立
+tsnet-test）、android-e2e.yml 四个构建 job。详见 `tailnet/README.md`。
+
+### 使用要点
+
+- 首次配置：设备名（可默认生成）+ Auth Key（留空 = 网页批准，设置页会展示批准链接）
+  + 可选 Control 服务器（自建 Headscale 填其地址，支持 http 或受信证书 https）。
+- 访问局域网服务器：接受共享子网路由保持开启，服务器地址可填局域网 IP 或
+  域名；https 自签证书先在设置页「检查证书」确认 SHA-256 指纹后信任（换证书需
+  重新确认）；http 明文依赖应用层 E2E 加密兜底。
+- 设置页「连接模式」显示承载当前服务器的 peer 是直连还是经 DERP 中继。
+- 进程被杀/退后台不保活（无前台服务）；WorkManager 拉起进程时自动重连，
+  网络请求在节点就绪前 fail-closed（不绕过代理直连）。
+
 如有问题，请查看详细的代码复核报告：`CODE_REVIEW_REPORT.md`
