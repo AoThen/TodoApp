@@ -80,6 +80,40 @@ func afterTaskUpdate(q *sql.Tx, userID int, taskID int64, oldStatus, newStatus s
 	}
 }
 
+// appendVersionConflict 抢锁竞争（ErrConflict）回执：本次变更按版本不符走冲突流程，
+// 不覆盖他人刚写入的版本。智能合并与正常更新两条路径共用同一回执口径。
+func appendVersionConflict(conflicts *[]map[string]interface{}, pendingConflicts *[]conflictRecord, clientChanges *[]map[string]interface{}, localID string, serverID int64, oldVer int) {
+	*clientChanges = append(*clientChanges, map[string]interface{}{
+		"local_id": localID, "server_id": serverID, "op": "update",
+		"reason": "version_conflict",
+	})
+	*pendingConflicts = append(*pendingConflicts, conflictRecord{localID: localID, serverID: serverID, reason: "intelligent_merge"})
+	*conflicts = append(*conflicts, map[string]interface{}{
+		"local_id":       localID,
+		"server_id":      serverID,
+		"reason":         "intelligent_merge",
+		"server_version": oldVer,
+		"resolution":     "并发修改，待客户端重试",
+		"options":        conflictOptions(true),
+	})
+}
+
+// taskUpdateEcho 组装一次成功更新下发的 server_changes 条目（智能合并与正常更新共用）
+func taskUpdateEcho(id int64, newVer int, title, description, status, priority, completedAt string, now time.Time) map[string]interface{} {
+	return map[string]interface{}{
+		"id": id, "server_version": newVer, "title": title, "description": description,
+		"status": status, "priority": priority, "updated_at": now.Format(time.RFC3339), "is_deleted": false,
+		"completed_at": completedAt,
+	}
+}
+
+// taskDeleteEcho 组装一次成功软删除下发的 server_changes 条目（冲突删除与正常删除共用）
+func taskDeleteEcho(id int64, newVer int, now time.Time) map[string]interface{} {
+	return map[string]interface{}{
+		"id": id, "server_version": newVer, "is_deleted": true, "updated_at": now.Format(time.RFC3339),
+	}
+}
+
 func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 	var s syncReq
 	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
@@ -360,30 +394,14 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 							// 抢锁竞争：读取旧版本之后其他请求已修改该任务。
 							// 重读当前版本，本次变更按版本不符走冲突流程，不覆盖他人写入
 							log.Printf("更新遭遇并发版本冲突: local_id=%s id=%v oldVer=%d", c.LocalID, idVal, oldVer)
-							clientChanges = append(clientChanges, map[string]interface{}{
-								"local_id": c.LocalID, "server_id": id, "op": "update",
-								"reason": "version_conflict",
-							})
-							pendingConflicts = append(pendingConflicts, conflictRecord{localID: c.LocalID, serverID: id, reason: "intelligent_merge"})
-							conflicts = append(conflicts, map[string]interface{}{
-								"local_id":       c.LocalID,
-								"server_id":      id,
-								"reason":         "intelligent_merge",
-								"server_version": oldVer,
-								"resolution":     "并发修改，待客户端重试",
-								"options":        conflictOptions(true),
-							})
+							appendVersionConflict(&conflicts, &pendingConflicts, &clientChanges, c.LocalID, id, oldVer)
 							continue
 						}
 						syncFail("应用合并结果失败", updateErr)
 						return
 					} else {
 						afterTaskUpdate(tx, userID, id, serverStatus, mergedStatus, extra)
-						serverChanges = append(serverChanges, map[string]interface{}{
-							"id": id, "server_version": newVer, "title": mergedTitle, "description": mergedDesc,
-							"status": mergedStatus, "priority": priority, "updated_at": now.Format(time.RFC3339), "is_deleted": false,
-							"completed_at": mergeCompletedAt,
-						})
+						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, mergedTitle, mergedDesc, mergedStatus, priority, mergeCompletedAt, now))
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
 						})
@@ -452,30 +470,14 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					if updateErr != nil {
 						if errors.Is(updateErr, db.ErrConflict) {
 							log.Printf("更新遭遇并发版本冲突: local_id=%s id=%v oldVer=%d", c.LocalID, idVal, oldVer)
-							clientChanges = append(clientChanges, map[string]interface{}{
-								"local_id": c.LocalID, "server_id": id, "op": "update",
-								"reason": "version_conflict",
-							})
-							pendingConflicts = append(pendingConflicts, conflictRecord{localID: c.LocalID, serverID: id, reason: "intelligent_merge"})
-							conflicts = append(conflicts, map[string]interface{}{
-								"local_id":       c.LocalID,
-								"server_id":      id,
-								"reason":         "intelligent_merge",
-								"server_version": oldVer,
-								"resolution":     "并发修改，待客户端重试",
-								"options":        conflictOptions(true),
-							})
+							appendVersionConflict(&conflicts, &pendingConflicts, &clientChanges, c.LocalID, id, oldVer)
 							continue
 						}
 						syncFail("更新任务失败", updateErr)
 						return
 					} else {
 						afterTaskUpdate(tx, userID, id, serverStatus, status, extra)
-						serverChanges = append(serverChanges, map[string]interface{}{
-							"id": id, "server_version": newVer, "title": title, "updated_at": now.Format(time.RFC3339),
-							"description": description, "status": status, "priority": priority, "is_deleted": false,
-							"completed_at": normalCompletedAt,
-						})
+						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, title, description, status, priority, normalCompletedAt, now))
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
 						})
@@ -532,9 +534,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 							syncFail("删除任务失败", deleteErr)
 							return
 						} else {
-							serverChanges = append(serverChanges, map[string]interface{}{
-								"id": id, "server_version": newVer, "is_deleted": true, "updated_at": now.Format(time.RFC3339),
-							})
+							serverChanges = append(serverChanges, taskDeleteEcho(id, newVer, now))
 							clientChanges = append(clientChanges, map[string]interface{}{
 								"local_id": c.LocalID, "server_id": id, "op": "delete",
 							})
@@ -557,9 +557,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 						syncFail("删除任务失败", deleteErr)
 						return
 					} else {
-						serverChanges = append(serverChanges, map[string]interface{}{
-							"id": id, "server_version": newVer, "is_deleted": true, "updated_at": now.Format(time.RFC3339),
-						})
+						serverChanges = append(serverChanges, taskDeleteEcho(id, newVer, now))
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "delete",
 						})
