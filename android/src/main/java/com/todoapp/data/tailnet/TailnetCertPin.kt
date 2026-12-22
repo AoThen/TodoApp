@@ -96,13 +96,18 @@ object TailnetCertPin {
             val fp = leaf?.let { certFingerprintHex(it) }
             if (fp != null) {
                 val hostPins = pins.entries
-                    .filter { it.key.substringBefore(':') == host }
+                    .filter { pinKeyHost(it.key).equals(host, ignoreCase = true) }
                     .map { it.value }
                 if (fp in hostPins) return@HostnameVerifier true
             }
             default.verify(host, session)
         }
     }
+
+    /** pin 键 "host:port"（IPv6 可能是 "::1:443" 或 "[::1]:443"）取 host 部分 */
+    private fun pinKeyHost(key: String): String =
+        if (key.startsWith("[")) key.substringAfter("[").substringBefore("]")
+        else key.substringBeforeLast(':')
 
     /** 产出应用到 OkHttpClient 的 (socketFactory, trustManager) */
     fun sslSocketFactory(pins: Set<String>): Pair<SSLSocketFactory, X509TrustManager> {

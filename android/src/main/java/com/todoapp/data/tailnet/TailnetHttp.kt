@@ -3,6 +3,7 @@ package com.todoapp.data.tailnet
 import android.content.Context
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.SocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.URI
@@ -44,6 +45,8 @@ object TailnetHttp {
             TailnetSettings(context).getCertPins()
         } catch (e: Exception) {
             emptyMap()
+        } catch (e: LinkageError) {
+            emptyMap()
         }
         if (pins.isEmpty()) return
         try {
@@ -53,6 +56,8 @@ object TailnetHttp {
         } catch (e: Exception) {
             // pin 应用失败不阻断网络栈：https 请求将走系统校验（自签地址失败可见）
             android.util.Log.e("TailnetHttp", "应用证书 pin 失败", e)
+        } catch (e: LinkageError) {
+            android.util.Log.e("TailnetHttp", "应用证书 pin 失败（LinkageError）", e)
         }
     }
 
@@ -72,7 +77,7 @@ object TailnetHttp {
 
         override fun connectFailed(
             uri: URI,
-            socketAddress: java.net.SocketAddress,
+            socketAddress: SocketAddress,
             exception: IOException
         ) {
             // 不降级直连：候选耗尽后 OkHttp 上报连接失败

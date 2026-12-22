@@ -349,10 +349,11 @@ class SettingsFragment : Fragment() {
 
     private fun openUrl(url: String) {
         if (url.isBlank()) return
+        val ctx = context ?: return
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Exception) {
-            Toast.makeText(requireContext(), url, Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, url, Toast.LENGTH_LONG).show()
         }
     }
 
