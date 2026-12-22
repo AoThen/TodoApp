@@ -4,17 +4,18 @@ import android.net.Uri
 
 /**
  * 服务器地址统一校验：配对二维码/手动输入与设置页修改共用同一套规则。
- * release 构建仅允许 https；debug 额外放行 http 以便本地/模拟器调试。
+ * http/https 均放行（Tailnet 场景下局域网自托管服务器可用 http 或自签 https）；
+ * 明文传输风险由应用层 E2E 加密与 tailnet 通道加密兜底，不限制 host 类型。
  */
 object ServerUrlValidator {
 
-    fun isValidServerUrl(url: String, allowHttp: Boolean): Boolean {
+    fun isValidServerUrl(url: String): Boolean {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return false
 
         val uri = Uri.parse(trimmed)
         val scheme = uri.scheme?.lowercase()
-        if (scheme != "https" && !(allowHttp && scheme == "http")) return false
+        if (scheme != "https" && scheme != "http") return false
 
         return !uri.host.isNullOrBlank()
     }

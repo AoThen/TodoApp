@@ -180,9 +180,9 @@ class PairingViewModel @Inject constructor() : ViewModel() {
             return false
         }
 
-        // 服务端地址校验：release 强制 https，防止恶意二维码把流量导向任意主机；
-        // debug 构建放行 http 以便本地/模拟器调试
-        if (!ServerUrlValidator.isValidServerUrl(data.server, com.todoapp.BuildConfig.DEBUG)) {
+        // 服务端地址校验：http/https 均放行（Tailnet 场景允许局域网自托管服务器）；
+        // 明文风险由应用层 E2E 加密兜底，不再按构建类型区分
+        if (!ServerUrlValidator.isValidServerUrl(data.server)) {
             return false
         }
 

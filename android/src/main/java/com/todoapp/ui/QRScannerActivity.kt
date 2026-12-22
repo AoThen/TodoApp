@@ -180,9 +180,8 @@ class QRScannerActivity : AppCompatActivity() {
 
     private fun isAcceptableServerUrl(url: String): Boolean {
         val normalized = url.trim()
-        if (normalized.startsWith("https://")) return true
-        // debug 构建允许明文 http（本地/模拟器调试）；release 强制 https
-        return com.todoapp.BuildConfig.DEBUG && normalized.startsWith("http://")
+        // http/https 均放行：Tailnet 场景下局域网自托管服务器（含自签证书）可用 http/https
+        return normalized.startsWith("https://") || normalized.startsWith("http://")
     }
 
     private fun showExpiredDialog() {

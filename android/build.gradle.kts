@@ -151,12 +151,11 @@ afterEvaluate {
             val serverUrl = project.findProperty("SERVER_URL")?.toString()
             if (serverUrl.isNullOrBlank()) {
                 throw GradleException(
-                    "release 构建需要通过 -PSERVER_URL=https://your-host/api/v1/ 指定正式服务端地址"
+                    "release 构建需要通过 -PSERVER_URL=http(s)://your-host/api/v1/ 指定正式服务端地址"
                 )
             }
-            if (!serverUrl.startsWith("https://")) {
-                throw GradleException("release 构建的 SERVER_URL 必须为 https 地址: $serverUrl")
-            }
+            // 地址格式不限制（http/https、局域网 IP 均可）：Tailnet 场景下后端为
+            // 局域网自托管服务器，明文风险由应用层 E2E 加密兜底
             val signing = android.signingConfigs.getByName("release")
             val hasReleaseSigning = signing.storeFile != null &&
                 signing.storePassword != null &&

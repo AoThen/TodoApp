@@ -18,7 +18,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavOptions
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.todoapp.BuildConfig
 import com.todoapp.R
 import com.todoapp.TodoApp
 import com.todoapp.config.AppConfig
@@ -243,7 +242,7 @@ class PairingFragment : Fragment() {
             .setView(view)
             .setPositiveButton(R.string.ok) { _, _ ->
                 val url = editText.text.toString().trim()
-                if (!ServerUrlValidator.isValidServerUrl(url, BuildConfig.DEBUG)) {
+                if (!ServerUrlValidator.isValidServerUrl(url)) {
                     Toast.makeText(requireContext(), R.string.pairing_invalid_server, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }

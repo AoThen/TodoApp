@@ -127,7 +127,7 @@ class SettingsFragment : Fragment() {
             .setView(view)
             .setPositiveButton(R.string.ok) { _, _ ->
                 val url = editText.text.toString().trim()
-                if (!ServerUrlValidator.isValidServerUrl(url, BuildConfig.DEBUG)) {
+                if (!ServerUrlValidator.isValidServerUrl(url)) {
                     Toast.makeText(requireContext(), R.string.settings_server_url_invalid, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
