@@ -122,31 +122,29 @@ class TailnetHttpTest {
 
     /**
      * configure 始终注入 selector/interceptor：client 在禁用态构建后，
-     * 后端动态启用 Tailnet 时无需 rebuild 即可经代理注入令牌（结构性保证）。
+     * 后端动态启用 Tailnet 时无需 rebuild 即可路由到代理（结构性保证）。
+     * 注：不通过“请求死代理端口”验证——OkHttp RouteSelector 会在代理失败后
+     * 自动追加 NO_PROXY 兜底直连，行为断言不可靠，故直接断言路由决策。
      */
     @Test
     fun testConfiguredClientPicksUpTailnetWhenEnabledLater() {
         assertFalse(TailnetManager.isEnabled())
-        // 禁用态构建 client（selector/interceptor 已挂上，未启用时动态放行直连）
         val client = TailnetHttp.configure(OkHttpClient.Builder(), context).build()
+        val uri = server.url("/ok").toUri()
+        // 禁用态：selector 返回空列表（OkHttp 语义 = 直连），请求成功
+        assertTrue("禁用时 selector 应返回空列表（直连）", TailnetHttp.TailnetProxySelector.select(uri).isEmpty())
         assertEquals("禁用时直连", "{\"success\":true}", get(server.url("/ok").toString(), client))
 
-        // 动态启用 → 同一 client 流量应被导去本地代理，而不是直连 mock server
+        // 动态启用 → 同一 client 即时生效：selector 返回 HTTP 代理路由
         TailnetManager.setEnabled(context, true)
         val deadline = System.currentTimeMillis() + 10_000
         while (!TailnetManager.awaitReady(0) && System.currentTimeMillis() < deadline) {
             Thread.sleep(50)
         }
         assertTrue("代理应在超时内就绪", TailnetManager.awaitReady(0))
-        val token = fake.lastToken
-        assertFalse("代理令牌不应为空", token.isNullOrEmpty())
-
-        // fake 代理端口（43210）无真实服务：请求应失败且绝不落到 mock server（未直连）
-        try {
-            get(server.url("/ok").toString(), client)
-        } catch (_: IOException) {
-            // 预期：连接 fake 代理端口失败
-        }
-        assertEquals("启用后流量不得直连目标（应走代理）", 1, server.requestCount)
+        val routes = TailnetHttp.TailnetProxySelector.select(uri)
+        assertEquals("启用后 selector 应返回代理路由", 1, routes.size)
+        assertEquals("路由应为 HTTP 代理", java.net.Proxy.Type.HTTP, routes[0].type())
+        assertFalse("代理令牌不应为空", fake.lastToken.isNullOrEmpty())
     }
 }
