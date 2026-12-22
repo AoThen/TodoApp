@@ -179,11 +179,15 @@
     <string name="settings_tailnet_cert_pinned">已信任</string>
     <string name="settings_tailnet_cert_unpinned">未信任：HTTPS 自签服务器需先确认指纹</string>
     <string name="settings_tailnet_cert_http">HTTP 明文服务器：无证书校验</string>
-    <string name="settings_tailnet_cert_probe_failed">无法获取证书指纹（连接失败或服务器使用系统信任证书）</string>
+    <string name="settings_tailnet_cert_manual_title">手动输入证书指纹</string>
+    <string name="settings_tailnet_cert_manual_message">自动探测失败（服务器可能仅在内网可达）。可从服务端执行命令获取指纹后填入：\nopenssl s_client -connect 主机:端口 2&gt;/dev/null | openssl x509 -noout -fingerprint -sha256</string>
+    <string name="settings_tailnet_cert_manual_hint">SHA-256 指纹（64 位十六进制）</string>
+    <string name="settings_tailnet_cert_invalid">指纹格式不正确：需 64 位十六进制字符（可含冒号/空格）</string>
     <string name="settings_tailnet_cert_save_failed">保存证书指纹失败（安全存储不可用）</string>
     <string name="settings_tailnet_cert_confirm_title">确认证书指纹</string>
     <string name="settings_tailnet_cert_confirm_message">%1$s:%2$d 的证书指纹为：\n%3$s\n\n请与服务端核对一致后信任（换证书需重新确认）。</string>
     <string name="settings_tailnet_btn_probe_cert">检查证书</string>
+    <string name="settings_tailnet_btn_manual">手动输入指纹</string>
     <string name="settings_tailnet_btn_trust">信任并保存</string>
     <string name="settings_version">版本号</string>
     <string name="settings_re_pair">重新配对设备</string>

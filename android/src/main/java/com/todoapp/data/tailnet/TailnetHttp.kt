@@ -12,9 +12,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 
 /**
- * Tailnet 网络层接线：启用 Tailnet 时，所有 OkHttpClient 统一挂
- * “本地代理 + origin 令牌 + 就绪等待 + fail-closed”；未启用时 builder 原样返回，
- * 行为与默认系统栈完全一致。
+ * Tailnet 网络层接线：所有 OkHttpClient 统一挂“本地代理 + origin 令牌 + 就绪等待 +
+ * fail-closed”。selector/interceptor 运行时按 isEnabled 动态判定：
+ * 未启用时直连（行为与默认系统栈一致），启用后即时生效、无需重建网络栈。
  *
  * 连接路径：OkHttp → 本地 HTTP 代理（随机 loopback + 门禁令牌）→ tsnet 节点 →
  * 目标（tailnet 内网/共享子网）。代理未就绪时绝不回退直连（防绕过）。
@@ -27,15 +27,11 @@ object TailnetHttp {
     /** 就绪等待上限：WorkManager 冷启动后 tsnet 建立控制连接的典型耗时 */
     private const val AWAIT_READY_TIMEOUT_MS = 30_000L
 
-    fun isTailnetActive(): Boolean = TailnetManager.isEnabled()
-
-    /** 统一配置入口：证书 pin（如有）+ Tailnet 代理（如启用） */
+    /** 统一配置入口：证书 pin（如有）+ Tailnet 动态代理（selector/interceptor 均始终注入，运行时按 isEnabled 动态判定） */
     fun configure(builder: OkHttpClient.Builder, context: Context): OkHttpClient.Builder {
         applyCertPins(builder, context)
-        if (isTailnetActive()) {
-            builder.proxySelector(TailnetProxySelector)
-                .addInterceptor(TailnetProxyInterceptor())
-        }
+        builder.proxySelector(TailnetProxySelector)
+            .addInterceptor(TailnetProxyInterceptor())
         return builder
     }
 

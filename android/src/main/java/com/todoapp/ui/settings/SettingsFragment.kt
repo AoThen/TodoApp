@@ -283,7 +283,7 @@ class SettingsFragment : Fragment() {
             .show()
     }
 
-    /** 探测当前服务器证书指纹并引导 TOFU 确认（换证书需重新确认） */
+    /** 探测当前服务器证书指纹并引导 TOFU 确认（换证书需重新确认）；探测失败时允许手动输入指纹 */
     private fun probeServerCert() {
         val (host, port) = currentServerHostPort()
         if (host.isEmpty()) return
@@ -293,34 +293,64 @@ class SettingsFragment : Fragment() {
             }
             if (_binding == null || !isAdded) return@launch
             if (fingerprint == null) {
-                Toast.makeText(
-                    requireContext(),
-                    R.string.settings_tailnet_cert_probe_failed,
-                    Toast.LENGTH_LONG
-                ).show()
+                showManualCertDialog(host, port)
                 return@launch
             }
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.settings_tailnet_cert_confirm_title)
-                .setMessage(
-                    getString(R.string.settings_tailnet_cert_confirm_message, host, port, fingerprint)
-                )
-                .setPositiveButton(R.string.settings_tailnet_btn_trust) { _, _ ->
-                    val saved = (tailnetSettings ?: TailnetSettings(requireContext()).also { tailnetSettings = it })
-                        .setCertPin("$host:$port", fingerprint)
-                    if (saved) {
-                        rebuildNetworkLayer()
-                        renderTailnetCertRow()
-                    } else {
-                        Toast.makeText(
-                            requireContext(),
-                            R.string.settings_tailnet_cert_save_failed,
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+            showCertConfirmDialog(host, port, fingerprint)
+        }
+    }
+
+    private fun showCertConfirmDialog(host: String, port: Int, fingerprint: String) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.settings_tailnet_cert_confirm_title)
+            .setMessage(
+                getString(R.string.settings_tailnet_cert_confirm_message, host, port, fingerprint)
+            )
+            .setPositiveButton(R.string.settings_tailnet_btn_trust) { _, _ ->
+                saveCertPin(host, port, fingerprint)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.settings_tailnet_btn_manual) { _, _ ->
+                showManualCertDialog(host, port)
+            }
+            .show()
+    }
+
+    private fun showManualCertDialog(host: String, port: Int) {
+        val ctx = requireContext()
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_tailnet_manual_cert, null)
+        val editText = view.findViewById<com.google.android.material.textfield.TextInputEditText>(
+            R.id.editTailnetManualFingerprint
+        )
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.settings_tailnet_cert_manual_title)
+            .setView(view)
+            .setPositiveButton(R.string.settings_tailnet_btn_trust) { _, _ ->
+                val raw = editText.text?.toString().orEmpty()
+                val fp = raw.uppercase().replace(":", "").replace(" ", "")
+                if (fp.length != 64 || !fp.all { it in '0'..'9' || it in 'A'..'F' }) {
+                    Toast.makeText(ctx, R.string.settings_tailnet_cert_invalid, Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
                 }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+                saveCertPin(host, port, fp)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun saveCertPin(host: String, port: Int, fingerprint: String) {
+        val saved = (tailnetSettings ?: TailnetSettings(requireContext()).also { tailnetSettings = it })
+            .setCertPin("$host:$port", fingerprint)
+        if (saved) {
+            rebuildNetworkLayer()
+            renderTailnetCertRow()
+        } else {
+            Toast.makeText(
+                requireContext(),
+                R.string.settings_tailnet_cert_save_failed,
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 

@@ -7,6 +7,7 @@ import com.todoapp.R
 import com.todoapp.config.AppConfig
 import com.todoapp.data.crypto.EcdhKeyWrap
 import com.todoapp.data.crypto.KeyStorage
+import com.todoapp.data.notify.NotificationSocketController
 import com.todoapp.data.pairing.PairingDataParser
 import com.todoapp.data.pairing.PairingParseResult
 import com.todoapp.data.remote.InitPairingRequest
@@ -138,6 +139,8 @@ class PairingViewModel @Inject constructor() : ViewModel() {
                         )
                         if (!wasEnabled) {
                             TailnetManager.setEnabled(appCtx, true)
+                            RetrofitClient.rebuild()
+                            NotificationSocketController.restart(appCtx)
                         }
                     }
                 }
