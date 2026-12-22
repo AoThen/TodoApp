@@ -20,7 +20,8 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.todoapp.R
-import com.todoapp.data.crypto.AesGcmManager
+import com.todoapp.data.pairing.PairingDataParser
+import com.todoapp.data.pairing.PairingParseResult
 import androidx.camera.view.PreviewView
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -113,75 +114,17 @@ class QRScannerActivity : AppCompatActivity() {
 
     private fun handleScannedCode(rawValue: String) {
         runOnUiThread {
-            try {
-                val pairingData = parsePairingData(rawValue)
-
-                if (pairingData == null) {
-                    showInvalidQRCodeDialog()
-                    return@runOnUiThread
+            when (PairingDataParser.parse(rawValue)) {
+                is PairingParseResult.Success -> {
+                    setResult(RESULT_SUCCESS, Intent().apply { putExtra(EXTRA_QR_RESULT, rawValue) })
+                    finish()
                 }
-
-                // 校验服务端地址：release 强制 https，防止恶意二维码把后续流量（含配对密钥）导向任意主机
-                if (!isAcceptableServerUrl(pairingData.server)) {
-                    showInvalidQRCodeDialog()
-                    return@runOnUiThread
-                }
-
-                // 验证配对凭据格式
-                if (!AesGcmManager.isValidKey(pairingData.key)) {
-                    showInvalidKeyDialog()
-                    return@runOnUiThread
-                }
-
-                // 仅接受 v2 及以上的二维码（v1 会通过二维码明文携带长期密钥，已废弃）
-                if (pairingData.version < 2) {
-                    showOutdatedQRCodeDialog()
-                    return@runOnUiThread
-                }
-
-                // 检查过期时间
-                val currentTime = System.currentTimeMillis()
-                val expiresAt = pairingData.expires * 1000
-                if (currentTime > expiresAt) {
-                    showExpiredDialog()
-                    return@runOnUiThread
-                }
-
-                // 二维码仅含一次性配对码；实际配对与设备密钥领取交由 PairingViewModel 完成
-                setResult(RESULT_SUCCESS, Intent().apply { putExtra(EXTRA_QR_RESULT, rawValue) })
-                finish()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error processing QR code", e)
-                showErrorDialog("Error: ${e.message}")
+                is PairingParseResult.Invalid, is PairingParseResult.InvalidServer -> showInvalidQRCodeDialog()
+                is PairingParseResult.InvalidKey -> showInvalidKeyDialog()
+                is PairingParseResult.OutdatedVersion -> showOutdatedQRCodeDialog()
+                is PairingParseResult.Expired -> showExpiredDialog()
             }
         }
-    }
-
-    private fun parsePairingData(rawValue: String): PairingData? {
-        return try {
-            val json = org.json.JSONObject(rawValue)
-
-            if (json.optString("type") != "todoapp-pairing") {
-                return null
-            }
-
-            PairingData(
-                version = json.optInt("v", 1),
-                type = json.optString("type"),
-                key = json.optString("key"),
-                server = json.optString("server"),
-                expires = json.optLong("expires", 0)
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse pairing data", e)
-            null
-        }
-    }
-
-    private fun isAcceptableServerUrl(url: String): Boolean {
-        val normalized = url.trim()
-        // http/https 均放行：Tailnet 场景下局域网自托管服务器（含自签证书）可用 http/https
-        return normalized.startsWith("https://") || normalized.startsWith("http://")
     }
 
     private fun showExpiredDialog() {
@@ -247,16 +190,6 @@ class QRScannerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showErrorDialog(message: String) {
-        AlertDialog.Builder(this)
-            .setTitle("错误")
-            .setMessage(message)
-            .setPositiveButton("确定") { _, _ ->
-                finish()
-            }
-            .show()
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
@@ -292,14 +225,6 @@ class QRScannerActivity : AppCompatActivity() {
             }
         }
     }
-
-    data class PairingData(
-        val version: Int,
-        val type: String,
-        val key: String,
-        val server: String,
-        val expires: Long
-    )
 
     companion object {
         private const val TAG = "QRScannerActivity"
