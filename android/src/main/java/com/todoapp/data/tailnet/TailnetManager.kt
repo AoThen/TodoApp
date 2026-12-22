@@ -110,8 +110,7 @@ object TailnetManager {
 
     /** 未就绪或关闭时返回 false；网络层据此选择直连或 fail-closed */
     fun awaitReady(timeoutMs: Long): Boolean {
-        val ctx = appContext ?: return false
-        if (!enabledFlag) return false
+        if (appContext == null || !enabledFlag) return false
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val s = uiState

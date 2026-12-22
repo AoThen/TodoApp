@@ -47,7 +47,7 @@ class TailnetSettings(context: Context) {
     private val securePrefs: SharedPreferences? = createSecurePrefs()
 
     private fun createSecurePrefs(): SharedPreferences? {
-        return try {
+        val secure: SharedPreferences? = try {
             val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
             EncryptedSharedPreferences.create(
                 SECURE_PREFS_NAME,
@@ -57,14 +57,18 @@ class TailnetSettings(context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            if (BuildConfig.DEBUG || android.os.Build.FINGERPRINT.contains("robolectric")) {
-                android.util.Log.w("TailnetSettings", "安全存储不可用，回退明文（仅调试/测试）")
-                appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
-            } else {
-                android.util.Log.e("TailnetSettings", "安全存储不可用，敏感配置 fail-closed", e)
-                null
-            }
+            null
+        } catch (e: LinkageError) {
+            // Robolectric/部分设备上 KeyGenParameterSpec 类初始化失败（ExceptionInInitializerError）
+            null
         }
+        if (secure != null) return secure
+        if (BuildConfig.DEBUG || android.os.Build.FINGERPRINT.contains("robolectric")) {
+            android.util.Log.w("TailnetSettings", "安全存储不可用，回退明文（仅调试/测试）")
+            return appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        }
+        android.util.Log.e("TailnetSettings", "安全存储不可用，敏感配置 fail-closed")
+        return null
     }
 
     var isEnabled: Boolean
