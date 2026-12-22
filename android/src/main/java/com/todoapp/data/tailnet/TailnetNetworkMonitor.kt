@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,7 +87,8 @@ class TailnetNetworkMonitor private constructor() {
                 val iface = JSONObject()
                 iface.put("name", name)
                 iface.put("index", 0)
-                iface.put("mtu", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) props.mtu else 1500)
+                // mtu 仅作信息性字段喂给 Go 侧 netmon；固定 1500 避免 LinkProperties.getMtu 的 API 29 限制
+                iface.put("mtu", 1500)
                 iface.put("up", caps != null)
                 iface.put("broadcast", true)
                 iface.put("loopback", false)
