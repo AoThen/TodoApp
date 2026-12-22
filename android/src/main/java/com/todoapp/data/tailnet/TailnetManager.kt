@@ -200,7 +200,7 @@ object TailnetManager {
             postStatus("starting")
             // 阻塞直至 running 或失败/超时；watcher 会在断线后自动重启并回调 recovering/starting
             bridge.start()
-            startProxyAndPeriodic()
+            startProxyAndPeriodic(ctx)
         } catch (e: Exception) {
             proxyPort = -1
             if (stopRequested || bridgeStatusIsClosed()) {
@@ -217,7 +217,7 @@ object TailnetManager {
         }
     }
 
-    private fun startProxyAndPeriodic() {
+    private fun startProxyAndPeriodic(ctx: Context) {
         try {
             proxyPort = bridge.startHttpProxyOn(proxyHost, 0L).toInt()
         } catch (e: Exception) {
@@ -231,7 +231,7 @@ object TailnetManager {
         }
         // 网络自愈监控为尽力而为：原生库异常时不得影响已就绪的代理
         try {
-            TailnetNetworkMonitor.INSTANCE.start(appContext)
+            TailnetNetworkMonitor.INSTANCE.start(ctx)
             TailnetNetworkMonitor.INSTANCE.inject()
         } catch (_: Exception) {
         } catch (_: LinkageError) {
