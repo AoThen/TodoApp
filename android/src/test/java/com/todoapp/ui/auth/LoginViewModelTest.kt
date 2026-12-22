@@ -220,8 +220,7 @@ class LoginViewModelTest {
         val changeResponse = mockk<com.todoapp.data.remote.ChangePasswordResponse> {
             every { accessToken } returns "changed-access-token"
         }
-        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
-            returns Response.success(changeResponse)
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) } returns Response.success(changeResponse)
 
         viewModel.changePassword("old-password", "password")
 
@@ -237,8 +236,7 @@ class LoginViewModelTest {
     fun `changePassword HTTP错误时内联报错且登录态不变`() {
         val errorBody = """{"success":false,"error":"旧password错误"}"""
             .toResponseBody("application/json".toMediaType())
-        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
-            returns Response.error(400, errorBody)
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) } returns Response.error(400, errorBody)
 
         viewModel.changePassword("wrong", "password")
 
@@ -251,12 +249,10 @@ class LoginViewModelTest {
 
     @Test
     fun `changePassword 网络异常时回退通用错误文案`() {
-        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) }
-            throws java.net.ConnectException("network down")
+        coEvery { apiService.changePassword(any<com.todoapp.data.remote.ChangePasswordRequest>()) } throws java.net.ConnectException("network down")
 
         viewModel.changePassword("old", "password")
 
         assertNotNull(viewModel.changePasswordState.value.error)
     }
-}
 }
