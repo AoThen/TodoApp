@@ -14,6 +14,23 @@ val keystoreProps = Properties().apply {
         ?.inputStream()?.use { load(it) }
 }
 
+// Tailnet 原生库（gomobile 生成的 AAR：tsnetbridge 类 + libgojni.so，双 ABI）。
+// 由 CI 现场编译（.github/actions/build-tsnet-aar）；本地构建需先执行
+// `make -C tailnet/tsnet-android aar-debug`（需 Go 1.27+、Android NDK、gomobile），
+// 或 -PTAILNET_AAR=... 指定已有 AAR 路径。
+val tailnetAar = file(project.findProperty("TAILNET_AAR") ?: "../tailnet/tsnet-android/out/tsnetbridge-debug.aar")
+tasks.named("preBuild") {
+    doFirst {
+        if (!tailnetAar.exists()) {
+            throw GradleException(
+                "未找到 tailnet AAR: $tailnetAar\n" +
+                    "请先执行: make -C tailnet/tsnet-android aar-debug（需 Go 1.27+ 与 Android NDK），\n" +
+                    "或指定已有 AAR: ./gradlew ... -PTAILNET_AAR=/path/to/tsnetbridge-debug.aar"
+            )
+        }
+    }
+}
+
 android {
     namespace = "com.todoapp"
     compileSdk = 34
@@ -191,6 +208,9 @@ dependencies {
     // Hilt Dependency Injection
     implementation(libs.hilt.android)
     ksp(libs.hilt.android.compiler)
+
+    // Tailnet 原生库（本地 AAR 文件依赖，构建前置条件见文件头注释）
+    implementation(files(tailnetAar))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

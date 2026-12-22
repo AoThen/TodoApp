@@ -48,6 +48,13 @@
 -keep class androidx.security.crypto.** { *; }
 -dontwarn androidx.security.crypto.**
 
+# 保留 tsnet bridge（gomobile 生成）：JNI 注册与 StatusCallback/LogCallback 回调
+# 依赖原始类名/方法名，混淆或裁剪会导致节点启动与状态回调失效
+-keep class go.** { *; }
+-keep class tsnetbridge.** { *; }
+-dontwarn go.**
+-dontwarn tsnetbridge.**
+
 # 移除日志（仅限发布版本）
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
