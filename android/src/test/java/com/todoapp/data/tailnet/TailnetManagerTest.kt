@@ -254,8 +254,8 @@ class TailnetManagerTest {
         TailnetManager.setEnabled(context, false)
         // 等停止线程完整收尾（避免测试自身在停止线程仍持有 stopLock 时重启）
         val idleDeadline = System.currentTimeMillis() + 10_000
-        while (TailnetManager.status.value.status != "idle" &&
-            TailnetManager.proxyAddress() != null &&
+        while ((TailnetManager.status.value.status != "idle" ||
+                TailnetManager.proxyAddress() != null) &&
             System.currentTimeMillis() < idleDeadline
         ) {
             Thread.sleep(50)
@@ -265,12 +265,7 @@ class TailnetManagerTest {
         while (!waitForReady(0) && System.currentTimeMillis() < deadline) {
             Thread.sleep(50)
         }
-        val snapshot = TailnetManager.status.value
-        assertTrue(
-            "应恢复就绪: status=${snapshot.status}, enabled=${TailnetManager.isEnabled()}, " +
-                "proxy=${TailnetManager.proxyAddress()}, calls=${fake.callOrder}",
-            waitForReady(0)
-        )
+        assertTrue("应恢复就绪", waitForReady(0))
         assertNotNull("新节点代理地址不应被旧停止线程清空", TailnetManager.proxyAddress())
     }
 
