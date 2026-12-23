@@ -21,6 +21,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object EcdhKeyWrap {
     private const val INFO_PREFIX = "todoapp/device-key-v2"
+    private const val PAIRING_CONFIG_INFO_PREFIX = "todoapp/pairing-config-v1"
     private const val CURVE = "secp256r1"
 
     data class ClientKeyPair(
@@ -52,6 +53,46 @@ object EcdhKeyWrap {
         deviceId: String,
         pairingKey: String
     ): String {
+        val plaintext = decryptEnvelope(
+            clientPrivateKey, clientPublicSpki, serverPublicKeyB64,
+            wrappedKeyB64, nonceB64, deviceId, pairingKey, INFO_PREFIX
+        )
+        if (plaintext.size != 32) {
+            throw IllegalStateException("设备密钥长度无效")
+        }
+        return plaintext.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 解包配对响应中随附的内网配置（JSON 明文：control_url + auth_key）。
+     * 与设备密钥同用客户端临时密钥 + ECDH 信封，但使用独立 HKDF 前缀隔离用途。
+     */
+    fun unwrapPairingConfig(
+        clientPrivateKey: PrivateKey,
+        clientPublicSpki: ByteArray,
+        serverPublicKeyB64: String,
+        wrappedConfigB64: String,
+        nonceB64: String,
+        deviceId: String,
+        pairingKey: String
+    ): String {
+        val plaintext = decryptEnvelope(
+            clientPrivateKey, clientPublicSpki, serverPublicKeyB64,
+            wrappedConfigB64, nonceB64, deviceId, pairingKey, PAIRING_CONFIG_INFO_PREFIX
+        )
+        return String(plaintext, Charsets.UTF_8)
+    }
+
+    private fun decryptEnvelope(
+        clientPrivateKey: PrivateKey,
+        clientPublicSpki: ByteArray,
+        serverPublicKeyB64: String,
+        wrappedB64: String,
+        nonceB64: String,
+        deviceId: String,
+        pairingKey: String,
+        infoPrefix: String
+    ): ByteArray {
         val serverSpki = Base64.decode(serverPublicKeyB64, Base64.NO_WRAP)
         val serverPublicKey = KeyFactory.getInstance("EC")
             .generatePublic(X509EncodedKeySpec(serverSpki))
@@ -62,7 +103,7 @@ object EcdhKeyWrap {
         val sharedSecret = agreement.generateSecret()
 
         val salt = sha256(concat(clientPublicSpki, serverSpki))
-        val info = "$INFO_PREFIX|$deviceId".toByteArray(Charsets.UTF_8)
+        val info = "$infoPrefix|$deviceId".toByteArray(Charsets.UTF_8)
         val kek = hkdfSha256(sharedSecret, salt, info, 32)
 
         val aad = concat(
@@ -73,17 +114,12 @@ object EcdhKeyWrap {
         )
 
         val nonce = Base64.decode(nonceB64, Base64.NO_WRAP)
-        val ciphertext = Base64.decode(wrappedKeyB64, Base64.NO_WRAP)
+        val ciphertext = Base64.decode(wrappedB64, Base64.NO_WRAP)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(kek, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(aad)
-        val plaintext = cipher.doFinal(ciphertext)
-
-        if (plaintext.size != 32) {
-            throw IllegalStateException("设备密钥长度无效")
-        }
-        return plaintext.joinToString("") { "%02x".format(it) }
+        return cipher.doFinal(ciphertext)
     }
 
     private fun sha256(data: ByteArray): ByteArray {

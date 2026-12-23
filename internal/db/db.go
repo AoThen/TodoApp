@@ -236,6 +236,9 @@ func InitDB(dataSourceName string) error {
             created_at DATETIME DEFAULT (datetime('now'))
         );`,
 		`CREATE INDEX IF NOT EXISTS idx_tailnet_keys_status ON tailnet_auth_keys(status);`,
+		// 历史库可能已有并发录入的重复值；先去重再建唯一索引（幂等）。
+		`DELETE FROM tailnet_auth_keys WHERE id NOT IN (SELECT MIN(id) FROM tailnet_auth_keys GROUP BY key_value);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_tailnet_keys_value ON tailnet_auth_keys(key_value);`,
 	}
 
 	tx, err := DB.Begin()

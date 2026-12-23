@@ -1,5 +1,7 @@
 package com.todoapp.data.tailnet
 
+import okhttp3.Credentials
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -28,22 +30,78 @@ object TailnetCertPin {
             }
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(trusting), SecureRandom())
-            val factory = ctx.socketFactory
-            val socket = factory.createSocket()
+            val raw = openProbeSocket(host, port, timeoutMs)
+            val ssl = ctx.socketFactory.createSocket(raw, host, port, true)
+                    as javax.net.ssl.SSLSocket
             try {
-                socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
-                socket.soTimeout = timeoutMs
-                val ssl = socket as javax.net.ssl.SSLSocket
+                ssl.soTimeout = timeoutMs
                 ssl.startHandshake()
                 val leaf = ssl.session.peerCertificates.firstOrNull() as? X509Certificate
                     ?: return null
                 sha256Hex(leaf.encoded)
             } finally {
-                socket.close()
+                try {
+                    ssl.close()
+                } finally {
+                    raw.close()
+                }
             }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Tailnet 启用时经本地代理 CONNECT 探测（共享子网目标无法从系统网络直连）；
+     * 令牌通过 Basic 代理凭据传递，绝不写入会抵达上游的普通请求头。未启用时直连。
+     */
+    private fun openProbeSocket(host: String, port: Int, timeoutMs: Int): java.net.Socket {
+        if (!TailnetManager.isEnabled()) {
+            val direct = java.net.Socket()
+            direct.connect(java.net.InetSocketAddress(host, port), timeoutMs)
+            direct.soTimeout = timeoutMs
+            return direct
+        }
+        val proxy = TailnetManager.proxyAddress()
+                ?: throw IOException("Tailnet 代理未就绪，证书探测已中止")
+        val socket = java.net.Socket()
+        try {
+            socket.connect(proxy, timeoutMs)
+            socket.soTimeout = timeoutMs
+            val authority = if (host.contains(":")) "[$host]:$port" else "$host:$port"
+            val token = TailnetManager.proxyToken
+            val authHeader = if (token.isEmpty()) "" else
+                "Proxy-Authorization: ${Credentials.basic(TailnetHttp.PROXY_AUTH_USER, token)}\r\n"
+            val request = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n$authHeader\r\n"
+            socket.getOutputStream().write(request.toByteArray(Charsets.US_ASCII))
+            socket.getOutputStream().flush()
+            val input = socket.getInputStream()
+            val statusLine = readAsciiLine(input)
+            val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+                    ?: throw IOException("代理返回无效响应: $statusLine")
+            while (readAsciiLine(input).isNotEmpty()) {
+                // 跳过 CONNECT 响应的头部；逐字节读取，避免提前吞掉隧道数据
+            }
+            if (code != 200) {
+                throw IOException("代理 CONNECT 失败: $statusLine")
+            }
+            return socket
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
+    }
+
+    private fun readAsciiLine(input: java.io.InputStream): String {
+        val out = StringBuilder()
+        while (true) {
+            val value = input.read()
+            if (value < 0) throw IOException("代理响应意外结束")
+            val char = value.toChar()
+            if (char == '\n') break
+            if (char != '\r') out.append(char)
+        }
+        return out.toString()
     }
 
     fun sha256Hex(bytes: ByteArray): String {

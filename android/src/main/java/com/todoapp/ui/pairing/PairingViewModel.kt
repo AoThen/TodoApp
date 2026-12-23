@@ -124,19 +124,55 @@ class PairingViewModel @Inject constructor() : ViewModel() {
                 AppConfig.setBaseUrl(context.applicationContext, serverUrl)
 
                 pairBody.tailnet?.let { cfg ->
-                    val controlUrl = cfg.controlUrl
-                    val authKey = cfg.authKey
-                    if (!controlUrl.isNullOrBlank() && !authKey.isNullOrBlank()) {
+                    val wrappedCfg = cfg.wrappedConfig
+                    val cfgServerPub = cfg.serverPublicKey
+                    val cfgNonce = cfg.nonce
+                    if (wrappedCfg.isNullOrEmpty() || cfgServerPub.isNullOrEmpty() || cfgNonce.isNullOrEmpty()) {
+                        _pairingState.value = PairingState.Error(
+                            context.getString(R.string.pairing_failed) + ": 内网配置缺少加密材料"
+                        )
+                        return@launch
+                    }
+                    val controlUrl: String
+                    val authKey: String
+                    try {
+                        val cfgJson = org.json.JSONObject(
+                            EcdhKeyWrap.unwrapPairingConfig(
+                                clientPrivateKey = clientKey.privateKey,
+                                clientPublicSpki = clientKey.publicKeySpki,
+                                serverPublicKeyB64 = cfgServerPub,
+                                wrappedConfigB64 = wrappedCfg,
+                                nonceB64 = cfgNonce,
+                                deviceId = deviceId,
+                                pairingKey = pairingKey
+                            )
+                        )
+                        controlUrl = cfgJson.optString("control_url", "")
+                        authKey = cfgJson.optString("auth_key", "")
+                    } catch (e: Exception) {
+                        _pairingState.value = PairingState.Error(
+                            context.getString(R.string.pairing_failed) + ": 内网配置解密失败，请联系管理员释放密钥后重发"
+                        )
+                        return@launch
+                    }
+                    if (controlUrl.isNotBlank() && authKey.isNotBlank()) {
                         val appCtx = context.applicationContext
                         val existing = TailnetSettings(appCtx)
                         val wasEnabled = existing.isEnabled
-                        TailnetManager.saveConfig(
+                        val saved = TailnetManager.saveConfig(
                             appCtx,
                             existing.hostname.ifBlank { TailnetSettings.defaultHostname() },
                             authKey,
                             controlUrl,
                             existing.acceptRoutes
                         )
+                        if (!saved) {
+                            _pairingState.value = PairingState.Error(
+                                context.getString(R.string.pairing_failed) +
+                                    ": 配对成功但内网密钥无法安全保存，请联系管理员释放密钥后重发"
+                            )
+                            return@launch
+                        }
                         if (!wasEnabled) {
                             TailnetManager.setEnabled(appCtx, true)
                             RetrofitClient.rebuild()

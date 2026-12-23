@@ -18,6 +18,7 @@ object RetrofitClient {
     /** 刷新令牌结果：Success 成功续期；InvalidSession 服务端明确拒绝（需重新登录）；TransientError 网络等瞬态失败 */
     enum class RefreshOutcome { Success, InvalidSession, TransientError }
 
+    @Volatile
     private var BASE_URL = com.todoapp.config.AppConfig.DEFAULT_BASE_URL
     private const val PREFS_NAME = "todoapp_prefs"
     private const val ACCESS_TOKEN_KEY = "access_token"
@@ -63,25 +64,25 @@ object RetrofitClient {
      */
     fun getPairingApiService(context: Context, serverUrl: String): ApiService {
         val appContext = context.applicationContext
-        val builder = OkHttpClient.Builder()
-            .addInterceptor(EnvelopeUnwrapInterceptor())
-            // 注入当前访问令牌：配对端点服务端需认证（注册到该用户名下）
-            .addInterceptor { chain ->
-                val token = getAccessToken(appContext)
-                val request = if (token.isNotEmpty()) {
-                    chain.request().newBuilder()
-                        .header("Authorization", "Bearer $token")
-                        .build()
-                } else {
-                    chain.request()
+        val client = com.todoapp.data.tailnet.TailnetHttp.buildClient(appContext) { builder ->
+            builder.addInterceptor(EnvelopeUnwrapInterceptor())
+                // 注入当前访问令牌：配对端点服务端需认证（注册到该用户名下）
+                .addInterceptor { chain ->
+                    val token = getAccessToken(appContext)
+                    val request = if (token.isNotEmpty()) {
+                        chain.request().newBuilder()
+                            .header("Authorization", "Bearer $token")
+                            .build()
+                    } else {
+                        chain.request()
+                    }
+                    chain.proceed(request)
                 }
-                chain.proceed(request)
-            }
-            .addInterceptor(createLoggingInterceptor())
-            .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
-            .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
-        val client = com.todoapp.data.tailnet.TailnetHttp.configure(builder, appContext).build()
+                .addInterceptor(createLoggingInterceptor())
+                .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
+                .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
+                .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
+        }
         return Retrofit.Builder()
             .baseUrl(normalizeBaseUrl(serverUrl))
             .client(client)
@@ -111,21 +112,21 @@ object RetrofitClient {
     }
 
     private fun createOkHttpClient(context: Context): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .cookieJar(getCookieJar(context.applicationContext))
-            // 信封解包拦截器最先添加 → 响应阶段最后执行：此时内层 CryptoInterceptor
-            // 已把加密响应解密为 JSON，本拦截器再统一解开 {success,data} 信封
-            .addInterceptor(EnvelopeUnwrapInterceptor())
-            // 加密拦截器：加密请求体、解密响应体（须位于信封解包之内）
-            .addInterceptor(com.todoapp.data.crypto.CryptoInterceptor.getInstance(context.applicationContext))
-            .addInterceptor(createAuthInterceptor(context))
-            .addInterceptor(createLoggingInterceptor())
-            .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
-            .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
         // Tailnet 启用时挂本地代理/证书 pin，否则原样构建（行为不变）
-        return com.todoapp.data.tailnet.TailnetHttp.configure(builder, context.applicationContext).build()
+        return com.todoapp.data.tailnet.TailnetHttp.buildClient(context.applicationContext) { builder ->
+            builder.cookieJar(getCookieJar(context.applicationContext))
+                // 信封解包拦截器最先添加 → 响应阶段最后执行：此时内层 CryptoInterceptor
+                // 已把加密响应解密为 JSON，本拦截器再统一解开 {success,data} 信封
+                .addInterceptor(EnvelopeUnwrapInterceptor())
+                // 加密拦截器：加密请求体、解密响应体（须位于信封解包之内）
+                .addInterceptor(com.todoapp.data.crypto.CryptoInterceptor.getInstance(context.applicationContext))
+                .addInterceptor(createAuthInterceptor(context))
+                .addInterceptor(createLoggingInterceptor())
+                .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
+                .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
+                .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+        }
     }
 
     private fun getCookieJar(appContext: Context): PersistentCookieJar {
@@ -197,15 +198,15 @@ object RetrofitClient {
     }
 
     private fun createRefreshOkHttpClient(appContext: Context): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .cookieJar(getCookieJar(appContext))
-            // 刷新响应同为 {success,data} 信封，需统一解包
-            .addInterceptor(EnvelopeUnwrapInterceptor())
-            .addInterceptor(createLoggingInterceptor())
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-        return com.todoapp.data.tailnet.TailnetHttp.configure(builder, appContext).build()
+        return com.todoapp.data.tailnet.TailnetHttp.buildClient(appContext) { builder ->
+            builder.cookieJar(getCookieJar(appContext))
+                // 刷新响应同为 {success,data} 信封，需统一解包
+                .addInterceptor(EnvelopeUnwrapInterceptor())
+                .addInterceptor(createLoggingInterceptor())
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+        }
     }
 
     private fun createLoggingInterceptor(): HttpLoggingInterceptor {

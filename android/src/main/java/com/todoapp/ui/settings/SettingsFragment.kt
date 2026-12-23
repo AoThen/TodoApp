@@ -275,7 +275,11 @@ class SettingsFragment : Fragment() {
                     ?: TailnetSettings.defaultHostname()
                 val authKey = editAuthKey.text?.toString()?.trim().orEmpty()
                 val controlUrl = editControl.text?.toString()?.trim().orEmpty()
-                TailnetManager.saveConfig(ctx, hostname, authKey, controlUrl, chkRoutes.isChecked)
+                val saved = TailnetManager.saveConfig(ctx, hostname, authKey, controlUrl, chkRoutes.isChecked)
+                if (!saved) {
+                    Toast.makeText(ctx, R.string.settings_tailnet_authkey_save_failed, Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
                 Toast.makeText(ctx, R.string.settings_tailnet_saved, Toast.LENGTH_SHORT).show()
                 rebuildNetworkLayer()
             }

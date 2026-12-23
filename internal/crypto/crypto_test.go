@@ -194,6 +194,50 @@ func TestWrapUnwrapDeviceKey(t *testing.T) {
 	}
 }
 
+func TestWrapUnwrapPairingConfig(t *testing.T) {
+	priv, clientDER, clientPubB64 := newClientKeyPair(t)
+	cfg := `{"control_url":"https://headscale.example.com","auth_key":"tskey-secret-1"}`
+
+	wrapped, serverPub, nonce, err := WrapPairingConfig(clientPubB64, cfg, "dev-1", "pair-1")
+	if err != nil {
+		t.Fatalf("包装内网配置失败: %v", err)
+	}
+	privECDH, err := priv.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := UnwrapPairingConfig(privECDH, clientDER, serverPub, wrapped, nonce, "dev-1", "pair-1")
+	if err != nil {
+		t.Fatalf("解包内网配置失败: %v", err)
+	}
+	if got != cfg {
+		t.Errorf("解包内网配置不一致: want %s, got %s", cfg, got)
+	}
+
+	// 错误配对码 / deviceID 应因 AAD 不一致失败
+	if _, err := UnwrapPairingConfig(privECDH, clientDER, serverPub, wrapped, nonce, "dev-1", "pair-2"); err == nil {
+		t.Error("错误配对码解包内网配置应当失败")
+	}
+	if _, err := UnwrapPairingConfig(privECDH, clientDER, serverPub, wrapped, nonce, "dev-2", "pair-1"); err == nil {
+		t.Error("错误 deviceID 解包内网配置应当失败")
+	}
+	// 内网配置信封与设备密钥信封使用不同 HKDF 前缀，不可跨用途解包
+	if _, err := UnwrapDeviceKey(privECDH, clientDER, serverPub, wrapped, nonce, "dev-1", "pair-1"); err == nil {
+		t.Error("内网配置密文不应能被设备密钥解包")
+	}
+}
+
+func TestWrapPairingConfigRejectsOversized(t *testing.T) {
+	_, _, clientPubB64 := newClientKeyPair(t)
+	big := strings.Repeat("a", maxPairingConfigPlaintext+1)
+	if _, _, _, err := WrapPairingConfig(clientPubB64, big, "dev-1", "pair-1"); err == nil {
+		t.Error("超长内网配置应当报错")
+	}
+	if _, _, _, err := WrapPairingConfig(clientPubB64, "", "dev-1", "pair-1"); err == nil {
+		t.Error("空内网配置应当报错")
+	}
+}
+
 func TestWrapDeviceKeyInvalidPublicKey(t *testing.T) {
 	if _, _, _, err := WrapDeviceKey("not-base64!!", GenerateKey(), "dev", "pair"); err == nil {
 		t.Error("非法客户端公钥应当报错")

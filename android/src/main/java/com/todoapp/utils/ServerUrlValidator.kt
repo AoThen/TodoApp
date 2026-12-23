@@ -38,9 +38,11 @@ object ServerUrlValidator {
     }
 
     /**
-     * 受信网段判定（与 tsnet 代理目标门禁 tailnetTargetRanges 对齐）：
+     * 本地/私网地址启发式（仅用于「公网明文 http 警告」）：
      * RFC1918 私网、CGNAT 100.64.0.0/10、Tailscale ULA fd7a:115c:a1e0::/48、
      * 回环、链路本地。主机名无法同步解析网段，一律按需确认处理。
+     * 注意：这与 tailnet 代理目标门禁不是同一规则——后者仅放行 Tailscale
+     * 地址与管理批准的共享子网网段，不无条件放行全部 RFC1918 地址。
      */
     private fun isTrustedHost(host: String): Boolean {
         val h = host.removeSurrounding("[", "]").lowercase()

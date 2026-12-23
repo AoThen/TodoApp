@@ -72,5 +72,6 @@ func ListRoutes() (string, error) { return Default().ListRoutes() }
 func ConnectionInfo() (string, error) {
 	return Default().ConnectionInfo()
 }
-func DataPlaneLastError() string  { return Default().DataPlaneLastError() }
-func BridgeVersion() string       { return Version }
+func DataPlaneLastError() string { return Default().DataPlaneLastError() }
+func HasPersistedLogin() bool    { return Default().HasPersistedLogin() }
+func BridgeVersion() string      { return Version }

@@ -24,7 +24,7 @@ import java.net.URI
 class TailnetManagerTest {
 
     class FakeTailnetBridge : TailnetBridge {
-        val callOrder = mutableListOf<String>()
+        val callOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
         var statusValue = "idle"
         var proxyPortOnStart: Long = 43210
         var startShouldThrow: Exception? = null
@@ -220,6 +220,45 @@ class TailnetManagerTest {
             Thread.sleep(50)
         }
         assertTrue(fake.callOrder.contains("configure:new-node:tskey-2:https://headscale.local:8443"))
+    }
+
+    @Test
+    fun testLoginUrlPolledWhileStartStillBlocked() {
+        fake.loginUrlValue = "https://headscale.example.com/a/approve"
+        fake.startDelayMs = 1_200
+        TailnetManager.setEnabled(context, true)
+        val deadline = System.currentTimeMillis() + 3_000
+        while (TailnetManager.status.value.loginUrl.isEmpty() &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(50)
+        }
+        assertEquals("启动阻塞期间也应看到审批链接", fake.loginUrlValue, TailnetManager.status.value.loginUrl)
+        assertTrue(
+            "审批链接出现时应仍在连接流程中",
+            TailnetManager.status.value.status == "starting" ||
+                TailnetManager.status.value.status == "running"
+        )
+        // 等 fake.start() 自然返回，避免阻塞中的 worker 污染后续用例
+        val done = System.currentTimeMillis() + 3_000
+        while (!fake.callOrder.contains("start") && System.currentTimeMillis() < done) {
+            Thread.sleep(50)
+        }
+    }
+
+    @Test
+    fun testStopThenStartKeepsNewNodeProxy() {
+        TailnetManager.setEnabled(context, true)
+        assertTrue(waitForReady(10_000))
+        // 立刻停→启：旧停止线程不得清空新节点的代理地址或把状态写回 idle
+        TailnetManager.setEnabled(context, false)
+        TailnetManager.setEnabled(context, true)
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!waitForReady(0) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        assertTrue("应恢复就绪", waitForReady(0))
+        assertNotNull("新节点代理地址不应被旧停止线程清空", TailnetManager.proxyAddress())
     }
 
     @Test

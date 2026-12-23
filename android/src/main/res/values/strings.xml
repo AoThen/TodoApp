@@ -175,6 +175,7 @@
     <string name="settings_tailnet_accept_routes">接受共享子网路由</string>
     <string name="settings_tailnet_accept_routes_hint">访问 tailnet 内其他设备分享的局域网网段（如 192.168.1.0/24）</string>
     <string name="settings_tailnet_saved">Tailnet 配置已保存</string>
+    <string name="settings_tailnet_authkey_save_failed">安全存储不可用，Auth Key 未保存（未启用明文回退）</string>
     <string name="settings_tailnet_cert_title">服务器证书（自签名）</string>
     <string name="settings_tailnet_cert_pinned">已信任</string>
     <string name="settings_tailnet_cert_unpinned">未信任：HTTPS 自签服务器需先确认指纹</string>

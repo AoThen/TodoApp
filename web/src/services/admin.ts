@@ -98,6 +98,10 @@ class AdminService {
   async deleteTailnetKey(id: number): Promise<void> {
     await this.client.delete(`/admin/tailnet/keys/${id}`);
   }
+
+  async releaseTailnetKey(id: number): Promise<void> {
+    await this.client.post(`/admin/tailnet/keys/${id}/release`);
+  }
 }
 
 export interface Pagination {

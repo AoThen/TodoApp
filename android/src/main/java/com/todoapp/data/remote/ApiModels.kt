@@ -224,10 +224,15 @@ data class PairingResponse(
     @SerializedName("tailnet") val tailnet: TailnetPairingConfig? = null
 )
 
-/** 内网直连下发配置：控制面地址 + 一次性 AuthKey（配对时原子认领） */
+/**
+ * 内网直连下发配置（信封加密）：控制面地址 + 一次性 AuthKey 的 JSON 明文经客户端
+ * 临时公钥包装，字段与设备密钥信封同构；客户端解包后才能拿到 control_url/auth_key。
+ */
 data class TailnetPairingConfig(
-    @SerializedName("control_url") val controlUrl: String?,
-    @SerializedName("auth_key") val authKey: String?
+    @SerializedName("wrapped_config") val wrappedConfig: String?,
+    @SerializedName("server_public_key") val serverPublicKey: String?,
+    @SerializedName("nonce") val nonce: String?,
+    @SerializedName("key_exchange") val keyExchange: String? = null
 )
 
 data class InitPairingRequest(

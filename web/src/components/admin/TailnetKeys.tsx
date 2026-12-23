@@ -17,6 +17,7 @@ const TailnetKeys: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const plainHttpControlUrl = controlUrl.trim().toLowerCase().startsWith('http://');
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +67,18 @@ const TailnetKeys: React.FC = () => {
     }
   };
 
+  const handleRelease = async (id: number) => {
+    setError(null);
+    setSuccess(null);
+    try {
+      await adminService.releaseTailnetKey(id);
+      setSuccess('密钥已释放，可重新下发');
+      await load();
+    } catch (err: any) {
+      setError(err.response?.data?.error || '释放密钥失败');
+    }
+  };
+
   const handleDelete = async (id: number) => {
     setError(null);
     setSuccess(null);
@@ -103,8 +116,14 @@ const TailnetKeys: React.FC = () => {
         <button className="btn btn-primary" onClick={handleSaveControlUrl}>
           保存控制面地址
         </button>
+        {plainHttpControlUrl && (
+          <p className="description" role="alert" style={{ color: '#b45309' }}>
+            警告：控制面地址使用明文 http，节点注册与密钥传输不受加密保护；
+            仅建议在可信局域网调试，生产环境请改用 https。
+          </p>
+        )}
         <p className="description">
-          Android 配对时将连同下方一次性密钥一起下发；未配置时仅认领不会发生，设备走公网/LAN 直连。
+          Android 配对时将连同下方一次性密钥一起加密下发；未配置时仅认领不会发生，设备走公网/LAN 直连。
         </p>
       </div>
 
@@ -134,16 +153,23 @@ const TailnetKeys: React.FC = () => {
                 ? `已认领 · 设备 ${item.claimed_by_device_id ?? ''}`
                 : '未认领'}
             </div>
-            {item.status === 'available' && (
-              <div style={{ marginTop: '10px' }}>
+            <div style={{ marginTop: '10px' }}>
+              {item.status === 'claimed' ? (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => void handleRelease(item.id)}
+                >
+                  释放（可重新下发）
+                </button>
+              ) : (
                 <button
                   className="btn btn-secondary"
                   onClick={() => void handleDelete(item.id)}
                 >
                   删除
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         ))}
         {pool.length === 0 && (

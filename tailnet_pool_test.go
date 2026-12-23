@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
 	"testing"
 
+	"todoapp/internal/crypto"
 	"todoapp/internal/db"
 )
 
@@ -33,6 +35,52 @@ func addTailnetKeys(t *testing.T, keys ...string) int {
 	return int(n)
 }
 
+// pairDeviceAndUnwrapTailnet 配对 Android 设备并用客户端临时私钥解出内网配置。
+// 同时断言响应中不出现明文 auth_key / control_url。
+func pairDeviceAndUnwrapTailnet(t *testing.T, token, deviceID string) (map[string]interface{}, map[string]string) {
+	t.Helper()
+	clientPub, clientPriv, clientDER := testClientKeyPair(t)
+	_, out := doJSON(t, http.MethodPost, "/api/v1/devices/pair/init", token, map[string]string{
+		"device_type": "android", "device_id": deviceID,
+	})
+	key, _ := dataMap(out)["key"].(string)
+	if key == "" {
+		t.Fatalf("init 配对应返回 key: %v", out)
+	}
+	resp, out := doJSON(t, http.MethodPost, "/api/v1/devices/pair", token, map[string]string{
+		"key": key, "device_type": "android", "device_id": deviceID, "client_public_key": clientPub,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pair 应 200, got %d %v", resp.StatusCode, out)
+	}
+	data := dataMap(out)
+	tn, ok := data["tailnet"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("Android 配对响应应携带 tailnet 配置, got %v", data["tailnet"])
+	}
+	if _, leaked := tn["auth_key"]; leaked {
+		t.Fatalf("tailnet 响应不应明文携带 auth_key: %v", tn)
+	}
+	if _, leaked := tn["control_url"]; leaked {
+		t.Fatalf("tailnet 响应不应明文携带 control_url: %v", tn)
+	}
+	wrapped, _ := tn["wrapped_config"].(string)
+	serverPub, _ := tn["server_public_key"].(string)
+	nonce, _ := tn["nonce"].(string)
+	if wrapped == "" || serverPub == "" || nonce == "" {
+		t.Fatalf("tailnet 信封字段不完整: %v", tn)
+	}
+	plain, err := crypto.UnwrapPairingConfig(clientPriv, clientDER, serverPub, wrapped, nonce, deviceID, key)
+	if err != nil {
+		t.Fatalf("解包内网配置失败: %v", err)
+	}
+	var cfg map[string]string
+	if err := json.Unmarshal([]byte(plain), &cfg); err != nil {
+		t.Fatalf("内网配置 JSON 无效: %v", err)
+	}
+	return data, cfg
+}
+
 func TestTailnetPoolClaimOnAndroidPairing(t *testing.T) {
 	cleanTables(t)
 	setTailnetControlURL(t, "https://headscale.example.com")
@@ -40,13 +88,9 @@ func TestTailnetPoolClaimOnAndroidPairing(t *testing.T) {
 		t.Fatalf("应入库 1 条, got %d", n)
 	}
 
-	data := pairDevice(t, userTok, "android-tailnet-1")
-	tn, ok := data["tailnet"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("Android 配对响应应携带 tailnet 配置, got %v", data["tailnet"])
-	}
-	if tn["auth_key"] != "tskey-pool-1" || tn["control_url"] != "https://headscale.example.com" {
-		t.Fatalf("tailnet 配置不符: %v", tn)
+	_, cfg := pairDeviceAndUnwrapTailnet(t, userTok, "android-tailnet-1")
+	if cfg["auth_key"] != "tskey-pool-1" || cfg["control_url"] != "https://headscale.example.com" {
+		t.Fatalf("解包出的 tailnet 配置不符: %v", cfg)
 	}
 
 	// 池已耗尽：第二次配对优雅降级为 null（不阻断配对本身）
@@ -144,6 +188,9 @@ func TestTailnetPoolAdminCRUD(t *testing.T) {
 		t.Fatalf("列表应 2 条, got %d", len(keys))
 	}
 	firstID := int(keys[0].(map[string]interface{})["id"].(float64))
+	if masked, _ := keys[0].(map[string]interface{})["key_value"].(string); masked != "…" {
+		t.Errorf("管理端列表应返回脱敏 key， got %q", masked)
+	}
 
 	// 删除未认领条目成功；重复删除 404
 	resp, _ = doJSON(t, http.MethodDelete, fmt.Sprintf("/api/v1/admin/tailnet/keys/%d", firstID), adminTok, nil)
@@ -159,6 +206,42 @@ func TestTailnetPoolAdminCRUD(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodGet, "/api/v1/admin/tailnet/keys", userTok, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("非管理员应 403, got %d", resp.StatusCode)
+	}
+}
+
+func TestTailnetKeyReleaseForReissue(t *testing.T) {
+	cleanTables(t)
+	setTailnetControlURL(t, "https://headscale.example.com")
+	addTailnetKeys(t, "tskey-release-1")
+
+	_, first := pairDeviceAndUnwrapTailnet(t, userTok, "android-release-1")
+	if first["auth_key"] != "tskey-release-1" {
+		t.Fatalf("首次配对应认领密钥, got %v", first)
+	}
+	items, err := db.ListTailnetAuthKeys()
+	if err != nil || len(items) != 1 || items[0].Status != "claimed" {
+		t.Fatalf("配对后密钥应已认领: %+v, err=%v", items, err)
+	}
+
+	resp, out := doJSON(t, http.MethodPost,
+		fmt.Sprintf("/api/v1/admin/tailnet/keys/%d/release", items[0].ID), adminTok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("释放已认领密钥应 200, got %d %v", resp.StatusCode, out)
+	}
+	items, _ = db.ListTailnetAuthKeys()
+	if len(items) != 1 || items[0].Status != "available" || items[0].ClaimedByDeviceID != "" {
+		t.Fatalf("释放后应回到可用池且清空绑定: %+v", items)
+	}
+
+	_, second := pairDeviceAndUnwrapTailnet(t, userTok, "android-release-2")
+	if second["auth_key"] != "tskey-release-1" {
+		t.Errorf("释放后应可重新下发同一密钥, got %v", second)
+	}
+	// 重复释放 404
+	resp, _ = doJSON(t, http.MethodPost,
+		fmt.Sprintf("/api/v1/admin/tailnet/keys/%d/release", items[0].ID), adminTok, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("重复释放应 404, got %d", resp.StatusCode)
 	}
 }
 

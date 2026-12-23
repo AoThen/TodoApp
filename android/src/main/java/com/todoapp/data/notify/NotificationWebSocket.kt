@@ -19,15 +19,11 @@ class NotificationWebSocket(
     private val encryptionEnabled: Boolean = true,
     externalScope: CoroutineScope? = null
 ) {
-    // Tailnet 启用时经 TailnetHttp 挂本地代理/证书 pin；未启用时 builder 原样构建（行为不变）
-    private val okHttpClient = TailnetHttp
-        .configure(
-            OkHttpClient.Builder()
-                .pingInterval(30, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.MILLISECONDS),
-            context
-        )
-        .build()
+    // Tailnet 启用时经统一客户端工厂挂本地代理/证书 pin；未启用时行为不变
+    private val okHttpClient = TailnetHttp.buildClient(context) {
+        it.pingInterval(30, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+    }
 
     private var webSocket: WebSocket? = null
     private var ready: Boolean = false

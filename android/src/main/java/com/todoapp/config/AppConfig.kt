@@ -16,6 +16,7 @@ object AppConfig {
     // 默认服务端地址来自构建时注入的 BuildConfig.SERVER_URL（可用 -PSERVER_URL 覆盖）
     val DEFAULT_BASE_URL = BuildConfig.SERVER_URL
 
+    @Volatile
     private var baseUrl: String = DEFAULT_BASE_URL
 
     fun initialize(context: Context) {

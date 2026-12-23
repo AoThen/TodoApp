@@ -3,6 +3,7 @@ package tsnetbridge
 import (
 	"bufio"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -233,6 +234,10 @@ func (s *httpProxyServer) handle(c net.Conn) {
 }
 
 func (s *httpProxyServer) handleConnect(c *deadlineConn, req *http.Request, br *bufio.Reader) {
+	if !s.node.authorizeProxyConnect(req) {
+		writeProxyAuthRequired(c)
+		return
+	}
 	host, port, err := splitTarget(req.Host, "443")
 	if err != nil {
 		writeProxyStatus(c, http.StatusBadRequest)
@@ -272,6 +277,52 @@ func proxyOriginHost(raw string) string {
 		return strings.Trim(host, "[]")
 	}
 	return strings.Trim(value, "[]")
+}
+
+// writeProxyAuthRequired replies to an unauthenticated CONNECT with a 407
+// challenge; OkHttp's proxyAuthenticator (and curl/other clients) retry with
+// Proxy-Authorization credentials.
+func writeProxyAuthRequired(w io.Writer) {
+	_, _ = io.WriteString(w, "HTTP/1.1 407 Proxy Authentication Required\r\n"+
+		"Proxy-Authenticate: Basic realm=\"tailnet\"\r\n"+
+		"Content-Length: 0\r\n"+
+		"Connection: close\r\n\r\n")
+}
+
+// authorizeProxyConnect authenticates CONNECT tunnels. OkHttp cannot attach
+// custom headers to CONNECT, so the per-session origin token is delivered as
+// Basic proxy credentials (username ignored, credential = token) after a 407
+// challenge. An empty token keeps the gate disabled (unit tests / legacy
+// callers); the app always configures one before starting the proxy.
+//
+// CONNECT carries no page-origin metadata, so without this check any local
+// app that found the random loopback port could tunnel to every target the
+// proxy allows.
+func (n *Node) authorizeProxyConnect(req *http.Request) bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	token := n.proxyOriginToken
+	n.mu.Unlock()
+	if token == "" {
+		return true
+	}
+	raw := strings.TrimSpace(req.Header.Get("Proxy-Authorization"))
+	const basicPrefix = "Basic "
+	if len(raw) <= len(basicPrefix) || !strings.EqualFold(raw[:len(basicPrefix)], basicPrefix) {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw[len(basicPrefix):]))
+	if err != nil {
+		return false
+	}
+	idx := strings.IndexByte(string(decoded), ':')
+	if idx < 0 {
+		return false
+	}
+	pass := string(decoded[idx+1:])
+	return subtle.ConstantTimeCompare([]byte(pass), []byte(token)) == 1
 }
 
 // authorizeProxyHTTP gates absolute-form requests by their page origin so a

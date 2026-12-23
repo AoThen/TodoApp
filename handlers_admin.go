@@ -484,7 +484,7 @@ func handleAdminSetConfig(w http.ResponseWriter, r *http.Request) {
 
 // -------------- T1 内网直连 AuthKey 池管理（管理员操作） --------------
 // 管理员在 Headscale 线下创建 pre-auth key 后录入池中，Android 配对成功时原子认领下发；
-// 服务端不调用 Headscale API，key 值仅经管理端点/配对响应传递。
+// 服务端不调用 Headscale API；管理端列表仅返回脱敏值，完整 key 仅用于配对信封下发。
 
 func handleAdminListTailnetKeys(w http.ResponseWriter, r *http.Request) {
 	items, err := db.ListTailnetAuthKeys()
@@ -492,6 +492,10 @@ func handleAdminListTailnetKeys(w http.ResponseWriter, r *http.Request) {
 		log.Printf("获取内网密钥池失败: %v", err)
 		response.ErrorResponse(w, "获取密钥池失败", http.StatusInternalServerError)
 		return
+	}
+	// 完整 key 值只用于配对信封，管理端列表一律脱敏（避免管理界面/日志误泄露）
+	for i := range items {
+		items[i].KeyValue = db.MaskTailnetAuthKey(items[i].KeyValue)
 	}
 	response.SuccessResponse(w, map[string]interface{}{"keys": items, "count": len(items)}, http.StatusOK)
 }
@@ -567,6 +571,36 @@ func handleAdminDeleteTailnetKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.SuccessResponse(w, map[string]string{"status": "deleted"}, http.StatusOK)
+}
+
+// handleAdminReleaseTailnetKey 释放已认领条目回可用池（响应丢失/设备重装时重发）。
+// 已认领条目不可删除；释放是唯一的回收路径，且保留审计日志。
+func handleAdminReleaseTailnetKey(w http.ResponseWriter, r *http.Request) {
+	idStr := mux.Vars(r)["id"]
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorResponse(w, "无效的密钥 ID", http.StatusBadRequest)
+		return
+	}
+	released, err := db.ReleaseTailnetAuthKey(id)
+	if err != nil {
+		log.Printf("释放内网密钥失败: %v", err)
+		response.ErrorResponse(w, "释放密钥失败", http.StatusInternalServerError)
+		return
+	}
+	if !released {
+		response.ErrorResponse(w, "密钥不存在或未被认领，无法释放", http.StatusNotFound)
+		return
+	}
+
+	adminID := getUserIDFromContext(r.Context())
+	adminEmail := getEmailFromContext(r.Context())
+	ip := getClientIP(r)
+	if err := db.LogAdminAction(toInt(adminID), adminEmail, "release_tailnet_key", "", 0, fmt.Sprintf("释放内网直连 AuthKey ID=%d", id), ip); err != nil {
+		log.Printf("记录管理操作日志错误: %v", err)
+	}
+
+	response.SuccessResponse(w, map[string]string{"status": "released"}, http.StatusOK)
 }
 
 // Helper functions

@@ -39,8 +39,13 @@ Gradle 侧默认引用该文件；也可 `-PTAILNET_AAR=/path/to/xxx.aar` 覆盖
 数据面：`Dial / StartSocks5 / StartHTTPProxyOn / OpenLocalForward / OpenUDP`；
 网络自愈：`SetAndroidNetworkInterfaces / SetWatcherInterval`；
 能力开关：`SetAcceptRoutes`（共享子网路由）、`SetProxyOriginToken`（本地代理令牌门禁）；
-状态查询：`GetLoginURL`（keyless 网页批准链接）、`ListRoutes`（共享子网 CIDR，
+状态查询：`GetLoginURL`（keyless 网页批准链接；进入 starting 即由本地 API 捕获，
+不再依赖日志文本）、`HasPersistedLogin`（数据目录已有注册身份）、`ListRoutes`（共享子网 CIDR，
 代理目标白名单依赖它缓存）、`ConnectionInfo`（在线 peer 的直连/中继状态，
 JSON 含 `selfIPs` 与各 peer 的 `direct`/`relay`/`routes`）。
+
+安全：启动 tsnet 时设置 `TS_NO_LOGS_NO_SUPPORT=1` 与 `TS_LOG_TARGET` 黑洞地址，
+关闭默认日志上报；本地 HTTP 代理对 CONNECT 也做会话令牌鉴权（Basic 代理凭据），
+明文 HTTP 的 origin 令牌在转发前从请求头剥离。
 
 单元测试：`make -C tailnet/tsnet-android test`；交叉编译 smoke：`make verify-android`。

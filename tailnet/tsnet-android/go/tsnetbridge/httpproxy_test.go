@@ -2,6 +2,7 @@ package tsnetbridge
 
 import (
 	"bufio"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -321,5 +322,60 @@ func TestProxyConcurrent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent CONNECT failed: %v", err)
 		}
+	}
+}
+
+// TestHTTPProxyCONNECTRequiresToken pins the loopback defense-in-depth gate:
+// once a per-session token is configured, CONNECT without matching Basic
+// proxy credentials must be rejected with 407 before any dial happens.
+func TestHTTPProxyCONNECTRequiresToken(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, e := echo.Accept()
+			if e != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	n := NewNodeForTest(echo.Addr().(*net.TCPAddr).Port)
+	n.SetProxyOriginToken("session-secret")
+	port, err := n.StartHTTPProxy(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.StopHTTPProxy()
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+
+	status := func(headers string) int {
+		t.Helper()
+		c, derr := net.Dial("tcp", addr)
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(c, "CONNECT redirect.test:443 HTTP/1.1\r\nHost: redirect.test:443\r\n%s\r\n", headers)
+		resp, rerr := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if got := status(""); got != 407 {
+		t.Fatalf("missing credentials status = %d, want 407", got)
+	}
+	if got := status("Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:wrong")) + "\r\n"); got != 407 {
+		t.Fatalf("wrong credentials status = %d, want 407", got)
+	}
+	if got := status("Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("tailnet:session-secret")) + "\r\n"); got != 200 {
+		t.Fatalf("valid credentials status = %d, want 200", got)
 	}
 }

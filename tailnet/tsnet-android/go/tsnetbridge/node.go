@@ -326,6 +326,13 @@ func (n *Node) startWithGen(expectedGen *uint64) (err error) {
 		"TS_LOGS_DIR": filepath.Join(dataDir, "tailscale"),
 		"TMPDIR":      dataDir,
 		"HOME":        dataDir,
+		// tsnet starts logpolicy unconditionally and ships node logs to
+		// log.tailscale.com unless TS_NO_LOGS_NO_SUPPORT is set. This is the
+		// upstream switch that wires a no-op HTTP transport; TS_LOG_TARGET
+		// points at a black hole as a second line of defence in case a future
+		// tsnet drops that switch. Without these the app leaks node state.
+		"TS_NO_LOGS_NO_SUPPORT": "1",
+		"TS_LOG_TARGET":         "http://127.0.0.1:9",
 	} {
 		if e := os.Setenv(key, val); e != nil {
 			n.logf("env: set %s failed: %v", key, e)
@@ -419,6 +426,18 @@ func (n *Node) hasEnrolledIdentity(dataDir string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// HasPersistedLogin reports whether the configured data directory holds a
+// previously enrolled node identity, so the UI can surface "already
+// registered" before a keyless start.
+func (n *Node) HasPersistedLogin() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.dataDir == "" {
+		return false
+	}
+	return n.hasEnrolledIdentity(n.dataDir)
+}
+
 func (n *Node) enrolledPath(dataDir string) string {
 	return filepath.Join(filepath.Clean(dataDir), "tailscale", enrolledMarker)
 }
@@ -442,6 +461,17 @@ func (n *Node) waitReady(ctx context.Context, srv *tsnet.Server, timeout time.Du
 		default:
 		}
 		st, err := lc.Status(ctx)
+		// The control plane publishes the approval URL through the local API,
+		// which is authoritative and independent of log format, log trimming,
+		// or redaction. Capture it (keyless start only) so the app can surface
+		// the link; log-line parsing in captureLoginURL remains the fallback.
+		if err == nil && st != nil && st.AuthURL != "" {
+			n.mu.Lock()
+			if n.state == StateStarting && n.authKey == "" && n.loginURL != st.AuthURL {
+				n.loginURL = st.AuthURL
+			}
+			n.mu.Unlock()
+		}
 		if err == nil && st != nil && st.Self != nil && st.Self.Online {
 			// Online is enough: a single-node or MagicDNS-disabled tailnet can
 			// legitimately have an empty peer map and no suffix. Peers that

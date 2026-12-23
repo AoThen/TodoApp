@@ -12,6 +12,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Tailnet（嵌入式 Tailscale）节点生命周期编排：
@@ -34,6 +38,9 @@ object TailnetManager {
     private const val CONNINFO_REFRESH_BACKGROUND_MS = 30_000L
     private const val WATCHER_INTERVAL_FOREGROUND_MS = 5_000L
     private const val WATCHER_INTERVAL_BACKGROUND_MS = 60_000L
+    private const val LOGIN_URL_POLL_MS = 500L
+    private const val LOG_BUFFER_MAX = 200
+    private const val LOG_LINE_MAX_CHARS = 500
 
     /** UI 状态快照（由 Go 状态回调与轮询任务驱动更新） */
     data class TailnetUiState(
@@ -73,6 +80,25 @@ object TailnetManager {
     @Volatile
     private var stopRequested = false
     private val stopLock = Any()
+
+    /**
+     * 生命周期纪元：start/stop 各自递增；旧 worker 线程在副作用前校验是否仍为当前纪元，
+     * 避免快速 停→启 时旧启动流程清空新节点的代理地址或把状态写回 idle。
+     */
+    private val lifecycleEpoch = AtomicLong(0)
+
+    /** keyless 网页批准链接的独立轮询：bridge.start() 阻塞期间也要把链接暴露给 UI */
+    private val loginPollExec = ScheduledThreadPoolExecutor(1) { r ->
+        Thread(r, "tailnet-login-poll").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
+    private val loginPollLock = Any()
+    private var loginPollFuture: ScheduledFuture<*>? = null
+    /** 每次取消递增：任务执行中收到取消后不再自排程 */
+    @Volatile
+    private var loginPollGeneration = 0L
+
+    /** 原生层最近日志（Go 侧已脱敏）的有界环形缓冲，供排障与诊断导出 */
+    private val logBuffer = ArrayDeque<String>()
 
     private val state = MutableStateFlow(TailnetUiState())
     val status: StateFlow<TailnetUiState> = state.asStateFlow()
@@ -133,22 +159,31 @@ object TailnetManager {
         return java.net.InetSocketAddress(proxyHost, port)
     }
 
-    /** 保存配置并（若已启用）重启节点使新配置生效 */
+    /**
+     * 保存配置并（若已启用）重启节点使新配置生效。
+     * 返回 false 表示安全存储不可用导致 AuthKey 未能保存（release fail-closed），
+     * 调用方应提示用户而不是当作保存成功。
+     */
     fun saveConfig(
         context: Context,
         hostname: String,
         authKey: String,
         controlUrl: String,
         acceptRoutes: Boolean
-    ) {
-        val s = settings() ?: return
+    ): Boolean {
+        val s = settings() ?: return false
         s.hostname = hostname.trim()
-        s.authKey = authKey.trim()
+        val trimmedKey = authKey.trim()
+        val keySaved = s.setAuthKey(trimmedKey)
+        if (!keySaved && trimmedKey.isNotEmpty()) {
+            return false
+        }
         s.controlUrl = controlUrl.trim()
         s.acceptRoutes = acceptRoutes
         if (s.isEnabled) {
             start()
         }
+        return true
     }
 
     /** 启用/停用开关：停用时停止节点并清空代理；启用时启动节点 */
@@ -165,13 +200,17 @@ object TailnetManager {
     }
 
     fun start() {
+        val epoch = lifecycleEpoch.incrementAndGet()
+        stopRequested = false
         workerExec.execute {
-            stopRequested = false
-            startBlocking()
+            startBlocking(epoch)
         }
     }
 
-    private fun startBlocking() {
+    private fun isCurrentEpoch(epoch: Long): Boolean = lifecycleEpoch.get() == epoch
+
+    private fun startBlocking(epoch: Long) {
+        if (!isCurrentEpoch(epoch)) return
         val ctx = appContext ?: return
         val s = TailnetSettings(ctx)
         if (!s.isConfigured()) {
@@ -180,6 +219,7 @@ object TailnetManager {
         }
         stopAllBlocking()
         // 停止请求晚于 stopAll 到来（用户在停止间隙点了断开）：放弃本轮启动
+        if (!isCurrentEpoch(epoch)) return
         if (stopRequested) {
             postStatus("idle")
             return
@@ -199,8 +239,10 @@ object TailnetManager {
             postStatus("starting")
             // 阻塞直至 running 或失败/超时；watcher 会在断线后自动重启并回调 recovering/starting
             bridge.start()
-            startProxyAndPeriodic(ctx)
+            if (!isCurrentEpoch(epoch)) return
+            startProxyAndPeriodic(ctx, epoch)
         } catch (e: Exception) {
+            if (!isCurrentEpoch(epoch)) return
             proxyPort = -1
             if (stopRequested || bridgeStatusIsClosed()) {
                 postStatus("idle")
@@ -211,23 +253,32 @@ object TailnetManager {
                 )
             }
         } catch (e: LinkageError) {
+            if (!isCurrentEpoch(epoch)) return
             proxyPort = -1
             postStatus("error", lastError = "原生库加载失败: ${e.message}")
         }
     }
 
-    private fun startProxyAndPeriodic(ctx: Context) {
+    private fun startProxyAndPeriodic(ctx: Context, epoch: Long) {
+        val port: Int
         try {
-            proxyPort = bridge.startHttpProxyOn(proxyHost, 0L).toInt()
+            port = bridge.startHttpProxyOn(proxyHost, 0L).toInt()
         } catch (e: Exception) {
+            if (!isCurrentEpoch(epoch)) return
             proxyPort = -1
             postStatus("error", lastError = "本地代理启动失败: ${e.message}")
             return
         } catch (e: LinkageError) {
+            if (!isCurrentEpoch(epoch)) return
             proxyPort = -1
             postStatus("error", lastError = "原生库加载失败: ${e.message}")
             return
         }
+        if (!isCurrentEpoch(epoch)) {
+            // 停止线程/新一轮启动会负责收尾；此处不再触碰代理状态
+            return
+        }
+        proxyPort = port
         // 网络自愈监控为尽力而为：原生库异常时不得影响已就绪的代理
         try {
             TailnetNetworkMonitor.INSTANCE.start(ctx)
@@ -243,6 +294,7 @@ object TailnetManager {
      *  独立线程执行：worker 可能正阻塞在 keyless start()（最长 15 分钟），
      *  排入 workerExec 会让停止延迟到启动结束，导致停用后节点继续运行 */
     fun stopNode() {
+        val epoch = lifecycleEpoch.incrementAndGet()
         stopRequested = true
         val t = Thread({
             cancelPeriodic()
@@ -252,8 +304,11 @@ object TailnetManager {
             } catch (_: Exception) {
             } catch (_: LinkageError) {
             }
-            proxyPort = -1
-            postStatus("idle")
+            // 停止期间若已发起新一轮启动，旧停止线程不得清空新节点的代理与状态
+            if (isCurrentEpoch(epoch)) {
+                proxyPort = -1
+                postStatus("idle")
+            }
         }, "tailnet-stopnode").apply { isDaemon = true }
         t.start()
     }
@@ -334,7 +389,6 @@ object TailnetManager {
         workerExec.execute {
             refreshSubnetRoutes()
             refreshConnectionInfo()
-            pollLoginUrlOnce()
         }
     }
 
@@ -397,11 +451,45 @@ object TailnetManager {
         if (s.status != "starting" && s.status != "recovering") return
         try {
             val url = bridge.getLoginUrl()
-            if (url.isNotEmpty()) {
+            if (url.isNotEmpty() && url != s.loginUrl) {
                 state.update { it.copy(loginUrl = url) }
             }
         } catch (_: Exception) {
         } catch (_: LinkageError) {
+        }
+    }
+
+    /** 进入 starting/recovering 即启动独立轮询：bridge.start() 阻塞期间不依赖其返回 */
+    private fun scheduleLoginPoll() {
+        synchronized(loginPollLock) {
+            val current = loginPollFuture
+            if (current != null && !current.isDone) return
+            val generation = loginPollGeneration
+            loginPollFuture = try {
+                loginPollExec.schedule(object : Runnable {
+                    override fun run() {
+                        if (generation != loginPollGeneration || !enabledFlag) return
+                        val st = uiState.status
+                        if (st != "starting" && st != "recovering") return
+                        pollLoginUrlOnce()
+                        if (generation == loginPollGeneration &&
+                            (uiState.status == "starting" || uiState.status == "recovering")
+                        ) {
+                            scheduleLoginPoll()
+                        }
+                    }
+                }, LOGIN_URL_POLL_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun cancelLoginPoll() {
+        synchronized(loginPollLock) {
+            loginPollGeneration++
+            loginPollFuture?.cancel(false)
+            loginPollFuture = null
         }
     }
 
@@ -514,8 +602,16 @@ object TailnetManager {
     }
 
     private fun onLog(line: String) {
-        // 仅保留日志钩子供排障；不转发到 UI
+        // 仅保留有界环形缓冲供排障；不转发到 UI
+        val clipped = if (line.length > LOG_LINE_MAX_CHARS) line.take(LOG_LINE_MAX_CHARS) else line
+        synchronized(logBuffer) {
+            if (logBuffer.size >= LOG_BUFFER_MAX) logBuffer.removeFirst()
+            logBuffer.addLast(clipped)
+        }
     }
+
+    /** 最近的原生层日志（Go 侧已脱敏），供设置页排障/诊断导出读取 */
+    fun recentLogs(): List<String> = synchronized(logBuffer) { logBuffer.toList() }
 
     /** Go 回调在任意线程触发：StateFlow.update 为原子 CAS，直接归并（UI 经 collect 切线程） */
     private fun postStatus(newStatus: String, lastError: String = "") {
@@ -526,6 +622,11 @@ object TailnetManager {
                 loginUrl = if (newStatus == "running" || newStatus == "idle" || newStatus == "closed") "" else prev.loginUrl,
                 targetMode = if (newStatus == "running") prev.targetMode else ""
             )
+        }
+        if (newStatus == "starting" || newStatus == "recovering") {
+            scheduleLoginPoll()
+        } else {
+            cancelLoginPoll()
         }
     }
 

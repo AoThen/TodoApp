@@ -10,6 +10,7 @@ vi.mock('../../services/admin', () => ({
     getTailnetKeys: vi.fn(),
     addTailnetKeys: vi.fn(),
     deleteTailnetKey: vi.fn(),
+    releaseTailnetKey: vi.fn(),
   },
 }));
 
@@ -38,6 +39,7 @@ describe('TailnetKeys', () => {
     mocked.getTailnetKeys.mockResolvedValue({ keys: [AVAILABLE, CLAIMED], count: 2 });
     mocked.addTailnetKeys.mockResolvedValue({ inserted: 2 });
     mocked.deleteTailnetKey.mockResolvedValue(undefined);
+    mocked.releaseTailnetKey.mockResolvedValue(undefined);
   });
 
   it('加载期间显示 loading', () => {
@@ -56,6 +58,14 @@ describe('TailnetKeys', () => {
     expect(screen.getAllByRole('button', { name: '删除' })).toHaveLength(1);
   });
 
+  it('已认领密钥可释放（不可直接删除）', async () => {
+    render(<TailnetKeys />);
+    const release = await screen.findByRole('button', { name: '释放（可重新下发）' });
+    fireEvent.click(release);
+    await waitFor(() => expect(mocked.releaseTailnetKey).toHaveBeenCalledWith(CLAIMED.id));
+    expect(await screen.findByText('密钥已释放，可重新下发')).toBeInTheDocument();
+  });
+
   it('保存控制面地址调用 setConfig', async () => {
     render(<TailnetKeys />);
     const input = await screen.findByLabelText('Headscale 控制面地址');
@@ -65,6 +75,13 @@ describe('TailnetKeys', () => {
       'tailnet_control_url', 'https://hs.internal.example', 'Headscale 控制面地址',
     ));
     expect(await screen.findByText('控制面地址已保存')).toBeInTheDocument();
+  });
+
+  it('http 控制面地址显示明文警告', async () => {
+    render(<TailnetKeys />);
+    const input = await screen.findByLabelText('Headscale 控制面地址');
+    fireEvent.change(input, { target: { value: 'http://hs.internal.example:8080' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('警告：控制面地址使用明文 http');
   });
 
   it('批量录入：按行拆分调 addTailnetKeys 并刷新列表', async () => {

@@ -59,9 +59,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getCurrentToken(): String {
-        // 从SharedPreferences或其他存储中获取token
-        return getSharedPreferences("auth_prefs", MODE_PRIVATE)
-            .getString("access_token", "") ?: ""
+        // 访问令牌由 RetrofitClient 的安全存储统一管理，禁止明文写入 SharedPreferences
+        return com.todoapp.data.remote.RetrofitClient.getAccessToken(this)
     }
 
     private fun handleNotificationMessage(message: JSONObject) {
@@ -297,8 +296,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getCurrentToken(): String {
-        return getSharedPreferences("auth_prefs", MODE_PRIVATE)
-            .getString("access_token", "") ?: ""
+        // 访问令牌由 RetrofitClient 的安全存储统一管理，禁止明文写入 SharedPreferences
+        return com.todoapp.data.remote.RetrofitClient.getAccessToken(this)
     }
 
     private fun handleNotificationMessage(message: JSONObject) {
@@ -507,13 +506,18 @@ tsnet-test）、android-e2e.yml 四个构建 job。详见 `tailnet/README.md`。
 
 ### 使用要点
 
-- 首次配置：设备名（可默认生成）+ Auth Key（留空 = 网页批准，设置页会展示批准链接）
-  + 可选 Control 服务器（自建 Headscale 填其地址，支持 http 或受信证书 https）。
+- 首次配置：设备名（可默认生成）+ Auth Key（留空 = 网页批准；进入连接中即开始轮询并展示批准链接，
+  无需等待后台启动结束）+ 可选 Control 服务器（自建 Headscale 填其地址，
+  支持 http 或受信证书 https；管理面板对明文 http 控制面显示显著警告）。
 - 访问局域网服务器：接受共享子网路由保持开启，服务器地址可填局域网 IP 或
   域名；https 自签证书先在设置页「检查证书」确认 SHA-256 指纹后信任（换证书需
   重新确认）；http 明文依赖应用层 E2E 加密兜底。
 - 设置页「连接模式」显示承载当前服务器的 peer 是直连还是经 DERP 中继。
 - 进程被杀/退后台不保活（无前台服务）；WorkManager 拉起进程时自动重连，
   网络请求在节点就绪前 fail-closed（不绕过代理直连）。
+- 配对响应中下发的控制面地址与 AuthKey 用本次配对的一次性客户端公钥做信封加密，
+  不以明文出现在 JSON/日志中；本地代理的 CONNECT 隧道使用会话令牌做代理鉴权；
+  tsnet 日志上报默认关闭，Go 日志仅在应用内有界保留用于排障。
+- 管理端已认领密钥可「释放」后重新下发；列表仅显示脱敏值。
 
-如有问题，请查看详细的代码复核报告：`CODE_REVIEW_REPORT.md`
+详见 `tailnet/README.md`（原生库与 CI）与 `SECURITY_REVIEW.md`（安全口径）。

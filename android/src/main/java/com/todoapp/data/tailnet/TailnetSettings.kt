@@ -95,8 +95,23 @@ class TailnetSettings(context: Context) {
     var authKey: String
         get() = securePrefs?.getString(KEY_AUTH_KEY, "").orEmpty()
         set(value) {
-            securePrefs?.edit()?.putString(KEY_AUTH_KEY, value)?.apply()
+            setAuthKey(value)
         }
+
+    /**
+     * 写入 AuthKey；返回 false 表示安全存储不可用（release fail-closed）。
+     * 使用 commit 以便调用方得知写入是否真正落盘。
+     */
+    fun setAuthKey(value: String): Boolean {
+        val secure = securePrefs ?: return false
+        return try {
+            secure.edit().putString(KEY_AUTH_KEY, value).commit()
+        } catch (e: Exception) {
+            false
+        } catch (e: LinkageError) {
+            false
+        }
+    }
 
     // ---- 自签证书指纹（TOFU pin）----
 

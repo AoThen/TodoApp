@@ -220,9 +220,30 @@ func handleDevicePairing(w http.ResponseWriter, r *http.Request) {
 			if authKey, ok, kerr := db.ClaimTailnetAuthKey(req.DeviceID); kerr != nil {
 				log.Printf("认领内网密钥失败: %v", kerr)
 			} else if ok {
-				tailnetCfg = map[string]string{
+				cfgJSON, jerr := json.Marshal(map[string]string{
 					"control_url": controlURL,
 					"auth_key":    authKey,
+				})
+				if jerr != nil {
+					log.Printf("序列化内网配置失败: %v", jerr)
+					_, _ = db.ReleaseTailnetAuthKeyByValue(authKey)
+				} else {
+					// AuthKey 属于敏感凭据：与设备密钥同用客户端临时公钥做信封包装
+					// （独立 HKDF 前缀），公网 http 场景下也不明文下发。包装失败则
+					// 不下发内网配置（优雅降级，不阻断配对本身）。
+					wrappedCfg, cfgServerPub, cfgNonce, werr := crypto.WrapPairingConfig(
+						req.ClientPublicKey, string(cfgJSON), req.DeviceID, req.Key)
+					if werr != nil {
+						log.Printf("包装内网配置失败: %v", werr)
+						_, _ = db.ReleaseTailnetAuthKeyByValue(authKey)
+					} else {
+						tailnetCfg = map[string]string{
+							"wrapped_config":    wrappedCfg,
+							"server_public_key": cfgServerPub,
+							"nonce":             cfgNonce,
+							"key_exchange":      crypto.PairingConfigWrapInfoPrefix,
+						}
+					}
 				}
 			}
 		}
