@@ -217,7 +217,7 @@ object TailnetManager {
             postStatus("error", lastError = "尚未配置 Tailnet（设备名或 AuthKey）")
             return
         }
-        stopAllBlocking()
+        stopAllBlocking(epoch)
         // 停止请求晚于 stopAll 到来（用户在停止间隙点了断开）：放弃本轮启动
         if (!isCurrentEpoch(epoch)) return
         if (stopRequested) {
@@ -298,7 +298,7 @@ object TailnetManager {
         stopRequested = true
         val t = Thread({
             cancelPeriodic()
-            stopAllBlocking()
+            stopAllBlocking(epoch)
             try {
                 TailnetNetworkMonitor.INSTANCE.stop()
             } catch (_: Exception) {
@@ -313,21 +313,28 @@ object TailnetManager {
         t.start()
     }
 
-    /** 停节点并清空代理；独立线程执行 stop，避免与阻塞中的 start() 死锁 */
-    private fun stopAllBlocking() {
+    /**
+     * 停节点并清空代理；独立线程执行 stop，避免与阻塞中的 start() 死锁。
+     * [epoch] 为调用方生命周期代次：若 stop 线程启动前已有新 start，则不得
+     * 再调用 bridge.stop()（否则会停掉刚启动的新节点）。
+     */
+    private fun stopAllBlocking(epoch: Long) {
         synchronized(stopLock) {
             val st = bridgeStatus()
             if (st == "idle" || st == "closed") {
                 // 仅清理可能残留的本地代理
-                safeStopHttpProxy()
+                if (isCurrentEpoch(epoch)) safeStopHttpProxy()
                 return
             }
-            val stopper = Thread({
-                safeStopHttpProxy()
-                try {
-                    bridge.stop()
-                } catch (_: Exception) {
-                } catch (_: LinkageError) {
+            val stopper = Thread(object : Runnable {
+                override fun run() {
+                    if (!isCurrentEpoch(epoch)) return
+                    safeStopHttpProxy()
+                    try {
+                        bridge.stop()
+                    } catch (_: Exception) {
+                    } catch (_: LinkageError) {
+                    }
                 }
             }, "tailnet-stop").apply { isDaemon = true }
             stopper.start()

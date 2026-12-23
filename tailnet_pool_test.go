@@ -233,15 +233,16 @@ func TestTailnetKeyReleaseForReissue(t *testing.T) {
 		t.Fatalf("释放后应回到可用池且清空绑定: %+v", items)
 	}
 
-	_, second := pairDeviceAndUnwrapTailnet(t, userTok, "android-release-2")
-	if second["auth_key"] != "tskey-release-1" {
-		t.Errorf("释放后应可重新下发同一密钥, got %v", second)
-	}
-	// 重复释放 404
+	// 尚未重新认领时重复释放 404（重新下发后条目再次为 claimed，释放应成功）
 	resp, _ = doJSON(t, http.MethodPost,
 		fmt.Sprintf("/api/v1/admin/tailnet/keys/%d/release", items[0].ID), adminTok, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("重复释放应 404, got %d", resp.StatusCode)
+	}
+
+	_, second := pairDeviceAndUnwrapTailnet(t, userTok, "android-release-2")
+	if second["auth_key"] != "tskey-release-1" {
+		t.Errorf("释放后应可重新下发同一密钥, got %v", second)
 	}
 }
 
