@@ -252,6 +252,14 @@ class TailnetManagerTest {
         assertTrue(waitForReady(10_000))
         // 立刻停→启：旧停止线程不得清空新节点的代理地址或把状态写回 idle
         TailnetManager.setEnabled(context, false)
+        // 等停止线程完整收尾（避免测试自身在停止线程仍持有 stopLock 时重启）
+        val idleDeadline = System.currentTimeMillis() + 10_000
+        while (TailnetManager.status.value.status != "idle" &&
+            TailnetManager.proxyAddress() != null &&
+            System.currentTimeMillis() < idleDeadline
+        ) {
+            Thread.sleep(50)
+        }
         TailnetManager.setEnabled(context, true)
         val deadline = System.currentTimeMillis() + 10_000
         while (!waitForReady(0) && System.currentTimeMillis() < deadline) {
