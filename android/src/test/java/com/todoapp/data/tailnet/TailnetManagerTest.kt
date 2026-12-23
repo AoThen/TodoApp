@@ -262,16 +262,10 @@ class TailnetManagerTest {
         }
         TailnetManager.setEnabled(context, true)
         val deadline = System.currentTimeMillis() + 10_000
-        while (!waitForReady(0) && System.currentTimeMillis() < deadline) {
+        while (!TailnetManager.awaitReady(0) && System.currentTimeMillis() < deadline) {
             Thread.sleep(50)
         }
-        val snap = TailnetManager.status.value
-        assertTrue(
-            "should be ready: status=${snap.status}, error=${snap.lastError}, " +
-                "enabled=${TailnetManager.isEnabled()}, proxy=${TailnetManager.proxyAddress()}, " +
-                "calls=${fake.callOrder}, fakeStatus=${fake.statusValue}",
-            waitForReady(0)
-        )
+        assertTrue("应恢复就绪", TailnetManager.awaitReady(0))
         assertNotNull("新节点代理地址不应被旧停止线程清空", TailnetManager.proxyAddress())
     }
 
