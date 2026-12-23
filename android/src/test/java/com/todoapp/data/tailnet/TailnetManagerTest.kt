@@ -265,7 +265,12 @@ class TailnetManagerTest {
         while (!waitForReady(0) && System.currentTimeMillis() < deadline) {
             Thread.sleep(50)
         }
-        assertTrue("应恢复就绪", waitForReady(0))
+        val snapshot = TailnetManager.status.value
+        assertTrue(
+            "应恢复就绪: status=${snapshot.status}, enabled=${TailnetManager.isEnabled()}, " +
+                "proxy=${TailnetManager.proxyAddress()}, calls=${fake.callOrder}",
+            waitForReady(0)
+        )
         assertNotNull("新节点代理地址不应被旧停止线程清空", TailnetManager.proxyAddress())
     }
 
