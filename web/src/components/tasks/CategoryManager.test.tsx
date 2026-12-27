@@ -75,7 +75,7 @@ describe('CategoryManager', () => {
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     const next = vi.mocked(onChanged).mock.calls[0][0];
-    expect(next.find((c) => c.id === 1)?.name).toBe('上班');
+    expect(next.find((c: Category) => c.id === 1)?.name).toBe('上班');
   });
 
   it('删除需二次确认：确认后回传剩余列表并携带被删分类', async () => {

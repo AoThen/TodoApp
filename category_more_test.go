@@ -48,7 +48,7 @@ func TestCategoryAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("新增分类应 201, got %d %v", resp.StatusCode, out)
 	}
-	newCat, _ := dataMap(out).(map[string]interface{})
+	newCat := dataMap(out)
 	catID, _ := newCat["id"].(float64)
 	if catID <= 0 {
 		t.Fatalf("新增分类应返回 ID: %v", out)
@@ -101,7 +101,8 @@ func TestCategoryAPI(t *testing.T) {
 	// 任务已归"未分类"
 	resp, out = doJSON(t, http.MethodGet, "/api/v1/tasks", userTok, nil)
 	_ = resp
-	if tasks, ok := dataMap(out)["tasks"].([]interface{}); !ok {
+	tasks, ok := dataMap(out)["tasks"].([]interface{})
+	if !ok {
 		t.Fatalf("任务列表解析失败: %v", out)
 	}
 	for _, raw := range tasks {

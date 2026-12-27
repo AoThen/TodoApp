@@ -14,7 +14,7 @@ export interface CategoryManagerProps {
 
 // 服务端分类错误消息（{success:false,error}）提取，缺省回退文案
 const apiErrorMessage = (e: unknown, fallback: string): string => {
-  const data = (e as AxiosError | null | undefined)?.response?.data;
+  const data = (e as AxiosError | null | undefined)?.response?.data as { error?: string } | undefined;
   return (data && typeof data.error === 'string' && data.error) || fallback;
 };
 

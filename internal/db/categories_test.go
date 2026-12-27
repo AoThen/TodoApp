@@ -206,8 +206,15 @@ func TestMigrateV3BackfillsExistingUsers(t *testing.T) {
 		t.Errorf("存量用户应被补装 3 个默认分类, got %d", len(list))
 	}
 	// 幂等：再跑一次（user_version 已是 3）不应报错也不应重复补装
-	if err := migrateV3(DB); err != nil {
+	tx, err := DB.Begin()
+	if err != nil {
+		t.Fatalf("开启事务失败: %v", err)
+	}
+	if err := migrateV3(tx); err != nil {
+		_ = tx.Rollback()
 		t.Errorf("user_version>=3 时 migrateV3 应直接跳过: %v", err)
+	} else if err := tx.Commit(); err != nil {
+		t.Fatalf("提交事务失败: %v", err)
 	}
 	if list2, _ := GetCategories(DB, legacyUser); len(list2) != 3 {
 		t.Errorf("重复执行不应产生更多分类, got %d", len(list2))
@@ -241,7 +248,7 @@ func TestCategoryTaskReadPaths(t *testing.T) {
 	} else {
 		_ = tasks
 	}
-	if tasks, total, err := GetTasksFiltered(user, 1, 20, "", "", "0", "", "created_at", "desc"); err != nil || total != 0 {
+	if _, total, err := GetTasksFiltered(user, 1, 20, "", "", "0", "", "created_at", "desc"); err != nil || total != 0 {
 		t.Errorf("未分类过滤应 0 条: total=%d err=%v", total, err)
 	}
 	if _, total, err := GetTasksFiltered(user, 1, 20, "", "", "", "", "created_at", "desc"); err != nil || total != 1 {
