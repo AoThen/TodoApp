@@ -751,7 +751,6 @@ class DeltaSyncWorkerTest {
         assertTrue(allDeltas().none { it.id == 12L })
         coVerify(exactly = 1) { mockApi.sync(match { it.changes.isEmpty() && it.lastCursor == 0L }) }
     }
-}
 
     // ---- 任务分类（category_id）回写 ----
 
@@ -844,3 +843,4 @@ class DeltaSyncWorkerTest {
         assertEquals(ListenableWorker.Result.success(), runWorker())
         assertEquals(0, runBlocking { testDb.categoryDao().countByUser("42") })
     }
+}

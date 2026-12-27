@@ -213,11 +213,13 @@ describe('apiService', () => {
   it('getTasks：category 参数透传（空值跳过）', async () => {
     getClient().get.mockResolvedValueOnce({ data: { tasks: [], pagination: { page: 1, pages: 1, total: 0 } } });
     await apiService.getTasks({ page: 1, category: '0' });
-    expect(getClient().get).toHaveBeenCalledWith(expect.stringContaining('category=0'));
+    expect(getClient().get).toHaveBeenLastCalledWith(expect.stringContaining('category=0'));
 
     getClient().get.mockResolvedValueOnce({ data: { tasks: [], pagination: { page: 1, pages: 1, total: 0 } } });
     await apiService.getTasks({ page: 1, category: undefined });
-    expect(getClient().get).not.toHaveBeenCalledWith(expect.stringContaining('category='));
+    // 逐次校验：上一次调用不应再携带 category（not.toHaveBeenCalledWith 会命中历史调用）
+    const calls = getClient().get.mock.calls.map((c) => c[0] as string);
+    expect(calls[calls.length - 1]).not.toContain('category=');
   });
 
   it('sync：提交增量变更并返回同步结果', async () => {

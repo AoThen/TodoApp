@@ -206,7 +206,7 @@ func TestMigrateV3BackfillsExistingUsers(t *testing.T) {
 		t.Errorf("存量用户应被补装 3 个默认分类, got %d", len(list))
 	}
 	// 幂等：再跑一次（user_version 已是 3）不应报错也不应重复补装
-	tx, err := DB.Begin()
+	tx, err = DB.Begin()
 	if err != nil {
 		t.Fatalf("开启事务失败: %v", err)
 	}

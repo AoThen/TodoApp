@@ -133,7 +133,7 @@ func TestTaskAPICategoryValidation(t *testing.T) {
 		t.Fatalf("携带合法分类创建任务应 201, got %d %v", resp.StatusCode, out)
 	}
 	task := dataMap(out)
-	if task["category_id"] != created.ID {
+	if cid, _ := task["category_id"].(float64); int64(cid) != created.ID {
 		t.Errorf("任务应带 category_id=%d, got %v", created.ID, task["category_id"])
 	}
 
