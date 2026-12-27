@@ -320,7 +320,7 @@ class TaskListFragment : Fragment() {
                     if (key == 0L) TaskListViewModel.CATEGORY_FILTER_NONE else key
                 )
             }
-            group.addChip(chip)
+            group.addView(chip)
         }
         addChip(TaskListViewModel.CATEGORY_FILTER_ALL, getString(R.string.category_all),
             selected == TaskListViewModel.CATEGORY_FILTER_ALL)

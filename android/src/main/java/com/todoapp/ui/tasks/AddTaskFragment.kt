@@ -112,7 +112,7 @@ class AddTaskFragment : Fragment(), DatePickerDialog.OnDateSetListener {
                 viewModel.updateCategoryId(id)
                 renderCategoryChips(cats)
             }
-            group.addChip(chip)
+            group.addView(chip)
         }
         addChip(0L, getString(R.string.category_none))
         cats.forEach { addChip(it.id, it.name) }
