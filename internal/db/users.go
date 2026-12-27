@@ -208,7 +208,7 @@ func CreateUser(email, password, role string) (int64, error) {
 		return 0, err
 	}
 
-	return userID
+	return userID, nil
 }
 
 // UpdateUser 更新用户信息（同一事务内完成"读旧角色 → 检查 → 写"，避免竞态降级最后一个管理员）
