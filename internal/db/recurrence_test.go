@@ -231,7 +231,7 @@ func TestManualSortFiltering(t *testing.T) {
 		}
 	}
 
-	tasks, total, err := GetTasksFiltered(userID, 1, 20, "", "", "", "manual", "desc")
+	tasks, total, err := GetTasksFiltered(userID, 1, 20, "", "", "", "", "manual", "desc")
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestManualSortFiltering(t *testing.T) {
 	if _, err := DB.Exec("UPDATE tasks SET sort_order = 0 WHERE user_id = ?", userID); err != nil {
 		t.Fatalf("重置 sort_order 失败: %v", err)
 	}
-	tasks, _, err = GetTasksFiltered(userID, 1, 20, "", "", "", "manual", "desc")
+	tasks, _, err = GetTasksFiltered(userID, 1, 20, "", "", "", "", "manual", "desc")
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}

@@ -144,8 +144,23 @@ func InitDB(dataSourceName string) error {
             sort_order REAL DEFAULT 0,
             recurrence_type TEXT DEFAULT '',
             recurrence_series_id TEXT DEFAULT '',
+            category_id INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(user_id) REFERENCES users(id)
         );`,
+		// 用户自定义任务分类（工作/生活/其他…）：0 表示"未分类"（系统内置状态，非实体行）
+		`CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '',
+            sort_order REAL NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            UNIQUE(user_id, name),
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );`,
+		`CREATE INDEX IF NOT EXISTS idx_categories_user_id ON categories(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_user_category ON tasks(user_id, category_id);`,
 		`CREATE TABLE IF NOT EXISTS delta_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             local_id TEXT,
@@ -263,6 +278,7 @@ func InitDB(dataSourceName string) error {
 		{"tasks", "recurrence_series_id", "ALTER TABLE tasks ADD COLUMN recurrence_series_id TEXT DEFAULT ''"},
 		{"tasks", "change_seq", "ALTER TABLE tasks ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"},
 		{"sync_meta", "last_change_seq", "ALTER TABLE sync_meta ADD COLUMN last_change_seq INTEGER NOT NULL DEFAULT 0"},
+		{"tasks", "category_id", "ALTER TABLE tasks ADD COLUMN category_id INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(tx, c.table, c.column, c.alter); err != nil {
@@ -274,6 +290,9 @@ func InitDB(dataSourceName string) error {
 	}
 	if err := migrateV2(tx); err != nil {
 		return fmt.Errorf("迁移 v2: %w", err)
+	}
+	if err := migrateV3(tx); err != nil {
+		return fmt.Errorf("迁移 v3: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交数据库结构迁移: %w", err)
@@ -476,6 +495,31 @@ func dedupeChangeSeqs(tx *sql.Tx) error {
 	return nil
 }
 
+// migrateV3 一次性存量补装（user_version=3 门控，每个库文件仅执行一次）：
+// 为所有尚无分类的用户补装默认三分类。新库/新用户走建表语句与 CreateUser 种子，
+// 这里只负责升级前已存在的用户。一次性门控保证"用户主动删光分类"不会被重启复活
+func migrateV3(tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 3 {
+		return nil
+	}
+	now := time.Now().UTC()
+	for _, c := range DefaultCategories() {
+		if _, err := tx.Exec(
+			"INSERT OR IGNORE INTO categories (user_id, name, color, sort_order, created_at, updated_at) "+
+				"SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE NOT EXISTS (SELECT 1 FROM categories WHERE user_id = u.id)",
+			c.Name, c.Color, c.SortOrder, now, now,
+		); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec("PRAGMA user_version = 3")
+	return err
+}
+
 // CloseDB 关闭数据库连接（优雅停机时调用）
 func CloseDB() error {
 	if DB != nil {
@@ -516,6 +560,14 @@ func seedIfEmpty() error {
 	res, err := tx.Exec("INSERT INTO users (email, password_hash, role, created_at, updated_at) VALUES (?, ?, 'admin', ?, ?)", adminEmail, string(hash), now, now)
 	if err != nil {
 		return fmt.Errorf("创建初始管理员: %w", err)
+	}
+	// 初始管理员不经 db.CreateUser 漏斗，须在此补装默认分类（工作/生活/其他）
+	adminID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := SeedDefaultCategories(tx, int(adminID)); err != nil {
+		return err
 	}
 	if !production {
 		userID, err := res.LastInsertId()

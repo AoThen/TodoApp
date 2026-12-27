@@ -39,7 +39,7 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 
 	query := fmt.Sprintf(
 		// description/priority/due_at 允许为 NULL，用 COALESCE 归一为空串/默认值，避免 Scan 报错
-		"SELECT id, COALESCE(local_id,''), server_version, title, COALESCE(description,''), status, COALESCE(priority,'medium'), COALESCE(due_at,''), COALESCE(created_at,'') FROM tasks WHERE user_id = ? AND id IN (%s) AND is_deleted = 0",
+		"SELECT id, COALESCE(local_id,''), server_version, title, COALESCE(description,''), status, COALESCE(priority,'medium'), COALESCE(due_at,''), COALESCE(created_at,''), COALESCE(category_id,0) FROM tasks WHERE user_id = ? AND id IN (%s) AND is_deleted = 0",
 		strings.Join(placeholders, ","),
 	)
 
@@ -60,11 +60,12 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		priority      string
 		dueAt         string
 		createdAt     string
+		categoryID    int64
 	}
 	var tasksToProcess []taskData
 	for rows.Next() {
 		var t taskData
-		err := rows.Scan(&t.id, &t.localID, &t.serverVersion, &t.title, &t.description, &t.status, &t.priority, &t.dueAt, &t.createdAt)
+		err := rows.Scan(&t.id, &t.localID, &t.serverVersion, &t.title, &t.description, &t.status, &t.priority, &t.dueAt, &t.createdAt, &t.categoryID)
 		if err != nil {
 			return 0, err
 		}
@@ -100,8 +101,8 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 	for i, t := range tasksToProcess {
 		insertPlaceholders[i] = "(?, ?, ?, ?)"
 		taskMap := map[string]interface{}{
-			"id":             t.id,
-			"local_id":       t.localID,
+			"id":       t.id,
+			"local_id": t.localID,
 			// 软删已使任务行 server_version 自增；trash 记录"删除后版本"，与单删路径语义一致
 			"server_version": t.serverVersion + 1,
 			"title":          t.title,
@@ -110,6 +111,7 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 			"priority":       t.priority,
 			"due_at":         t.dueAt,
 			"created_at":     t.createdAt,
+			"category_id":    t.categoryID,
 		}
 		taskJSON, _ := json.Marshal(taskMap)
 		insertArgs = append(insertArgs, t.id, userID, string(taskJSON), now)

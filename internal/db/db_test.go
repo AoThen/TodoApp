@@ -192,7 +192,7 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 	}
 
 	// 标题+描述命中（2 字词短于 trigram 最小长度，自动退回 LIKE；FTS 可用时同样成立）
-	_, total, err := GetTasksFiltered(int(userID), 1, 20, "", "", "牛奶", "created_at", "desc")
+	_, total, err := GetTasksFiltered(int(userID), 1, 20, "", "", "", "牛奶", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 	}
 
 	// 标题命中
-	_, total, err = GetTasksFiltered(int(userID), 1, 20, "", "", "周报", "created_at", "desc")
+	_, total, err = GetTasksFiltered(int(userID), 1, 20, "", "", "", "周报", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 	}
 
 	// 无命中
-	_, total, err = GetTasksFiltered(int(userID), 1, 20, "", "", "不存在的关键词", "created_at", "desc")
+	_, total, err = GetTasksFiltered(int(userID), 1, 20, "", "", "", "不存在的关键词", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
@@ -219,14 +219,14 @@ func TestGetTasksFilteredSearch(t *testing.T) {
 	}
 
 	// 用户隔离：其他用户的同名任务不可见
-	_, total, err = GetTasksFiltered(int(otherID), 1, 20, "", "", "另一用户", "created_at", "desc")
+	_, total, err = GetTasksFiltered(int(otherID), 1, 20, "", "", "", "另一用户", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
 	if total != 1 {
 		t.Errorf("用户隔离搜索应命中 1 条, got %d", total)
 	}
-	_, total, err = GetTasksFiltered(int(otherID), 1, 20, "", "", "写周报", "created_at", "desc")
+	_, total, err = GetTasksFiltered(int(otherID), 1, 20, "", "", "", "写周报", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestGetTasksFilteredSearchWildcards(t *testing.T) {
 	}
 
 	// "%" 作为通配符时会命中全部任务；转义后仅命中含该字符的那条
-	_, total, err := GetTasksFiltered(userID, 1, 20, "", "", "%", "created_at", "desc")
+	_, total, err := GetTasksFiltered(userID, 1, 20, "", "", "", "%", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestGetTasksFilteredSearchWildcards(t *testing.T) {
 		t.Errorf("搜索 %% 应仅命中含该字符的 1 条, got %d", total)
 	}
 
-	_, total, err = GetTasksFiltered(userID, 1, 20, "", "", "_", "created_at", "desc")
+	_, total, err = GetTasksFiltered(userID, 1, 20, "", "", "", "_", "created_at", "desc")
 	if err != nil {
 		t.Fatalf("搜索失败: %v", err)
 	}

@@ -75,6 +75,23 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 		// 任务不存在、已恢复或归属不符：按不存在处理，避免对不存在的数据反复恢复
 		return sql.ErrNoRows
 	}
+	// 还原分类快照；若分类在回收站期间被其他设备删除，容错归"未分类"
+	restoredCategory := taskJSONInt64(taskData["category_id"])
+	if restoredCategory > 0 {
+		exists, err := CategoryExistsForUser(tx, userID, restoredCategory)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			restoredCategory = 0
+		}
+	}
+	if _, err := tx.Exec(
+		"UPDATE tasks SET category_id=? WHERE id=? AND user_id=?",
+		restoredCategory, taskID, userID,
+	); err != nil {
+		return err
+	}
 
 	// 5. 标记为已恢复
 	if _, err = tx.Exec("UPDATE deleted_tasks SET is_restorable=0 WHERE task_id=? AND user_id=?", taskID, userID); err != nil {
@@ -118,6 +135,20 @@ func taskJSONValue(v interface{}) string {
 		return fmt.Sprintf("%d", val)
 	default:
 		return ""
+	}
+}
+
+// taskJSONInt64 从interface安全地转换为int64（JSON 数值为 float64）
+func taskJSONInt64(v interface{}) int64 {
+	switch val := v.(type) {
+	case float64:
+		return int64(val)
+	case int64:
+		return val
+	case int:
+		return int64(val)
+	default:
+		return 0
 	}
 }
 

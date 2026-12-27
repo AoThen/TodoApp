@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -53,6 +54,7 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 		       status, COALESCE(priority,'medium'), is_deleted, updated_at, last_modified,
 		       COALESCE(due_at,''), COALESCE(created_at,''), COALESCE(completed_at,''),
 		       COALESCE(sort_order,0), COALESCE(recurrence_type,''), COALESCE(recurrence_series_id,''),
+		       COALESCE(category_id,0),
 		       change_seq
 		FROM tasks
 		WHERE user_id = ? AND change_seq > ?
@@ -75,10 +77,11 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 		var dueAt, createdAt, completedAt string
 		var sortOrder float64
 		var recurrenceType, recurrenceSeriesID string
+		var categoryID int64
 		var changeSeq int64
 		if err := rows.Scan(&id, &localID, &serverVersion, &title, &description, &status, &priority,
 			&isDeleted, &updatedAt, &lastModified, &dueAt, &createdAt, &completedAt,
-			&sortOrder, &recurrenceType, &recurrenceSeriesID, &changeSeq); err != nil {
+			&sortOrder, &recurrenceType, &recurrenceSeriesID, &categoryID, &changeSeq); err != nil {
 			return nil, 0, false, err
 		}
 		// ORDER BY change_seq ASC：逐行覆盖后 batchMaxSeq 即本批最大序列
@@ -100,6 +103,7 @@ func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]i
 			"sort_order":           sortOrder,
 			"recurrence_type":      recurrenceType,
 			"recurrence_series_id": recurrenceSeriesID,
+			"category_id":          categoryID,
 			"op":                   "update",
 		})
 	}
@@ -123,14 +127,15 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 
 	for {
 		query := `
-			SELECT id, local_id, server_version, title, description, status, priority,
-			       due_at, created_at, updated_at, completed_at, is_deleted, last_modified,
-			       sort_order, recurrence_type, recurrence_series_id
-			FROM tasks
-			WHERE user_id = ? AND is_deleted = 0
-			ORDER BY created_at DESC
-			LIMIT ? OFFSET ?
-		`
+				SELECT id, local_id, server_version, title, description, status, priority,
+				       due_at, created_at, updated_at, completed_at, is_deleted, last_modified,
+				       COALESCE(sort_order,0) sort_order, COALESCE(recurrence_type,'') recurrence_type,
+				       COALESCE(recurrence_series_id,'') recurrence_series_id, COALESCE(category_id,0) category_id
+				FROM tasks
+				WHERE user_id = ? AND is_deleted = 0
+				ORDER BY created_at DESC
+				LIMIT ? OFFSET ?
+			`
 		rows, err := DB.Query(query, userID, batchSize, offset)
 		if err != nil {
 			return err
@@ -153,8 +158,9 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 			var lastModified sql.NullString
 			var sortOrderVal sql.NullFloat64
 			var recurrenceType, recurrenceSeriesID sql.NullString
+			var categoryID int64
 			if err := rows.Scan(&id, &localID, &serverVersion, &title, &description, &status, &priority, &dueAt, &createdAt, &updatedAt, &completedAt, &isDeleted, &lastModified,
-				&sortOrderVal, &recurrenceType, &recurrenceSeriesID); err != nil {
+				&sortOrderVal, &recurrenceType, &recurrenceSeriesID, &categoryID); err != nil {
 				_ = rows.Close()
 				return err
 			}
@@ -185,6 +191,7 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 				}(),
 				"recurrence_type":      recurrenceType.String,
 				"recurrence_series_id": recurrenceSeriesID.String,
+				"category_id":          categoryID,
 			}
 			batch = append(batch, row)
 		}
@@ -215,7 +222,10 @@ func escapeLikePattern(s string) string {
 	s = strings.ReplaceAll(s, "_", "\\_")
 	return s
 }
-func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, sortBy, sortOrder string) ([]map[string]interface{}, int, error) {
+
+// GetTasksFiltered 分页过滤查询。category 取值：空/"all" = 全部；"0" = 未分类；
+// 数字 = 该分类；非数字 = 保证无命中（与非法 status/priority 过滤的空结果语义一致）
+func GetTasksFiltered(userID int, page, pageSize int, status, priority, category, search, sortBy, sortOrder string) ([]map[string]interface{}, int, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -234,6 +244,15 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 	if priority != "" {
 		whereClause += " AND priority = ?"
 		args = append(args, priority)
+	}
+	if category != "" && category != "all" {
+		if catID, err := strconv.Atoi(category); err == nil {
+			whereClause += " AND category_id = ?"
+			args = append(args, catID)
+		} else {
+			// 非数字分类值保证无命中（category_id >= 0），避免 SQLite 列亲和性的隐式类型转换陷阱
+			whereClause += " AND category_id = -1"
+		}
 	}
 	if search != "" {
 		// 优先走全文索引（构建时启用 sqlite_fts5）；不可用或查询过短时退回 LIKE。
@@ -284,7 +303,8 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 	query := fmt.Sprintf(`
 		SELECT id, local_id, server_version, title, description, status, priority,
 			due_at, created_at, updated_at, completed_at, is_deleted, last_modified,
-			sort_order, recurrence_type, recurrence_series_id
+			COALESCE(sort_order,0) sort_order, COALESCE(recurrence_type,'') recurrence_type,
+			COALESCE(recurrence_series_id,'') recurrence_series_id, COALESCE(category_id,0) category_id
 		FROM tasks
 		%s
 		ORDER BY %s
@@ -309,10 +329,11 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 		var lastModified sql.NullString
 		var sortOrderVal sql.NullFloat64
 		var recurrenceType, recurrenceSeriesID sql.NullString
+		var categoryID int64
 
 		if err := rows.Scan(&id, &localID, &serverVersion, &title, &description, &statusVal, &priorityVal,
 			&dueAt, &createdAt, &updatedAt, &completedAt, &isDeleted, &lastModified,
-			&sortOrderVal, &recurrenceType, &recurrenceSeriesID); err != nil {
+			&sortOrderVal, &recurrenceType, &recurrenceSeriesID, &categoryID); err != nil {
 			return nil, 0, err
 		}
 
@@ -343,6 +364,7 @@ func GetTasksFiltered(userID int, page, pageSize int, status, priority, search, 
 			}(),
 			"recurrence_type":      recurrenceType.String,
 			"recurrence_series_id": recurrenceSeriesID.String,
+			"category_id":          categoryID,
 		}
 		results = append(results, row)
 	}
@@ -363,16 +385,17 @@ func GetTaskByID(taskID int64, userID int) (map[string]interface{}, error) {
 	var lastModified sql.NullString
 	var sortOrderVal sql.NullFloat64
 	var recurrenceType, recurrenceSeriesID sql.NullString
+	var categoryID int64
 
 	err := DB.QueryRow(`
 		SELECT id, local_id, server_version, title, description, status, priority, 
 		       due_at, created_at, updated_at, completed_at, is_deleted, last_modified,
-		       sort_order, recurrence_type, recurrence_series_id
+		       sort_order, recurrence_type, recurrence_series_id, COALESCE(category_id,0)
 		FROM tasks 
 		WHERE id = ? AND user_id = ?
 	`, taskID, userID).Scan(&id, &localID, &serverVersion, &title, &description,
 		&status, &priority, &dueAt, &createdAt, &updatedAt, &completedAt, &isDeleted, &lastModified,
-		&sortOrderVal, &recurrenceType, &recurrenceSeriesID)
+		&sortOrderVal, &recurrenceType, &recurrenceSeriesID, &categoryID)
 
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -408,6 +431,7 @@ func GetTaskByID(taskID int64, userID int) (map[string]interface{}, error) {
 		}(),
 		"recurrence_type":      recurrenceType.String,
 		"recurrence_series_id": recurrenceSeriesID.String,
+		"category_id":          categoryID,
 	}, nil
 }
 
@@ -443,13 +467,16 @@ func CreateTask(userID int, localID, title string) (int64, error) {
 }
 
 // CreateTaskFull 创建带完整字段的新任务（REST 创建路径使用）
-// status/priority 为空时补默认值，dueAt 为空时写入 NULL
-func CreateTaskFull(userID int, localID, title, description, status, priority, dueAt string) (int64, error) {
+// status/priority 为空时补默认值，dueAt 为空时写入 NULL，categoryID 为 0 表示未分类
+func CreateTaskFull(userID int, localID, title, description, status, priority, dueAt string, categoryID int64) (int64, error) {
 	if status == "" {
 		status = "todo"
 	}
 	if priority == "" {
 		priority = "medium"
+	}
+	if categoryID < 0 {
+		categoryID = 0
 	}
 	now := time.Now().UTC()
 	var due interface{}
@@ -477,9 +504,9 @@ func CreateTaskFull(userID int, localID, title, description, status, priority, d
 		return 0, err
 	}
 	result, err := tx.Exec(`
-		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, change_seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
-	`, userID, localID, 1, title, description, status, priority, due, now, now, now, completedAt, seq)
+		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, category_id, change_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+	`, userID, localID, 1, title, description, status, priority, due, now, now, now, completedAt, categoryID, seq)
 	if err != nil {
 		return 0, err
 	}
@@ -534,6 +561,11 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 		if extra.RecurrenceSeriesID != nil {
 			query += "recurrence_series_id = ?, "
 			args = append(args, *extra.RecurrenceSeriesID)
+		}
+		if extra.Category != nil {
+			// 显式携带才更新（0 = 归未分类）；缺省保持原值
+			query += "category_id = ?, "
+			args = append(args, *extra.Category)
 		}
 	}
 
@@ -634,10 +666,11 @@ func DeleteTask(taskID int64, userID int) error {
 	// 写入回收站记录，供 30 秒内撤销恢复使用
 	var localID, title, description, status, priority, dueAt, createdAt string
 	var serverVersion int
+	var categoryID int64
 	err = tx.QueryRow(
-		"SELECT COALESCE(local_id,''), server_version, title, COALESCE(description,''), status, COALESCE(priority,'medium'), COALESCE(due_at,''), COALESCE(created_at,'') FROM tasks WHERE id = ?",
+		"SELECT COALESCE(local_id,''), server_version, title, COALESCE(description,''), status, COALESCE(priority,'medium'), COALESCE(due_at,''), COALESCE(created_at,''), COALESCE(category_id,0) FROM tasks WHERE id = ?",
 		taskID,
-	).Scan(&localID, &serverVersion, &title, &description, &status, &priority, &dueAt, &createdAt)
+	).Scan(&localID, &serverVersion, &title, &description, &status, &priority, &dueAt, &createdAt, &categoryID)
 	if err != nil {
 		return err
 	}
@@ -652,6 +685,7 @@ func DeleteTask(taskID int64, userID int) error {
 		"priority":       priority,
 		"due_at":         dueAt,
 		"created_at":     createdAt,
+		"category_id":    categoryID,
 	}
 	taskJSON, err := json.Marshal(taskMap)
 	if err != nil {

@@ -50,11 +50,11 @@ func TestCreateTaskFullDoneStampsCompletedAt(t *testing.T) {
 	setupTestDB(t)
 	userID := int(createTestUser(t, "comp-create@test.com", "user"))
 
-	doneID, err := CreateTaskFull(userID, "comp-done", "完成态", "", "done", "medium", "")
+	doneID, err := CreateTaskFull(userID, "comp-done", "完成态", "", "done", "medium", "", 0)
 	if err != nil {
 		t.Fatalf("创建任务失败: %v", err)
 	}
-	todoID, err := CreateTaskFull(userID, "comp-todo", "普通态", "", "todo", "medium", "")
+	todoID, err := CreateTaskFull(userID, "comp-todo", "普通态", "", "todo", "medium", "", 0)
 	if err != nil {
 		t.Fatalf("创建任务失败: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestUpdateTaskFullCompletedAtLifecycle(t *testing.T) {
 	setupTestDB(t)
 	userID := int(createTestUser(t, "comp-life@test.com", "user"))
 
-	taskID, err := CreateTaskFull(userID, "comp-life", "生命周期", "", "todo", "medium", "")
+	taskID, err := CreateTaskFull(userID, "comp-life", "生命周期", "", "todo", "medium", "", 0)
 	if err != nil {
 		t.Fatalf("创建任务失败: %v", err)
 	}

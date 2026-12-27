@@ -89,14 +89,28 @@ func BatchInsertTasks(userID int, tasks []map[string]interface{}) (insertedIDs [
 			completedAt = now.Format(time.RFC3339)
 		}
 
+		// 导入分类：handler 按"分类名匹配/自动创建"解析为 ID 后透传；缺失/未识别为 0（未分类）
+		var categoryID int64
+		switch v := taskData["category_id"].(type) {
+		case float64:
+			categoryID = int64(v)
+		case int64:
+			categoryID = v
+		case int:
+			categoryID = int64(v)
+		}
+		if categoryID < 0 {
+			categoryID = 0
+		}
+
 		importSeq, seqErr := AllocChangeSeq(tx, userID)
 		if seqErr != nil {
 			return nil, skipped, seqErr
 		}
 
 		result, execErr := tx.Exec(
-			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, completedAt, sortOrder, recurrenceType, recurrenceSeriesID, importSeq,
+			"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, category_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			userID, localID, 1, title, description, status, priority, dueAtArg, now, now, now, completedAt, sortOrder, recurrenceType, recurrenceSeriesID, categoryID, importSeq,
 		)
 		if execErr != nil {
 			// 单行失败(如 local_id 冲突)跳过并计数,不中断整批

@@ -15,19 +15,21 @@ type DBTX interface {
 
 // GetTaskForSync 获取任务用于同步检查（按 user_id 校验归属，防止越权访问他人任务）。
 // 返回 priority 供 update 合并时兜底：客户端 delta 可能不带 priority（如仅拖拽排序），
-// 服务端必须保持原值而不是重置为默认值；completedAt 供"完成时间服务端推导"取旧值。
-func GetTaskForSync(q DBTX, userID int, taskID int64) (int, string, string, string, string, bool, string, error) {
+// 服务端必须保持原值而不是重置为默认值；completedAt 供"完成时间服务端推导"取旧值；
+// categoryID 供 update 缺省保持原值（客户端全量快照一般携带，缺省/旧客户端保持服务端值）
+func GetTaskForSync(q DBTX, userID int, taskID int64) (int, string, string, string, string, int64, bool, string, error) {
 	var serverVersion int
 	var title, description, status, priority string
+	var categoryID int64
 	var isDeleted bool
 	var completedAt sql.NullString
 
 	err := q.QueryRow(
-		"SELECT server_version, title, description, status, COALESCE(priority,'medium'), is_deleted, COALESCE(completed_at,'') FROM tasks WHERE id = ? AND user_id = ?",
+		"SELECT server_version, title, description, status, COALESCE(priority,'medium'), COALESCE(category_id,0), is_deleted, COALESCE(completed_at,'') FROM tasks WHERE id = ? AND user_id = ?",
 		taskID, userID,
-	).Scan(&serverVersion, &title, &description, &status, &priority, &isDeleted, &completedAt)
+	).Scan(&serverVersion, &title, &description, &status, &priority, &categoryID, &isDeleted, &completedAt)
 
-	return serverVersion, title, description, status, priority, isDeleted, completedAt.String, err
+	return serverVersion, title, description, status, priority, categoryID, isDeleted, completedAt.String, err
 }
 
 // TaskExistsByLocalID 检查local_id是否存在（限定当前用户）
@@ -58,6 +60,8 @@ type TaskExtraFields struct {
 	SortOrder          *float64
 	RecurrenceType     *string
 	RecurrenceSeriesID *string
+	// Category 任务分类 ID（0 = 归未分类）；nil 表示本次不更新
+	Category *int64
 }
 
 // UpdateTaskWithVersion 更新任务并增加版本号（校验归属；q 传事务以纳入原子提交）
@@ -107,6 +111,10 @@ func UpdateTaskWithVersion(q DBTX, userID int, taskID int64, title, description,
 		if extra.RecurrenceSeriesID != nil {
 			query += ", recurrence_series_id=?"
 			args = append(args, *extra.RecurrenceSeriesID)
+		}
+		if extra.Category != nil {
+			query += ", category_id=?"
+			args = append(args, *extra.Category)
 		}
 	}
 	query += " WHERE id=? AND user_id=?"

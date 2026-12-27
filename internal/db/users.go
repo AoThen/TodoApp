@@ -182,15 +182,33 @@ func CreateUser(email, password, role string) (int64, error) {
 	}
 
 	now := time.Now().UTC()
-	result, err := DB.Exec(
+	tx, err := DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec(
 		"INSERT INTO users (email, password_hash, role, must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
 		email, string(hash), role, role == "admin", now, now,
 	)
 	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	// 新用户随创建装默认分类（工作/生活/其他）；与用户行同事务，失败不留下无分类用户
+	userID, err := result.LastInsertId()
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if err := SeedDefaultCategories(tx, int(userID)); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 
-	return result.LastInsertId()
+	return userID
 }
 
 // UpdateUser 更新用户信息（同一事务内完成"读旧角色 → 检查 → 写"，避免竞态降级最后一个管理员）

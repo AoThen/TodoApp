@@ -139,12 +139,14 @@ func MaterializeNextIfRecurring(userID int, taskID int64) error {
 // 逾期补生成规则：base = max(原到期日, 今天)，保证不生成已过期的新任务。
 func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 	var status, dueAt, completedAt, rule, series, title, description, priority string
+	var categoryID int64
 	err := tx.QueryRow(`
 		SELECT status, COALESCE(due_at,''), COALESCE(completed_at,''),
 		       COALESCE(recurrence_type,''), COALESCE(recurrence_series_id,''),
-		       COALESCE(title,''), COALESCE(description,''), COALESCE(priority,'medium')
+		       COALESCE(title,''), COALESCE(description,''), COALESCE(priority,'medium'),
+		       COALESCE(category_id,0)
 		FROM tasks WHERE id = ? AND user_id = ? AND is_deleted = 0
-	`, taskID, userID).Scan(&status, &dueAt, &completedAt, &rule, &series, &title, &description, &priority)
+	`, taskID, userID).Scan(&status, &dueAt, &completedAt, &rule, &series, &title, &description, &priority, &categoryID)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil
@@ -216,9 +218,9 @@ func MaterializeNextTx(tx *sql.Tx, userID int, taskID int64) error {
 	}
 	if _, err := tx.Exec(`
 		INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority,
-			due_at, is_deleted, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id, change_seq)
-		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)
-	`, userID, nextLocalID, title, description, priority, nextDue, now, now, now, rule, series, insertSeq); err != nil {
+			due_at, is_deleted, created_at, updated_at, last_modified, sort_order, recurrence_type, recurrence_series_id, category_id, change_seq)
+		VALUES (?, ?, 1, ?, ?, 'todo', ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?)
+	`, userID, nextLocalID, title, description, priority, nextDue, now, now, now, rule, series, categoryID, insertSeq); err != nil {
 		return err
 	}
 	return nil
