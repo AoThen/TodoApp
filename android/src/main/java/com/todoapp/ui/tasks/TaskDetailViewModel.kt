@@ -50,6 +50,22 @@ class TaskDetailViewModel @Inject constructor(
     private var currentStatus: String = "todo"
     private var currentPriority: String = "medium"
     private var currentRecurrenceType: String = ""
+    private var currentCategoryId: Long = 0
+
+    /** 当前身份的分类缓存（驱动编辑弹层的分类 chip；游客态含预置三分类） */
+    private val _categoryOptions = MutableStateFlow<List<com.todoapp.data.local.Category>>(emptyList())
+    val categoryOptions: StateFlow<List<com.todoapp.data.local.Category>> = _categoryOptions.asStateFlow()
+
+    fun loadCategories() {
+        viewModelScope.launch {
+            _categoryOptions.value = taskRepository.getCategoriesForCurrent()
+        }
+    }
+
+    fun updateCategoryId(id: Long) {
+        currentCategoryId = id
+        checkUnsavedChanges()
+    }
 
     fun loadTask(taskId: String, context: android.content.Context) {
         viewModelScope.launch {
@@ -64,8 +80,10 @@ class TaskDetailViewModel @Inject constructor(
                     currentStatus = task.status
                     currentPriority = task.priority
                     currentRecurrenceType = task.recurrenceType
+                    currentCategoryId = task.categoryId
                     hasUnsavedChanges = false
                     validateForm(currentTitle, currentDescription, currentDueDate, context)
+                    loadCategories()
                     _uiState.value = TaskDetailState.Success(task)
                 }
                 .onError { e ->
@@ -136,7 +154,8 @@ class TaskDetailViewModel @Inject constructor(
             currentDueDate != task.dueAt?.substringBefore("T")?.takeIf { it.isNotBlank() } ?: "" ||
             currentStatus != task.status ||
             currentPriority != task.priority ||
-            currentRecurrenceType != task.recurrenceType
+            currentRecurrenceType != task.recurrenceType ||
+            currentCategoryId != task.categoryId
         } ?: false
     }
 
@@ -160,6 +179,7 @@ class TaskDetailViewModel @Inject constructor(
                 priority = currentPriority,
                 // 输入框为空表示用户清除了截止日期，应置 null 而不是保留旧值
                 dueAt = if (currentDueDate.isNotBlank()) "${currentDueDate}T00:00:00Z" else null,
+                categoryId = currentCategoryId,
                 updatedAt = DateTimeUtils.getCurrentTimestamp(),
                 serverVersion = task.serverVersion + 1,
                 lastModified = DateTimeUtils.getCurrentTimestamp(),
@@ -213,6 +233,7 @@ class TaskDetailViewModel @Inject constructor(
             currentStatus = task.status
             currentPriority = task.priority
             currentRecurrenceType = task.recurrenceType
+            currentCategoryId = task.categoryId
             hasUnsavedChanges = false
             _formState.value = TaskFormState(titleError = null, descriptionError = null, isFormValid = true)
         }
@@ -225,7 +246,8 @@ class TaskDetailViewModel @Inject constructor(
             "due_date" to currentDueDate,
             "status" to currentStatus,
             "priority" to currentPriority,
-            "recurrence_type" to currentRecurrenceType
+            "recurrence_type" to currentRecurrenceType,
+            "category_id" to currentCategoryId.toString()
         )
     }
 

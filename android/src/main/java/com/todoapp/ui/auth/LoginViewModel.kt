@@ -95,6 +95,11 @@ class LoginViewModel @Inject constructor(
                     AppConfig.setGuestMode(context, false)
                 }
 
+                // 分类缓存：每次登录刷新服务端分类全量缓存；
+                // 游客并入时顺带把游客任务的分类按名称映射到服务端分类（未命中归"未分类"）。
+                // fail-soft：失败不阻断登录（DeltaSyncWorker 下一轮会再刷）
+                taskRepository.onLoginCategories(JwtUtils.parseUserId(loginResponse.accessToken))
+
                 issuedMustChange = loginResponse.mustChangePassword
                 loginResponse.accessToken
             }

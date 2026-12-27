@@ -37,7 +37,31 @@ data class Task(
     // 循环规则："" / daily / weekly / monthly / weekdays（与服务端约定）
     val recurrenceType: String = "",
     // 循环系列 ID：同一系列任务共享，服务端据此生成下一次 occurrence
-    val recurrenceSeriesId: String = ""
+    val recurrenceSeriesId: String = "",
+    // 任务分类 ID（服务端 categories.id）：0 = 未分类；已删除的分类客户端渲染时兜底为未分类
+    val categoryId: Long = 0
+)
+
+/** 用户自定义分类本地缓存（服务端 /categories 全量刷新；在线管理 + 离线沿用） */
+@Entity(
+    tableName = "categories",
+    indices = [
+        Index(value = ["userId"]),
+        Index(value = ["userId", "name"], unique = true)
+    ]
+)
+data class Category(
+    // 服务端分类 ID（非自增：与同步协议一致；"未分类"是系统状态而非实体行，0 不入库）。
+    // 主键为 (id, userId) 复合：游客与登录账号、多账号切换的缓存互不冲突
+    @PrimaryKey
+    val id: Long,
+    @PrimaryKey
+    val userId: String,
+    val name: String,
+    val color: String = "",
+    val sortOrder: Double = 0.0,
+    val createdAt: String = "",
+    val updatedAt: String = ""
 )
 
 @Entity(tableName = "delta_queue")
@@ -131,6 +155,36 @@ interface TaskDao {
     /** 游客任务并入登录账号：按用户标识批量迁移归属，返回迁移条数 */
     @Query("UPDATE tasks SET userId = :newUserId WHERE userId = :guestUserId")
     suspend fun migrateTasksUserId(guestUserId: String, newUserId: String): Int
+
+    /** 游客分类映射：把指定任务的分类 ID 换成服务端分类 ID（按名匹配结果；未命中传 0 归未分类） */
+    @Query("UPDATE tasks SET categoryId = :to WHERE userId = :userId AND categoryId = :from AND isDeleted = 0")
+    suspend fun mapCategoryId(userId: String, from: Long, to: Long): Int
+
+    /** 删除分类后本地任务即时归"未分类"（与服务端 DeleteCategory 归零语义一致） */
+    @Query("UPDATE tasks SET categoryId = 0 WHERE userId = :userId AND categoryId = :categoryId AND isDeleted = 0")
+    suspend fun zeroCategoryTasks(userId: String, categoryId: Long): Int
+}
+
+/** 分类缓存 DAO：服务端全量回写 + 按账号隔离查询（管理操作成功后即时更新本地） */
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM categories WHERE userId = :userId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getCategories(userId: String): List<Category>
+
+    @Query("DELETE FROM categories WHERE userId = :userId")
+    suspend fun deleteAllByUser(userId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(categories: List<Category>)
+
+    @Query("UPDATE categories SET name = :name, updatedAt = :updatedAt WHERE id = :id AND userId = :userId")
+    suspend fun rename(id: Long, userId: String, name: String, updatedAt: String): Int
+
+    @Query("DELETE FROM categories WHERE id = :id AND userId = :userId")
+    suspend fun delete(id: Long, userId: String): Int
+
+    @Query("SELECT COUNT(*) FROM categories WHERE userId = :userId")
+    suspend fun countByUser(userId: String): Int
 }
 
 @Dao
@@ -238,8 +292,8 @@ interface NotificationDao {
 }
 
 @Database(
-    entities = [Task::class, DeltaChange::class, SyncMeta::class, Conflict::class, Notification::class],
-    version = 8,
+    entities = [Task::class, DeltaChange::class, SyncMeta::class, Conflict::class, Notification::class, Category::class],
+    version = 9,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -248,6 +302,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun syncMetaDao(): SyncMetaDao
     abstract fun conflictDao(): ConflictDao
     abstract fun notificationDao(): NotificationDao
+    abstract fun categoryDao(): CategoryDao
 
     companion object {
         private const val DATABASE_NAME = "todoapp.db"
@@ -259,6 +314,7 @@ abstract class AppDatabase : RoomDatabase() {
         private const val VERSION_6 = 6
         private const val VERSION_7 = 7
         private const val VERSION_8 = 8
+        private const val VERSION_9 = 9
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -381,6 +437,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Version 8 to 9: 任务分类（用户自定义，服务端 /categories 全量刷新本地缓存）。
+         * tasks 加 categoryId 列（0 = 未分类）；新建 categories 缓存表。
+         * 均为简单加列/建表，minSdk 26 的 ALTER TABLE ADD COLUMN 可直接支持。
+         */
+        private val MIGRATION_8_9 = object : Migration(VERSION_8, VERSION_9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN categoryId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `categories` (
+                        `id` INTEGER NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `color` TEXT NOT NULL DEFAULT '',
+                        `sortOrder` REAL NOT NULL DEFAULT 0,
+                        `createdAt` TEXT NOT NULL DEFAULT '',
+                        `updatedAt` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`, `userId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_userId ON categories(userId)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_categories_userId_name " +
+                        "ON categories(userId, name)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -388,12 +474,12 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(
-                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                        MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
-                    )
-                    .build()
-                    .also { INSTANCE = it }
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+                )
+                .build()
+                .also { INSTANCE = it }
             }
         }
 
@@ -403,11 +489,11 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java
             )
-                .addMigrations(
-                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
-                )
-                .build()
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+            )
+            .build()
         }
     }
 }

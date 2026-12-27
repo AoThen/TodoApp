@@ -48,6 +48,11 @@ object SyncPayloadConverter {
             firstOf(obj, "recurrenceSeriesId", "recurrence_series_id")?.let {
                 result["recurrence_series_id"] = it.asString
             }
+            // 任务分类 ID（0 = 未分类）：Task 实体总是携带（Gson 序列化 Long 默认值 0），
+            // 显式透传；服务端对"已删除/越权分类"容错落回 0，不会拒绝整条 delta
+            firstOf(obj, "categoryId", "category_id")?.let {
+                result["category_id"] = it.asLong
+            }
             result
         } catch (e: Exception) {
             emptyMap()

@@ -48,6 +48,7 @@ class AddTaskFragment : Fragment(), DatePickerDialog.OnDateSetListener {
         setupObservers()
         setupClickListeners()
         setupFormValidation()
+        viewModel.loadCategories()
     }
 
     private fun setupObservers() {
@@ -84,6 +85,37 @@ class AddTaskFragment : Fragment(), DatePickerDialog.OnDateSetListener {
                 }
             }
         }
+
+        // 分类 chip 随缓存动态重建（游客态含预置三分类；默认"未分类"）
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.categoryOptions.collect { cats ->
+                    renderCategoryChips(cats)
+                }
+            }
+        }
+    }
+
+    private var selectedCategoryId: Long = 0
+
+    /** 动态分类 chip：固定"未分类" + 缓存分类；选中写回 viewModel */
+    private fun renderCategoryChips(cats: List<com.todoapp.data.local.Category>) {
+        val group = binding.chipGroupCategory
+        group.removeAllViews()
+        fun addChip(id: Long, label: String) {
+            val chip = com.google.android.material.chip.Chip(requireContext())
+            chip.text = label
+            chip.isCheckable = true
+            chip.isChecked = selectedCategoryId == id
+            chip.setOnClickListener {
+                selectedCategoryId = id
+                viewModel.updateCategoryId(id)
+                renderCategoryChips(cats)
+            }
+            group.addChip(chip)
+        }
+        addChip(0L, getString(R.string.category_none))
+        cats.forEach { addChip(it.id, it.name) }
     }
 
     private fun setupClickListeners() {
@@ -238,6 +270,7 @@ class AddTaskFragment : Fragment(), DatePickerDialog.OnDateSetListener {
         binding.tilDescription.isEnabled = false
         binding.chipGroupStatus.isEnabled = false
         binding.chipGroupPriority.isEnabled = false
+        binding.chipGroupCategory.isEnabled = false
         binding.tilDueDate.isEnabled = false
         binding.btnCancel.isEnabled = false
         binding.btnCreate.isEnabled = false
@@ -249,6 +282,7 @@ class AddTaskFragment : Fragment(), DatePickerDialog.OnDateSetListener {
         binding.tilDescription.isEnabled = true
         binding.chipGroupStatus.isEnabled = true
         binding.chipGroupPriority.isEnabled = true
+        binding.chipGroupCategory.isEnabled = true
         binding.tilDueDate.isEnabled = true
         binding.btnCancel.isEnabled = true
     }

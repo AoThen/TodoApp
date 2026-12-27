@@ -2,6 +2,7 @@ package com.todoapp.di
 
 import android.content.Context
 import com.todoapp.data.local.AppDatabase
+import com.todoapp.data.local.CategoryDao
 import com.todoapp.data.local.ConflictDao
 import com.todoapp.data.local.DeltaQueueDao
 import com.todoapp.data.local.NotificationDao
@@ -53,5 +54,11 @@ object DatabaseModule {
     @Singleton
     fun provideNotificationDao(database: AppDatabase): NotificationDao {
         return database.notificationDao()
+    }
+
+    @Provides
+    @Singleton
+    fun provideCategoryDao(database: AppDatabase): CategoryDao {
+        return database.categoryDao()
     }
 }

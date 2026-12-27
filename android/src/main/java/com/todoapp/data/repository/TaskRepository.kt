@@ -2,6 +2,8 @@ package com.todoapp.data.repository
 
 import android.content.Context
 import com.todoapp.config.AppConfig
+import com.todoapp.data.local.Category
+import com.todoapp.data.local.CategoryDao
 import com.todoapp.data.local.DeltaChange
 import com.todoapp.data.local.DeltaQueueDao
 import com.todoapp.data.local.SyncMeta
@@ -21,6 +23,7 @@ class TaskRepository(
     private val taskDao: TaskDao,
     private val deltaQueueDao: DeltaQueueDao,
     private val syncMetaDao: SyncMetaDao,
+    private val categoryDao: CategoryDao,
     private val context: Context
 ) {
 
@@ -172,6 +175,8 @@ class TaskRepository(
                 sortOrder = server.sortOrder ?: 0.0,
                 recurrenceType = server.recurrenceType ?: "",
                 recurrenceSeriesId = server.recurrenceSeriesId ?: "",
+                // 分类：服务端 0 = 已归"未分类"（删除分类批量修正）；null = 旧服务端未下发（保留本地）
+                categoryId = server.categoryId ?: task.categoryId,
                 updatedAt = server.updatedAt ?: now,
                 lastModified = server.updatedAt ?: now
             )
@@ -197,7 +202,8 @@ class TaskRepository(
         description: String = "",
         status: String = "todo",
         priority: String = "medium",
-        dueAt: String? = null
+        dueAt: String? = null,
+        categoryId: Long = 0
     ): Result<Task> {
         return Result.runCatching {
             val timestamp = DateTimeUtils.getCurrentTimestamp()
@@ -212,6 +218,7 @@ class TaskRepository(
                 status = status,
                 priority = priority,
                 dueAt = dueAt,
+                categoryId = categoryId,
                 createdAt = timestamp,
                 updatedAt = timestamp,
                 lastModified = timestamp
@@ -260,6 +267,82 @@ class TaskRepository(
         return Result.runCatching {
             taskDao.migrateTasksUserId(AppConfig.GUEST_USER_ID, newUserId)
         }
+    }
+
+    /**
+     * 游客分类预置：游客模式离线可用默认三分类给任务打标（管理入口隐藏）。
+     * 幂等：该账号已有分类缓存时不重复写入。
+     */
+    suspend fun ensureGuestCategories() {
+        if (categoryDao.countByUser(AppConfig.GUEST_USER_ID) > 0) return
+        val now = DateTimeUtils.getCurrentTimestamp()
+        categoryDao.insertAll(
+            listOf(
+                Category(1L, AppConfig.GUEST_USER_ID, "工作", "#3b82f6", 0.0, now, now),
+                Category(2L, AppConfig.GUEST_USER_ID, "生活", "#10b981", 1.0, now, now),
+                Category(3L, AppConfig.GUEST_USER_ID, "其他", "#f59e0b", 2.0, now, now)
+            )
+        )
+    }
+
+    /** 按账号读分类缓存（游客态读预置三分类，登录态读服务端回写的全量缓存） */
+    suspend fun getCategories(userId: String): List<Category> {
+        return categoryDao.getCategories(userId)
+    }
+
+    /**
+     * 登录后把游客任务的分类按名称映射到服务端分类（migrateGuestTasks 之后调用）：
+     * 命中服务端同名分类用其 ID；未命中归 0（未分类）。服务端分类缓存须已刷新。
+     */
+    suspend fun mapGuestTaskCategories(newUserId: String) {
+        val guestCats = categoryDao.getCategories(AppConfig.GUEST_USER_ID)
+        if (guestCats.isEmpty()) return
+        val serverByName = categoryDao.getCategories(newUserId).associateBy { it.name }
+        for (guest in guestCats) {
+            taskDao.mapCategoryId(newUserId, guest.id, serverByName[guest.name]?.id ?: 0L)
+        }
+    }
+
+    /** 分类管理操作（增/改/删）成功后即时更新本地缓存，不等下一轮同步全量刷新 */
+    suspend fun refreshLocalCategories(userId: String, list: List<Category>) {
+        categoryDao.deleteAllByUser(userId)
+        if (list.isNotEmpty()) categoryDao.insertAll(list)
+    }
+
+    /**
+     * 登录钩子（migrateGuestTasks 之后调用）：刷新登录账号的服务端分类缓存，
+     * 并把游客任务的分类按名称映射到服务端分类（未命中归"未分类"）。
+     * 接口失败返回 Error，调用方 fail-soft 不阻断登录
+     */
+    suspend fun onLoginCategories(userId: String): Result<Unit> {
+        return Result.runCatching {
+            val response = RetrofitClient.getApiService(context).getCategories()
+            check(response.isSuccessful) { "分类列表拉取失败: HTTP ${response.code()}" }
+            val now = DateTimeUtils.getCurrentTimestamp()
+            val list = (response.body() ?: emptyList()).map {
+                Category(it.id, userId, it.name, it.color ?: "", it.sortOrder ?: 0.0, now, now)
+            }
+            refreshLocalCategories(userId, list)
+            mapGuestTaskCategories(userId)
+        }
+    }
+
+    /** 当前身份可见的分类缓存：游客态确保预置三分类可用（离线可打标），登录态读服务端回写缓存 */
+    suspend fun getCategoriesForCurrent(): List<Category> {
+        val userId = getCurrentUserId()
+        if (userId == AppConfig.GUEST_USER_ID) {
+            ensureGuestCategories()
+        }
+        return getCategories(userId)
+    }
+
+    /** 当前用户 ID（管理操作归属；游客态返回 GUEST_USER_ID） */
+    fun currentUserId(): String = getCurrentUserId()
+
+    /** 删除分类后本地任务即时归"未分类"（与服务端归零一致，不等下轮同步） */
+    suspend fun zeroTaskCategoryId(userId: String, categoryId: Long) {
+        if (categoryId <= 0) return
+        taskDao.zeroCategoryTasks(userId, categoryId)
     }
 
     suspend fun getSyncMeta(userId: String): Result<SyncMeta?> {

@@ -59,6 +59,7 @@ class TaskListFragment : Fragment() {
         setupRecyclerView()
         setupClickListeners()
         setupSearch()
+        setupCategoryRow()
         setupObservers()
 
         // 进入主页面即确保周期同步已调度（KEEP 策略下重复调用无副作用）；
@@ -74,6 +75,11 @@ class TaskListFragment : Fragment() {
         super.onResume()
         // 每次回到任务列表刷新冲突横幅（解决冲突返回后需更新计数）
         refreshConflictBanner()
+        // 登录态变化（本 Fragment 不重建时登录后）刷新管理入口可见性
+        binding.btnCategoryManage.visibility =
+            if (AppConfig.isGuestMode(requireContext())) View.GONE else View.VISIBLE
+        // 分类缓存刷新（登录/同步/游客态变化后 chip 行与徽章保持最新）
+        viewModel.loadCategories()
     }
 
     /** 冲突横幅：有未解决冲突时显示，点击进入冲突解决页 */
@@ -279,6 +285,48 @@ class TaskListFragment : Fragment() {
                 viewModel.setSearchQuery(s?.toString() ?: "")
             }
         })
+    }
+
+    /** 分类过滤行：单行横滚 chip（全部/未分类/自定义分类）+ 行尾管理入口（仅登录态） */
+    private fun setupCategoryRow() {
+        val guest = AppConfig.isGuestMode(requireContext())
+        binding.btnCategoryManage.visibility = if (guest) View.GONE else View.VISIBLE
+        binding.btnCategoryManage.setOnClickListener {
+            CategoryManageBottomSheet().show(childFragmentManager, CategoryManageBottomSheet.TAG)
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                kotlinx.coroutines.flow.combine(
+                    viewModel.categories, viewModel.categoryFilter
+                ) { cats, filter -> cats to filter }.collect { (cats, filter) ->
+                    taskAdapter.setCategoryMap(cats)
+                    renderCategoryChips(cats, filter)
+                }
+            }
+        }
+    }
+
+    /** 动态构建分类 chip（缓存数量不定）：选中态由过滤值驱动，点击写回 VM 后重渲染 */
+    private fun renderCategoryChips(cats: List<com.todoapp.data.local.Category>, selected: Long) {
+        val group = binding.chipGroupCategory
+        group.removeAllViews()
+        fun addChip(key: Long, label: String, checked: Boolean) {
+            val chip = com.google.android.material.chip.Chip(requireContext())
+            chip.text = label
+            chip.isCheckable = true
+            chip.isChecked = checked
+            chip.setOnClickListener {
+                viewModel.setCategoryFilter(
+                    if (key == 0L) TaskListViewModel.CATEGORY_FILTER_NONE else key
+                )
+            }
+            group.addChip(chip)
+        }
+        addChip(TaskListViewModel.CATEGORY_FILTER_ALL, getString(R.string.category_all),
+            selected == TaskListViewModel.CATEGORY_FILTER_ALL)
+        addChip(0L, getString(R.string.category_none),
+            selected == TaskListViewModel.CATEGORY_FILTER_NONE)
+        cats.forEach { addChip(it.id, it.name, selected == it.id) }
     }
 
     /** 问候区：时段问候 + 登录邮箱前缀 + 未完成任务数（原型 .greet） */

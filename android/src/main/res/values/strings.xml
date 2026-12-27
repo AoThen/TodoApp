@@ -215,6 +215,28 @@
     <string name="sort_updated_at">按更新时间</string>
     <string name="sort_priority">按优先级</string>
 
+    <!-- 任务分类 -->
+    <string name="category_all">全部</string>
+    <string name="category_none">未分类</string>
+    <string name="category_manage">管理分类</string>
+    <string name="category_label">分类</string>
+    <string name="category_add_hint">新分类名称</string>
+    <string name="category_add">添加</string>
+    <string name="category_rename">重命名</string>
+    <string name="category_delete">删除</string>
+    <string name="category_delete_confirm_message">删除后，该分类下的任务将归入「未分类」。</string>
+    <string name="category_delete_title">删除分类「%1$s」？</string>
+    <string name="category_save">保存</string>
+    <string name="category_manage_hint">在线管理；变更同步到所有设备，删除分类时其任务归入「未分类」</string>
+    <string name="category_tasks_count">%d 个任务</string>
+    <string name="cd_category_color">分类颜色</string>
+    <string name="cd_category_delete">删除分类</string>
+    <string name="cd_category_rename">重命名分类</string>
+    <string name="category_add_error">添加失败</string>
+    <string name="category_rename_error">重命名失败</string>
+    <string name="category_delete_error">删除失败</string>
+    <string name="category_offline_disabled">在线后才能管理分类</string>
+
     <!-- 循环任务 -->
     <string name="label_recurrence">循环</string>
     <string name="recurrence_none">不重复</string>

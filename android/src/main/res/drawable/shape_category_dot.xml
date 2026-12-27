@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分类色点：圆形底色，运行时按分类色着色（backgroundTint） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/brand_primary" />
+    <size
+        android:width="10dp"
+        android:height="10dp" />
+</shape>

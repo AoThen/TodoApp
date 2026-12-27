@@ -42,6 +42,7 @@ class AddTaskViewModelTest {
     fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         taskRepository = mockk()
+        coEvery { taskRepository.getCategoriesForCurrent() } returns emptyList()
         context = mockk(relaxed = true) {
             every { getString(any<Int>()) } returns "校验提示"
         }
@@ -209,5 +210,28 @@ class AddTaskViewModelTest {
         assertEquals("", viewModel.getCurrentFormValues()["title"])
         assertEquals("todo", viewModel.getCurrentFormValues()["status"])
         assertEquals("medium", viewModel.getCurrentFormValues()["priority"])
+    }
+
+    @Test
+    fun `createTask 携带所选分类并随重置清零`() {
+        coEvery {
+            taskRepository.createTask(any(), any(), any(), any(), any(), any())
+        } returns Result.Success(task)
+
+        viewModel.validateTitle("带分类任务", context)
+        viewModel.updateCategoryId(5)
+        viewModel.createTask(context)
+
+        val categoryIdSlot = slot<Long>()
+        coVerify {
+            taskRepository.createTask(
+                any(), any(), any(), any(), any(), capture(categoryIdSlot)
+            )
+        }
+        assertEquals(5L, categoryIdSlot.captured)
+
+        // 重置后回到未分类
+        viewModel.resetForm()
+        assertEquals("0", viewModel.getCurrentFormValues()["category_id"])
     }
 }

@@ -60,6 +60,7 @@ class TaskDetailViewModelTest {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         taskDao = mockk()
         taskRepository = mockk()
+        coEvery { taskRepository.getCategoriesForCurrent() } returns emptyList()
         context = mockk(relaxed = true) {
             every { getString(R.string.task_not_found) } returns "任务不存在"
             every { getString(R.string.task_load_failed, any()) } returns "加载失败"
@@ -296,5 +297,30 @@ class TaskDetailViewModelTest {
         assertEquals("2026-11-25", values["due_date"])
         assertEquals("todo", values["status"])
         assertEquals("medium", values["priority"])
+        assertEquals("0", values["category_id"])
+    }
+
+    @Test
+    fun `updateCategoryId 写入保存载荷并标记未保存`() {
+        coEvery { taskRepository.getTaskByLocalId("local-1") } returns Result.Success(task)
+        coEvery { taskRepository.updateTask(any()) } returns Result.Success(Unit)
+        viewModel.loadTask("local-1", context)
+        assertFalse(viewModel.hasUnsavedChanges)
+
+        viewModel.updateCategoryId(7)
+        assertTrue(viewModel.hasUnsavedChanges)
+        assertEquals("7", viewModel.getCurrentFormValues()["category_id"])
+
+        viewModel.updateTask(context)
+        val saved = slot<Task>()
+        coVerify { taskRepository.updateTask(capture(saved)) }
+        assertEquals(7L, saved.captured.categoryId)
+
+        // 撤销恢复上次保存值（保存已把 originalTask 替换为 categoryId=7 的副本）
+        viewModel.updateCategoryId(9)
+        assertTrue(viewModel.hasUnsavedChanges)
+        viewModel.revertChanges()
+        assertEquals("7", viewModel.getCurrentFormValues()["category_id"])
+        assertFalse(viewModel.hasUnsavedChanges)
     }
 }

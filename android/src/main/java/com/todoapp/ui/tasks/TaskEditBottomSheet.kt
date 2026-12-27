@@ -40,6 +40,9 @@ class TaskEditBottomSheet : BottomSheetDialogFragment(), DatePickerDialog.OnDate
     // 删除成功后 uiState 同样走 Success，用该标记区分提示文案
     private var isDeleting = false
 
+    // 当前选中的分类（0 = 未分类）；chip 组随分类缓存动态重建
+    private var selectedCategoryId: Long = 0
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -108,6 +111,15 @@ class TaskEditBottomSheet : BottomSheetDialogFragment(), DatePickerDialog.OnDate
             }
         }
 
+        // 分类 chip 随缓存动态重建（游客态/登录态、分类增删改后均刷新）
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.categoryOptions.collect { cats ->
+                    renderCategoryChips(cats)
+                }
+            }
+        }
+
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.uiState.collect { state ->
@@ -149,6 +161,29 @@ class TaskEditBottomSheet : BottomSheetDialogFragment(), DatePickerDialog.OnDate
         selectStatus(task.status)
         selectPriority(task.priority)
         selectRecurrence(task.recurrenceType)
+        selectedCategoryId = task.categoryId
+        // 缓存尚未加载完成时由 categoryOptions 收集器触发重建；这里同步一次保证首帧选中态
+        renderCategoryChips(viewModel.categoryOptions.value)
+    }
+
+    /** 动态分类 chip：固定"未分类" + 缓存分类；选中态回填 viewModel */
+    private fun renderCategoryChips(cats: List<com.todoapp.data.local.Category>) {
+        val group = binding.chipGroupCategory
+        group.removeAllViews()
+        fun addChip(id: Long, label: String) {
+            val chip = com.google.android.material.chip.Chip(requireContext())
+            chip.text = label
+            chip.isCheckable = true
+            chip.isChecked = selectedCategoryId == id
+            chip.setOnClickListener {
+                selectedCategoryId = id
+                viewModel.updateCategoryId(id)
+                renderCategoryChips(cats)
+            }
+            group.addChip(chip)
+        }
+        addChip(0L, getString(R.string.category_none))
+        cats.forEach { addChip(it.id, it.name) }
     }
 
     private fun selectStatus(status: String) {

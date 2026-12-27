@@ -752,3 +752,95 @@ class DeltaSyncWorkerTest {
         coVerify(exactly = 1) { mockApi.sync(match { it.changes.isEmpty() && it.lastCursor == 0L }) }
     }
 }
+
+    // ---- 任务分类（category_id）回写 ----
+
+    private fun makeTaskWithServer(localId: String, serverId: Long, title: String, categoryId: Long = 0): Task {
+        val now = "2026-11-20T00:00:00Z"
+        return Task(
+            localId = localId,
+            serverId = serverId,
+            userId = "42",
+            serverVersion = 2,
+            title = title,
+            createdAt = now,
+            updatedAt = now,
+            lastModified = now,
+            categoryId = categoryId
+        )
+    }
+
+    @Test
+    fun serverChange_carriesCategoryId_writtenBackToExistingAndNewTasks() {
+        val existing = makeTaskWithServer("local-x", 300, "本地已有", categoryId = 0)
+        seedTask(existing)
+        val change = ServerChange(
+            id = 300,
+            serverVersion = 4,
+            title = "服务端标题",
+            updatedAt = "2026-11-21T00:00:00Z",
+            categoryId = 7L
+        )
+        val newChange = ServerChange(
+            id = 301,
+            serverVersion = 1,
+            title = "他端新建",
+            updatedAt = "2026-11-21T00:00:00Z",
+            categoryId = 8L
+        )
+        stubSync(Response.success(syncResponse(serverChanges = listOf(change, newChange))))
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+
+        assertEquals(7L, taskByServerId(300)!!.categoryId)
+        assertEquals(8L, taskByServerId(301)!!.categoryId)
+    }
+
+    @Test
+    fun serverChange_zeroCategoryId_overwritesStaleLocalCategory() {
+        // 他端删除分类批量归零：本地任务仍挂着旧分类 ID，收到 0 必须覆盖（悬空分类兜底）
+        val task = makeTaskWithServer("local-c", 302, "挂旧分类", categoryId = 55)
+        seedTask(task)
+        val change = ServerChange(
+            id = 302,
+            serverVersion = 6,
+            updatedAt = "2026-11-22T00:00:00Z",
+            categoryId = 0L
+        )
+        stubSync(Response.success(syncResponse(serverChanges = listOf(change))))
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+        assertEquals(0L, taskByServerId(302)!!.categoryId)
+    }
+
+    @Test
+    fun refreshCategories_success_replacesLocalCache() {
+        val api = com.todoapp.data.remote.CategoryResponse(
+            id = 4,
+            name = "健身",
+            color = "#8b5cf6",
+            sortOrder = 3.0
+        )
+        coEvery { mockApi.getCategories() } returns
+            retrofit2.Response.success(listOf(api))
+        seedTask(makeTaskWithServer("local-r", 303, "任务"))
+        stubSync(Response.success(syncResponse()))
+
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+
+        val cats = runBlocking { testDb.categoryDao().getCategories("42") }
+        assertEquals(1, cats.size)
+        assertEquals("健身", cats[0].name)
+        assertEquals("#8b5cf6", cats[0].color)
+    }
+
+    @Test
+    fun refreshCategories_failure_isFailSoftAndTaskSyncProceeds() {
+        coEvery { mockApi.getCategories() } throws java.io.IOException("offline")
+        seedTask(makeTaskWithServer("local-s", 304, "任务"))
+        stubSync(Response.success(syncResponse()))
+
+        // 分类拉取失败不阻断任务同步主体
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+        assertEquals(0, runBlocking { testDb.categoryDao().countByUser("42") })
+    }

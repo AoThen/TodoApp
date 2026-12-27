@@ -144,6 +144,15 @@
             android:text="@string/task_priority_high" />
     </com.google.android.material.chip.ChipGroup>
 
+    <!-- 分类：动态 chip（由缓存分类数驱动，含固定"未分类"） -->
+    <com.google.android.material.chip.ChipGroup
+        android:id="@+id/chipGroupCategory"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        app:singleSelection="true"
+        app:singleLine="false" />
+
     <com.google.android.material.textfield.TextInputLayout
         android:id="@+id/tilDueDate"
         android:layout_width="match_parent"

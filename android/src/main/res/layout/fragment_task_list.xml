@@ -129,6 +129,44 @@
             android:src="@drawable/ic_sort" />
     </LinearLayout>
 
+    <!-- 分类过滤行：单行横向滚动 chip（可滑提示遮罩）+ 行尾管理入口（游客模式隐藏管理钮） -->
+    <LinearLayout
+        android:id="@+id/layoutCategoryRow"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="4dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/layoutSearch">
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupCategory"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:horizontalSpacing="8dp"
+            android:scrollbars="none"
+            app:singleLine="true"
+            app:singleSelection="true"
+            app:selectionRequired="false" />
+
+        <ImageButton
+            android:id="@+id/btnCategoryManage"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/category_manage"
+            android:src="@android:drawable/ic_menu_preferences"
+            android:scaleType="center"
+            app:tint="@color/text_muted" />
+    </LinearLayout>
+
     <!-- 同步操作行 -->
     <LinearLayout
         android:id="@+id/layoutSyncStatus"
@@ -142,7 +180,7 @@
         android:paddingBottom="4dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/layoutSearch">
+        app:layout_constraintTop_toBottomOf="@id/layoutCategoryRow">
 
         <TextView
             android:id="@+id/tvSyncStatus"

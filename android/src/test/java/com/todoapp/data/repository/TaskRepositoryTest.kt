@@ -45,7 +45,7 @@ class TaskRepositoryTest {
         mockkObject(RetrofitClient)
         every { RetrofitClient.getAccessToken(any()) } returns fakeJwt()
         db = AppDatabase.getInMemoryInstance(context)
-        repository = TaskRepository(db.taskDao(), db.deltaQueueDao(), db.syncMetaDao(), context)
+        repository = TaskRepository(db.taskDao(), db.deltaQueueDao(), db.syncMetaDao(), db.categoryDao(), context)
     }
 
     @After
@@ -260,5 +260,65 @@ class TaskRepositoryTest {
         repository.clearDeltaQueue()
 
         assertTrue((repository.getPendingDeltas() as Result.Success).data.isEmpty())
+    }
+
+    @Test
+    fun createTask_carriesCategoryIdAndSerializesIntoDelta() = runBlocking {
+        val result = repository.createTask("带分类任务", categoryId = 7)
+        val task = (result as Result.Success).data
+        assertEquals(7L, task.categoryId)
+
+        val delta = db.deltaQueueDao().getAllDeltas().single()
+        val payload = Gson().fromJson(delta.payload, Task::class.java)
+        assertEquals(7L, payload.categoryId)
+    }
+
+    @Test
+    fun ensureGuestCategories_seedsDefaultsOnce() = runBlocking {
+        repository.ensureGuestCategories()
+        val first = repository.getCategories(AppConfig.GUEST_USER_ID)
+        assertEquals(3, first.size)
+        assertEquals(listOf("工作", "生活", "其他"), first.map { it.name })
+
+        // 幂等：二次调用不重复写入
+        repository.ensureGuestCategories()
+        assertEquals(3, repository.getCategories(AppConfig.GUEST_USER_ID).size)
+    }
+
+    @Test
+    fun mapGuestTaskCategories_mapsByNameAndFallsBackToNone() = runBlocking {
+        // 游客预置 + 两个游客任务（分别挂在 工作/其他 上）
+        repository.ensureGuestCategories()
+        val taskHit = insertLocalTask("命中映射")
+        val taskMiss = insertLocalTask("未命中映射")
+        db.taskDao().updateTask(taskHit.copy(categoryId = 1))
+        db.taskDao().updateTask(taskMiss.copy(categoryId = 3))
+
+        // 登录账号已有服务端"工作"分类（同名命中）；"其他"缺失 → 归 0
+        repository.refreshLocalCategories(
+            "42",
+            listOf(com.todoapp.data.local.Category(5L, "42", "工作", "#3b82f6", 0.0, "t", "t"))
+        )
+        repository.migrateGuestTasks("42")
+        repository.mapGuestTaskCategories("42")
+
+        val hit = db.taskDao().getTaskByLocalId(taskHit.localId)!!
+        val miss = db.taskDao().getTaskByLocalId(taskMiss.localId)!!
+        assertEquals(5L, hit.categoryId)
+        assertEquals(0L, miss.categoryId)
+    }
+
+    @Test
+    fun refreshLocalCategories_replacesWholeList() = runBlocking {
+        val now = "2026-12-27T00:00:00Z"
+        repository.refreshLocalCategories("42", listOf(
+            com.todoapp.data.local.Category(1L, "42", "工作", "#3b82f6", 0.0, now, now)
+        ))
+        repository.refreshLocalCategories("42", listOf(
+            com.todoapp.data.local.Category(2L, "42", "生活", "#10b981", 0.0, now, now)
+        ))
+        val list = repository.getCategories("42")
+        assertEquals(1, list.size)
+        assertEquals("生活", list[0].name)
     }
 }

@@ -111,6 +111,21 @@
                     app:chipMinTouchTargetSize="0dp"
                     tools:text="进行中" />
 
+                <!-- 分类徽章（颜色随服务端分类色；未分类/缓存查不到时隐藏） -->
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/tvTaskCategory"
+                    style="@style/Widget.Material3.Chip.Assist"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:textAppearance="?attr/textAppearanceLabelSmall"
+                    android:visibility="gone"
+                    app:chipCornerRadius="99dp"
+                    app:chipStrokeWidth="0dp"
+                    app:chipMinTouchTargetSize="0dp"
+                    tools:text="工作"
+                    tools:visibility="visible" />
+
                 <com.google.android.material.textview.MaterialTextView
                     android:id="@+id/tvTaskPriority"
                     android:layout_width="wrap_content"

@@ -1,5 +1,7 @@
 package com.todoapp.ui.tasks
 
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Paint
 import android.view.LayoutInflater
 import android.view.View
@@ -9,6 +11,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.todoapp.R
+import com.todoapp.data.local.Category
 import com.todoapp.data.local.Task
 import com.todoapp.databinding.ItemTaskBinding
 import java.text.SimpleDateFormat
@@ -20,6 +23,13 @@ class TaskAdapter(
     private val onTaskComplete: (Task) -> Unit
 ) : ListAdapter<Task, TaskAdapter.TaskViewHolder>(TaskDiffCallback()) {
 
+    /** 分类 ID → 分类（当前账号缓存）：徽章渲染；查不到的 ID（已删除/未拉取）不显示徽章 */
+    private var categoryMap: Map<Long, Category> = emptyMap()
+
+    fun setCategoryMap(categories: List<Category>) {
+        categoryMap = categories.associateBy { it.id }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TaskViewHolder {
         val binding = ItemTaskBinding.inflate(
             LayoutInflater.from(parent.context),
@@ -30,7 +40,7 @@ class TaskAdapter(
     }
 
     override fun onBindViewHolder(holder: TaskViewHolder, position: Int) {
-        holder.bind(getItem(position))
+        holder.bind(getItem(position), categoryMap)
     }
 
     companion object {
@@ -44,7 +54,7 @@ class TaskAdapter(
         private val onTaskComplete: (Task) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(task: Task) {
+        fun bind(task: Task, categoryMap: Map<Long, Category>) {
             binding.apply {
                 // Task title and description
                 tvTaskTitle.text = task.title
@@ -106,6 +116,22 @@ class TaskAdapter(
                     tvRecurrence.text = "↻ " + root.context.getString(recurrenceLabelRes)
                 } else {
                     tvRecurrence.visibility = View.GONE
+                }
+
+                // 分类徽章：颜色随服务端分类色（底色 + 白字）；未分类/缓存查不到该 ID 时隐藏
+                val category = if (task.categoryId > 0) categoryMap[task.categoryId] else null
+                if (category != null) {
+                    tvTaskCategory.visibility = View.VISIBLE
+                    tvTaskCategory.text = category.name
+                    val catColor = try {
+                        Color.parseColor(category.color)
+                    } catch (_: Exception) {
+                        ContextCompat.getColor(root.context, R.color.brand_primary)
+                    }
+                    tvTaskCategory.chipBackgroundColor = ColorStateList.valueOf(catColor)
+                    tvTaskCategory.setTextColor(Color.WHITE)
+                } else {
+                    tvTaskCategory.visibility = View.GONE
                 }
 
                 // Completion state（原型 .t-card.done：绿色勾选 + 标题删除线置灰）

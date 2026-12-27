@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import androidx.work.*
 import com.todoapp.data.local.AppDatabase
+import com.todoapp.data.local.Category
 import com.todoapp.data.local.DeltaChange
 import com.todoapp.data.local.SyncMeta
 import com.todoapp.data.local.Task
@@ -77,6 +78,9 @@ class DeltaSyncWorker(
             val syncMeta = database.syncMetaDao().getSyncMeta(userId)
             // 变更序列游标：0 = 尚无基线（服务端拉全量历史）
             val lastCursor = syncMeta?.lastCursor ?: 0L
+
+            // 分类缓存刷新（在线管理 + 本地缓存）：失败 fail-soft，沿用旧缓存不阻断任务同步
+            refreshCategories(userId)
 
             // 组装上传批次：
             // 1) insert 尚未被服务端确认（本地 serverId 为空）的任务，其 update/delete 本轮延迟发送，
@@ -238,7 +242,9 @@ class DeltaSyncWorker(
                                 isDeleted = false,
                                 sortOrder = serverChange.sortOrder ?: existing.sortOrder,
                                 recurrenceType = serverChange.recurrenceType ?: existing.recurrenceType,
-                                recurrenceSeriesId = serverChange.recurrenceSeriesId ?: existing.recurrenceSeriesId
+                                recurrenceSeriesId = serverChange.recurrenceSeriesId ?: existing.recurrenceSeriesId,
+                                // 分类：0 = 服务端已归零（删除分类批量修正），null = 旧服务端未下发（保留本地）
+                                categoryId = serverChange.categoryId ?: existing.categoryId
                             )
                         )
                     } else if (!serverChange.isDeleted) {
@@ -262,7 +268,8 @@ class DeltaSyncWorker(
                                     lastModified = serverChange.updatedAt,
                                     sortOrder = serverChange.sortOrder ?: ghost.sortOrder,
                                     recurrenceType = serverChange.recurrenceType ?: ghost.recurrenceType,
-                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: ghost.recurrenceSeriesId
+                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: ghost.recurrenceSeriesId,
+                                    categoryId = serverChange.categoryId ?: ghost.categoryId
                                 )
                             )
                         } else {
@@ -283,7 +290,8 @@ class DeltaSyncWorker(
                                     lastModified = timestamp,
                                     sortOrder = serverChange.sortOrder ?: 0.0,
                                     recurrenceType = serverChange.recurrenceType ?: "",
-                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: ""
+                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: "",
+                                    categoryId = serverChange.categoryId ?: 0L
                                 )
                             )
                         }
@@ -351,6 +359,38 @@ class DeltaSyncWorker(
             }
         } catch (e: Exception) {
             AppConfig.GUEST_USER_ID
+        }
+    }
+
+    /**
+     * 分类缓存全量刷新（在线管理 + 本地缓存策略）：
+     * 成功时原子替换该用户的 categories 缓存（删除全量 + 写入全量同事务，避免中间空窗）；
+     * 任何失败（网络/解析/存储）仅记日志并沿用旧缓存——分类是低频配置，不阻断任务同步主体
+     */
+    private suspend fun refreshCategories(userId: String) {
+        if (userId.isEmpty() || userId == AppConfig.GUEST_USER_ID) return
+        try {
+            val response = apiService.getCategories()
+            if (!response.isSuccessful || response.body() == null) return
+            val now = DateTimeUtils.getCurrentTimestamp()
+            val list = response.body()!!.map {
+                Category(
+                    id = it.id,
+                    userId = userId,
+                    name = it.name,
+                    color = it.color ?: "",
+                    sortOrder = it.sortOrder ?: 0.0,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+            database.withTransaction {
+                val dao = database.categoryDao()
+                dao.deleteAllByUser(userId)
+                if (list.isNotEmpty()) dao.insertAll(list)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("DeltaSyncWorker", "分类缓存刷新失败，沿用本地缓存: ${e.message}")
         }
     }
 

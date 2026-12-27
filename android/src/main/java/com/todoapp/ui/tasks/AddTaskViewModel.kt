@@ -43,6 +43,21 @@ class AddTaskViewModel @Inject constructor(
     private var currentDueDate: String = ""
     private var currentStatus: String = "todo"
     private var currentPriority: String = "medium"
+    private var currentCategoryId: Long = 0
+
+    /** 当前身份的分类缓存（游客态含预置三分类）：驱动新建页分类 chip */
+    private val _categoryOptions = MutableStateFlow<List<com.todoapp.data.local.Category>>(emptyList())
+    val categoryOptions: StateFlow<List<com.todoapp.data.local.Category>> = _categoryOptions.asStateFlow()
+
+    fun loadCategories() {
+        viewModelScope.launch {
+            _categoryOptions.value = taskRepository.getCategoriesForCurrent()
+        }
+    }
+
+    fun updateCategoryId(id: Long) {
+        currentCategoryId = id
+    }
 
     fun validateTitle(title: String, context: android.content.Context) {
         currentTitle = title.trim()
@@ -102,7 +117,8 @@ class AddTaskViewModel @Inject constructor(
                 description = currentDescription,
                 status = currentStatus,
                 priority = currentPriority,
-                dueAt = if (currentDueDate.isNotBlank()) "${currentDueDate}T00:00:00Z" else null
+                dueAt = if (currentDueDate.isNotBlank()) "${currentDueDate}T00:00:00Z" else null,
+                categoryId = currentCategoryId
             ).onSuccess { task ->
                 _uiState.value = AddTaskState.Success(task)
                 resetForm()
@@ -120,6 +136,7 @@ class AddTaskViewModel @Inject constructor(
         currentDueDate = ""
         currentStatus = "todo"
         currentPriority = "medium"
+        currentCategoryId = 0
         _formState.value = AddTaskFormState(titleError = null, descriptionError = null, isFormValid = false)
     }
 
@@ -129,7 +146,8 @@ class AddTaskViewModel @Inject constructor(
             "description" to currentDescription,
             "due_date" to currentDueDate,
             "status" to currentStatus,
-            "priority" to currentPriority
+            "priority" to currentPriority,
+            "category_id" to currentCategoryId.toString()
         )
     }
 }

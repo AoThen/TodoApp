@@ -39,6 +39,19 @@ interface ApiService {
     @DELETE("tasks/{id}")
     suspend fun deleteTask(@Path("id") id: Long): Response<Unit>
 
+    // Category management (online operations; category list is cached locally, can be selected offline too)
+    @GET("categories")
+    suspend fun getCategories(): Response<List<CategoryResponse>>
+
+    @POST("categories")
+    suspend fun createCategory(@Body request: CategoryRequest): Response<CategoryResponse>
+
+    @PATCH("categories/{id}")
+    suspend fun renameCategory(@Path("id") id: Long, @Body request: CategoryRequest): Response<CategoryResponse>
+
+    @DELETE("categories/{id}")
+    suspend fun deleteCategory(@Path("id") id: Long): Response<DeleteCategoryResponse>
+
     @POST("sync")
     suspend fun sync(@Body request: SyncRequest): Response<SyncResponse>
 
@@ -104,7 +117,9 @@ data class TaskResponse(
     @SerializedName("completed_at") val completedAt: String?,
     @SerializedName("sort_order") val sortOrder: Double? = null,
     @SerializedName("recurrence_type") val recurrenceType: String? = null,
-    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null
+    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null,
+    // 任务分类 ID（0 = 未分类）：旧服务端不下发时为 null，客户端保留本地值
+    @SerializedName("category_id") val categoryId: Long? = null
 )
 
 // 服务端 {success, data} 信封由 EnvelopeUnwrapInterceptor 统一解包，模型直接声明 data 内部结构：
@@ -127,7 +142,8 @@ data class CreateTaskRequest(
     @SerializedName("description") val description: String? = null,
     @SerializedName("status") val status: String = "todo",
     @SerializedName("priority") val priority: String? = null,
-    @SerializedName("due_at") val dueAt: String? = null
+    @SerializedName("due_at") val dueAt: String? = null,
+    @SerializedName("category_id") val categoryId: Long = 0
 )
 
 data class UpdateTaskRequest(
@@ -138,7 +154,26 @@ data class UpdateTaskRequest(
     @SerializedName("due_at") val dueAt: String? = null,
     @SerializedName("sort_order") val sortOrder: Double? = null,
     @SerializedName("recurrence_type") val recurrenceType: String? = null,
-    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null
+    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null,
+    // 显式携带才更新（0 = 归未分类）；旧客户端/未携带时省略该字段
+    @SerializedName("category_id") val categoryId: Long? = null
+)
+
+// 用户自定义分类（工作/生活/其他…）：在线管理 + 本地缓存
+data class CategoryResponse(
+    @SerializedName("id") val id: Long,
+    @SerializedName("name") val name: String,
+    @SerializedName("color") val color: String?,
+    @SerializedName("sort_order") val sortOrder: Double? = 0.0
+)
+
+data class CategoryRequest(
+    @SerializedName("name") val name: String
+)
+
+data class DeleteCategoryResponse(
+    @SerializedName("status") val status: String?,
+    @SerializedName("tasks_reassigned") val tasksReassigned: Int = 0
 )
 
 data class SyncRequest(
@@ -178,7 +213,9 @@ data class ServerChange(
     @SerializedName("is_deleted") val isDeleted: Boolean = false,
     @SerializedName("sort_order") val sortOrder: Double? = null,
     @SerializedName("recurrence_type") val recurrenceType: String? = null,
-    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null
+    @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null,
+    // 任务分类 ID（0 = 未分类）；旧服务端不下发时为 null，客户端保留本地值
+    @SerializedName("category_id") val categoryId: Long? = null
 )
 
 data class ClientChange(

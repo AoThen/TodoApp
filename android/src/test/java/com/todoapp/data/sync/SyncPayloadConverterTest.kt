@@ -107,6 +107,21 @@ class SyncPayloadConverterTest {
         assertFalse(payload.containsKey("sort_order"))
         assertFalse(payload.containsKey("recurrence_type"))
         assertFalse(payload.containsKey("recurrence_series_id"))
+        assertFalse(payload.containsKey("category_id"))
+    }
+
+    @Test
+    fun `categoryId 显式携带时翻译为 category_id（0 = 归未分类）`() {
+        val json = """
+            {"serverId":42,"title":"任务","status":"todo","priority":"high","categoryId":7}
+        """.trimIndent()
+        val payload = SyncPayloadConverter.payloadForServer(json)
+        assertEquals(7L, payload["category_id"])
+
+        // 0 值也显式透传（清除分类语义）；不应把本地 camelCase 键原样透传
+        val json0 = """{"serverId":42,"title":"任务","categoryId":0}"""
+        assertEquals(0L, SyncPayloadConverter.payloadForServer(json0)["category_id"])
+        assertFalse(payload.containsKey("categoryId"))
     }
 
     @Test

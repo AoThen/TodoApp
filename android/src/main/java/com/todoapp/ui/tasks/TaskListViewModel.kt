@@ -54,14 +54,35 @@ class TaskListViewModel @Inject constructor(
     )
     val sortMode: StateFlow<String> = _sortMode.asStateFlow()
 
+    // 分类过滤：-1 = 全部；0 = 未分类；>0 = 指定分类（视图态，不持久化）
+    private val _categoryFilter = MutableStateFlow(CATEGORY_FILTER_ALL)
+    val categoryFilter: StateFlow<Long> = _categoryFilter.asStateFlow()
+
+    /** 当前身份的分类缓存（游客态含预置三分类）：驱动 chip 行与任务徽章 */
+    private val _categories = MutableStateFlow<List<com.todoapp.data.local.Category>>(emptyList())
+    val categories: StateFlow<List<com.todoapp.data.local.Category>> = _categories.asStateFlow()
+
+    fun loadCategories() {
+        viewModelScope.launch {
+            _categories.value = taskRepository.getCategoriesForCurrent()
+        }
+    }
+
+    fun setCategoryFilter(value: Long) {
+        _categoryFilter.value = value
+    }
+
     fun setSortMode(mode: String) {
         _sortMode.value = mode
         sortPrefs.edit().putString(SORT_MODE_KEY, mode).apply()
     }
 
-    /** 任务流：按搜索词过滤后按排序模式排列 */
-    val tasks = combine(taskRepository.getAllTasks(), _searchQuery, _sortMode) { list, query, mode ->
-        sortTasks(filterTasks(list, query), mode)
+    /** 任务流：按搜索词与分类过滤后按排序模式排列 */
+    val tasks = combine(
+        taskRepository.getAllTasks(), _searchQuery, _sortMode, _categoryFilter
+    ) { list, query, mode, category ->
+        val filtered = filterTasksByCategory(filterTasks(list, query), category)
+        sortTasks(filtered, mode)
     }
 
     /** 拖拽释放：按移动后列表中该位置的相邻 sort_order 中点持久化，仅被拖任务产生一条 delta */
@@ -236,6 +257,10 @@ class TaskListViewModel @Inject constructor(
         const val SORT_MODE_UPDATED = "updated_at"
         const val SORT_MODE_PRIORITY = "priority"
 
+        // 分类过滤取值：-1 = 全部；0 = 未分类；>0 = 指定分类
+        const val CATEGORY_FILTER_ALL = -1L
+        const val CATEGORY_FILTER_NONE = 0L
+
         /** 搜索过滤：空词返回全量；命中标题或描述（忽略大小写） */
         fun filterTasks(list: List<Task>, query: String): List<Task> {
             if (query.isBlank()) return list
@@ -243,6 +268,12 @@ class TaskListViewModel @Inject constructor(
                 task.title.contains(query, ignoreCase = true) ||
                     task.description.contains(query, ignoreCase = true)
             }
+        }
+
+        /** 分类过滤：-1 = 全部；0 = 未分类；>0 = 指定分类 */
+        fun filterTasksByCategory(list: List<Task>, categoryFilter: Long): List<Task> {
+            if (categoryFilter == CATEGORY_FILTER_ALL) return list
+            return list.filter { it.categoryId == categoryFilter }
         }
 
         /** 排序：manual 按 sortOrder 升序（同值回退创建时间倒序，与后端 manual 一致） */

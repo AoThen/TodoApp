@@ -2,6 +2,7 @@ package com.todoapp.ui.tasks
 
 import com.todoapp.data.local.Task
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -47,5 +48,30 @@ class TaskListViewModelFilterTest {
     @Test
     fun `filter returns empty when nothing matches`() {
         assertEquals(emptyList<Task>(), TaskListViewModel.filterTasks(tasks, "不存在的关键词"))
+    }
+
+
+    // ---- 分类过滤 ----
+
+    @Test
+    fun `category filter ALL passes everything`() {
+        val categorized = tasks.map { it.copy(categoryId = 5) }
+        assertEquals(categorized, TaskListViewModel.filterTasksByCategory(categorized, TaskListViewModel.CATEGORY_FILTER_ALL))
+    }
+
+    @Test
+    fun `category filter NONE matches only uncategorized`() {
+        val mixed = tasks + tasks.map { it.copy(categoryId = 5) }
+        val result = TaskListViewModel.filterTasksByCategory(mixed, TaskListViewModel.CATEGORY_FILTER_NONE)
+        assertEquals(3, result.size)
+        assertTrue(result.all { it.categoryId == 0L })
+    }
+
+    @Test
+    fun `category filter by id matches only that category`() {
+        val mixed = tasks.map { it.copy(categoryId = 5) } + tasks
+        val result = TaskListViewModel.filterTasksByCategory(mixed, 5L)
+        assertEquals(3, result.size)
+        assertTrue(result.all { it.categoryId == 5L })
     }
 }
