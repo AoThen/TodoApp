@@ -43,6 +43,7 @@ func (cs *CSVStreamer) WriteRow(task map[string]interface{}) error {
 		toCSVCell(task["sort_order"]),
 		toCSVCell(task["recurrence_type"]),
 		toCSVCell(task["recurrence_series_id"]),
+		toCSVCell(task["category"]),
 	}
 
 	if err := cs.writer.Write(row); err != nil {

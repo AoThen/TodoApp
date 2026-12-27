@@ -91,6 +91,28 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 	var tasks []map[string]interface{}
 	var importedCount, skippedCount int
 
+	// 分类解析（匹配或自动创建，整批复用映射缓存，JSON/CSV 共用）：
+	// 显式 category_id（须属于当前用户）优先，其次按名称匹配/创建，失败回退"未分类"
+	nameToCatID := map[string]int64{}
+	if existing, cerr := db.GetCategories(db.DB, userIDInt); cerr == nil {
+		for _, c := range existing {
+			nameToCatID[c.Name] = c.ID
+		}
+	}
+	resolveCategory := func(name string) int64 {
+		if id, ok := nameToCatID[name]; ok {
+			return id
+		}
+		created, cerr := db.CreateCategory(userIDInt, name)
+		if cerr != nil {
+			// 重名被并发创建/触顶等：仅记日志并回退未分类，不阻断导入
+			log.Printf("导入自动创建分类 %q 失败: %v", name, cerr)
+			return 0
+		}
+		nameToCatID[created.Name] = created.ID
+		return created.ID
+	}
+
 	if format == "json" {
 		// 解析JSON
 		var jsonTasks []map[string]interface{}
@@ -113,6 +135,20 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 				"recurrence_type":      toImportString(jsonTask["recurrence_type"]),
 				"recurrence_series_id": toImportString(jsonTask["recurrence_series_id"]),
 			}
+
+			// 分类：显式 ID 须属于当前用户（防越权引用），否则按名称匹配/创建
+			categoryID := int64(0)
+			if v, ok := jsonTask["category_id"].(float64); ok && v > 0 {
+				if exists, cerr := db.CategoryExistsForUser(db.DB, userIDInt, int64(v)); cerr == nil && exists {
+					categoryID = int64(v)
+				}
+			}
+			if categoryID == 0 {
+				if catName := strings.TrimSpace(toImportString(jsonTask["category"])); catName != "" {
+					categoryID = resolveCategory(catName)
+				}
+			}
+			task["category_id"] = categoryID
 
 			// 与新增/同步接口复用同一套字段校验：非法行跳过并计数，不污染数据库。
 			// 历史导入只判断标题非空，超长标题/非法枚举/坏日期会直接入库
@@ -160,6 +196,12 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			// 分类：按导出列的分类名匹配/自动创建（空 = 未分类）
+			categoryID := int64(0)
+			if catName := strings.TrimSpace(record["category"]); catName != "" {
+				categoryID = resolveCategory(catName)
+			}
+
 			task := map[string]interface{}{
 				"local_id":             fmt.Sprintf("import-%d", time.Now().UnixNano()),
 				"title":                title,
@@ -170,6 +212,7 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 				"sort_order":           record["sort_order"],
 				"recurrence_type":      record["recurrence_type"],
 				"recurrence_series_id": record["recurrence_series_id"],
+				"category_id":          categoryID,
 			}
 			tasks = append(tasks, task)
 		}
@@ -238,6 +281,14 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 		format = "json"
 	}
 
+	// 分类 ID→名称映射（整次导出复用）：导出附带分类名供导入回环，空串 = 未分类
+	nameByID := map[int64]string{}
+	if cats, cerr := db.GetCategories(db.DB, userIDInt); cerr == nil {
+		for _, c := range cats {
+			nameByID[c.ID] = c.Name
+		}
+	}
+
 	if format == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Disposition", "attachment;filename=tasks.json")
@@ -255,6 +306,12 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 
 		_, _ = w.Write([]byte("[\n"))
 		if err := db.GetTasksStreaming(userIDInt, 100, func(batch []map[string]interface{}) error {
+			for _, task := range batch {
+				// 附带分类名（未分类为空串）；category_id 原值保留
+				if v, ok := task["category_id"].(int64); ok {
+					task["category"] = nameByID[v]
+				}
+			}
 			if !streaming {
 				// 非流式模式：全部载入内存后统一写出
 				buffered = append(buffered, batch...)
@@ -304,6 +361,10 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			if task["description"] == nil {
 				task["description"] = ""
 			}
+			// 分类名（未分类为空串）；与 CSVStreamer.WriteRow 末列 "category" 位置对齐
+			if v, ok := task["category_id"].(int64); ok {
+				task["category"] = nameByID[v]
+			}
 		}
 		streamer := utils.NewCSVStreamer(w)
 		// streamer.Close 无返回值（仅写收尾），无需错误检查
@@ -313,7 +374,7 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 			"id", "local_id", "server_version", "title", "description",
 			"status", "priority", "due_at", "created_at", "updated_at",
 			"completed_at", "is_deleted", "last_modified",
-			"sort_order", "recurrence_type", "recurrence_series_id",
+			"sort_order", "recurrence_type", "recurrence_series_id", "category",
 		}
 		if err := streamer.WriteHeader(headers); err != nil {
 			// BOM 已先行写出：写响应头错误已无意义，只记日志并中止流（与中途失败一致）

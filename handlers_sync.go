@@ -61,7 +61,33 @@ func collectTaskExtra(payload map[string]interface{}) *db.TaskExtraFields {
 		series := v
 		extra.RecurrenceSeriesID = &series
 	}
+	if v, ok := payload["category_id"].(float64); ok {
+		// 显式携带才更新（客户端任务快照一般总是携带）；负值归 0，删除态由调用方 normalize 兜底
+		catID := int64(v)
+		if catID < 0 {
+			catID = 0
+		}
+		extra.Category = &catID
+	}
 	return extra
+}
+
+// normalizeSyncCategory 同步通道分类归一：负值或"已不存在的分类"（如他端删除、
+// 离线期间分类被删）落回"未分类"，不拒绝整条 delta——分类是低频配置数据，
+// 任务编辑不因分类失效而滞留 delta 队列（与 REST 严格 400 通道区分）
+func normalizeSyncCategory(tx *sql.Tx, userID int, catID int64) int64 {
+	if catID <= 0 {
+		return 0
+	}
+	exists, err := db.CategoryExistsForUser(tx, userID, catID)
+	if err != nil {
+		// 数据库检查失败不静默丢数据：保留原值，后续写入失败会整体回滚并触发重试
+		return catID
+	}
+	if !exists {
+		return 0
+	}
+	return catID
 }
 
 // afterTaskUpdate 处理任务更新后的循环任务衍生逻辑：
@@ -99,11 +125,11 @@ func appendVersionConflict(conflicts *[]map[string]interface{}, pendingConflicts
 }
 
 // taskUpdateEcho 组装一次成功更新下发的 server_changes 条目（智能合并与正常更新共用）
-func taskUpdateEcho(id int64, newVer int, title, description, status, priority, completedAt string, now time.Time) map[string]interface{} {
+func taskUpdateEcho(id int64, newVer int, title, description, status, priority string, categoryID int64, completedAt string, now time.Time) map[string]interface{} {
 	return map[string]interface{}{
 		"id": id, "server_version": newVer, "title": title, "description": description,
 		"status": status, "priority": priority, "updated_at": now.Format(time.RFC3339), "is_deleted": false,
-		"completed_at": completedAt,
+		"completed_at": completedAt, "category_id": categoryID,
 	}
 }
 
@@ -216,6 +242,13 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				recurrenceType = ""
 				recurrenceSeriesID = ""
 			}
+			// 分类：同步通道容错——携带的 ID 若已不存在（他端删除/离线期间失效）落回未分类，
+			// 不拒绝该条 delta，避免任务编辑因分类失效滞留队列
+			var categoryID int64
+			if v, ok := c.Payload["category_id"].(float64); ok {
+				categoryID = int64(v)
+			}
+			categoryID = normalizeSyncCategory(tx, userID, categoryID)
 
 			// 输入字段校验：缺标题或非法 title/status/priority/due_at 的单条 delta
 			// 拒绝并回执 server_id=0（客户端据此清理滞留 delta），不阻塞同批其他变更
@@ -246,7 +279,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			// 现改为幂等回执既有任务，重发不再产生新行。
 			// 空 local_id 不做匹配（历史数据存在空串 local_id，误判会把多条数据合并）
 			if checkErr == nil && existingID > 0 && c.LocalID != "" {
-				existVer, _, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
+				existVer, _, _, _, _, _, _, _, verErr := db.GetTaskForSync(tx, userID, existingID)
 				if verErr != nil {
 					existVer = 0
 				}
@@ -272,8 +305,8 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					insertCompletedAt = now.Format(time.RFC3339)
 				}
 				res, insertErr := tx.Exec(
-					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-					userID, c.LocalID, 1, title, description, status, priority, dueAtArg, now, now, now, insertCompletedAt, sortOrderVal, recurrenceType, recurrenceSeriesID, insertSeq,
+					"INSERT INTO tasks (user_id, local_id, server_version, title, description, status, priority, due_at, is_deleted, created_at, updated_at, last_modified, completed_at, sort_order, recurrence_type, recurrence_series_id, category_id, change_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					userID, c.LocalID, 1, title, description, status, priority, dueAtArg, now, now, now, insertCompletedAt, sortOrderVal, recurrenceType, recurrenceSeriesID, categoryID, insertSeq,
 				)
 
 				if insertErr == nil {
@@ -283,6 +316,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 							"description": description, "status": status, "priority": priority, "is_deleted": false,
 							"due_at": dueAtArg, "completed_at": insertCompletedAt, "sort_order": sortOrderVal,
 							"recurrence_type": recurrenceType, "recurrence_series_id": recurrenceSeriesID,
+							"category_id": categoryID,
 						})
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": serverID, "op": "insert",
@@ -324,7 +358,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				}
 
 				// ✅ 获取服务器当前版本和数据（校验任务归属，防止越权修改他人任务）
-				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, _, serverCompletedAt, queryErr := db.GetTaskForSync(tx, userID, id)
+				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, serverCategory, _, serverCompletedAt, queryErr := db.GetTaskForSync(tx, userID, id)
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {
@@ -381,6 +415,13 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
+					// 分类：显式携带取客户端值（越界值容错落回未分类），缺省保持服务端原值（同 priority 语义）
+					category := serverCategory
+					if extra.Category != nil {
+						category = normalizeSyncCategory(tx, userID, *extra.Category)
+						extra.Category = &category
+					}
+
 					// 完成时间服务端推导：按合并前后状态迁移计算，客户端携带值忽略
 					derivedCompletedAt := db.DeriveCompletedAt(serverStatus, mergedStatus, true, now)
 					mergeCompletedAt := serverCompletedAt
@@ -401,7 +442,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 						return
 					} else {
 						afterTaskUpdate(tx, userID, id, serverStatus, mergedStatus, extra)
-						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, mergedTitle, mergedDesc, mergedStatus, priority, mergeCompletedAt, now))
+						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, mergedTitle, mergedDesc, mergedStatus, priority, category, mergeCompletedAt, now))
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
 						})
@@ -459,6 +500,13 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					// 手动排序/循环字段：显式携带才更新，避免缺省 payload 误清已有配置
 					extra := collectTaskExtra(c.Payload)
 
+					// 分类：显式携带取客户端值（越界值容错落回未分类），缺省保持服务端原值（同 priority 语义）
+					category := serverCategory
+					if extra.Category != nil {
+						category = normalizeSyncCategory(tx, userID, *extra.Category)
+						extra.Category = &category
+					}
+
 					// 完成时间服务端推导：按更新前后状态迁移计算，客户端携带值忽略
 					derivedCompletedAt := db.DeriveCompletedAt(serverStatus, status, true, now)
 					normalCompletedAt := serverCompletedAt
@@ -477,7 +525,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 						return
 					} else {
 						afterTaskUpdate(tx, userID, id, serverStatus, status, extra)
-						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, title, description, status, priority, normalCompletedAt, now))
+						serverChanges = append(serverChanges, taskUpdateEcho(id, newVer, title, description, status, priority, category, normalCompletedAt, now))
 						clientChanges = append(clientChanges, map[string]interface{}{
 							"local_id": c.LocalID, "server_id": id, "op": "update",
 						})
@@ -496,7 +544,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 			if idVal, ok := c.Payload["id"].(float64); ok {
 				id := int64(idVal)
 
-				oldVer, _, _, _, _, isDeleted, _, queryErr := db.GetTaskForSync(tx, userID, id)
+				oldVer, _, _, _, _, _, isDeleted, _, queryErr := db.GetTaskForSync(tx, userID, id)
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {

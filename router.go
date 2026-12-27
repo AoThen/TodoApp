@@ -77,6 +77,11 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	// logout 需要登录态（撤销当前用户的 refresh token），必须挂在受保护段
 	protected.HandleFunc("/auth/logout", handleLogout).Methods("POST")
 	protected.HandleFunc("/tasks", handleTasks).Methods("GET", "POST")
+	// 分类管理（用户自定义分类：新增/更名/删除；删除时其下任务归"未分类"并同步）
+	protected.HandleFunc("/categories", handleGetCategories).Methods("GET")
+	protected.HandleFunc("/categories", handleCreateCategory).Methods("POST")
+	protected.HandleFunc("/categories/{id}", handleUpdateCategory).Methods("PATCH")
+	protected.HandleFunc("/categories/{id}", handleDeleteCategory).Methods("DELETE")
 	// 具体路径必须注册在 {id} 之前，否则会被 {id} 捕获（如 /tasks/batch）
 	protected.HandleFunc("/tasks/batch", func(w http.ResponseWriter, r *http.Request) {
 		handleBatchDeleteTasks(w, r, wsHub)

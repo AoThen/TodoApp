@@ -56,11 +56,13 @@ func handleTasks(w http.ResponseWriter, r *http.Request) {
 		// 解析筛选参数
 		status := r.URL.Query().Get("status")
 		priority := r.URL.Query().Get("priority")
+		// 分类筛选：缺省/"all" = 全部；"0" = 未分类；数字 = 该分类
+		category := r.URL.Query().Get("category")
 		search := r.URL.Query().Get("search")
 		sortBy := r.URL.Query().Get("sort_by")
 		sortOrder := r.URL.Query().Get("sort_order")
 
-		tasks, total, err := db.GetTasksFiltered(userID, page, pageSize, status, priority, search, sortBy, sortOrder)
+		tasks, total, err := db.GetTasksFiltered(userID, page, pageSize, status, priority, category, search, sortBy, sortOrder)
 		if err != nil {
 			response.ErrorResponse(w, "获取任务失败", http.StatusInternalServerError)
 			return
@@ -131,7 +133,28 @@ func handleTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		taskID, err := db.CreateTaskFull(userID, "", t.Title, t.Description, t.Status, t.Priority, t.DueAt)
+		// 分类校验（REST 严格通道）：缺省 nil = 未分类；显式携带须属于当前用户，否则 400
+		categoryID := int64(0)
+		if t.CategoryID != nil {
+			categoryID = *t.CategoryID
+			if categoryID < 0 {
+				categoryID = 0
+			}
+			if categoryID > 0 {
+				exists, cerr := db.CategoryExistsForUser(db.DB, userID, categoryID)
+				if cerr != nil {
+					log.Printf("校验任务分类失败: %v", cerr)
+					response.ErrorResponse(w, "校验分类失败", http.StatusInternalServerError)
+					return
+				}
+				if !exists {
+					response.ErrorResponse(w, "无效的分类", http.StatusBadRequest)
+					return
+				}
+			}
+		}
+
+		taskID, err := db.CreateTaskFull(userID, "", t.Title, t.Description, t.Status, t.Priority, t.DueAt, categoryID)
 		if err != nil {
 			log.Printf("创建任务失败: %v", err)
 			response.ErrorResponse(w, "创建任务失败", http.StatusInternalServerError)
@@ -242,6 +265,28 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 		if v, ok := updateData["recurrence_series_id"].(string); ok {
 			series := v
 			extra.RecurrenceSeriesID = &series
+			hasExtra = true
+		}
+		// 分类：显式携带才更新（0 = 归未分类）；>0 须属于当前用户（REST 严格拒绝）
+		if v, ok := updateData["category_id"].(float64); ok {
+			catID := int64(v)
+			if catID < 0 {
+				catID = 0
+			}
+			if catID > 0 {
+				exists, cerr := db.CategoryExistsForUser(db.DB, userID, catID)
+				if cerr != nil {
+					log.Printf("校验任务分类失败: %v", cerr)
+					response.ErrorResponse(w, "校验分类失败", http.StatusInternalServerError)
+					return
+				}
+				if !exists {
+					response.ErrorResponse(w, "无效的分类", http.StatusBadRequest)
+					return
+				}
+			}
+			categoryID := catID
+			extra.Category = &categoryID
 			hasExtra = true
 		}
 

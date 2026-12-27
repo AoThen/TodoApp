@@ -443,4 +443,6 @@ type task struct {
 	Status      string `json:"status,omitempty"`
 	Priority    string `json:"priority,omitempty"`
 	DueAt       string `json:"due_at,omitempty"`
+	// 指针区分"未携带"（保持默认/原值）与"显式 0"（归未分类）
+	CategoryID *int64 `json:"category_id,omitempty"`
 }
