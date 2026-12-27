@@ -218,7 +218,7 @@ describe('apiService', () => {
     getClient().get.mockResolvedValueOnce({ data: { tasks: [], pagination: { page: 1, pages: 1, total: 0 } } });
     await apiService.getTasks({ page: 1, category: undefined });
     // 逐次校验：上一次调用不应再携带 category（not.toHaveBeenCalledWith 会命中历史调用）
-    const calls = getClient().get.mock.calls.map((c) => c[0] as string);
+    const calls = getClient().get.mock.calls.map((c: unknown[]) => c[0] as string);
     expect(calls[calls.length - 1]).not.toContain('category=');
   });
 

@@ -160,7 +160,6 @@ func InitDB(dataSourceName string) error {
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         );`,
 		`CREATE INDEX IF NOT EXISTS idx_categories_user_id ON categories(user_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_tasks_user_category ON tasks(user_id, category_id);`,
 		`CREATE TABLE IF NOT EXISTS delta_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             local_id TEXT,
@@ -284,6 +283,10 @@ func InitDB(dataSourceName string) error {
 		if err := ensureColumn(tx, c.table, c.column, c.alter); err != nil {
 			return err
 		}
+	}
+	// 分类索引放在列迁移之后：存量库的 tasks 表此时才补上 category_id 列
+	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_tasks_user_category ON tasks(user_id, category_id)"); err != nil {
+		return err
 	}
 	if err := migrateChangeSequences(tx); err != nil {
 		return fmt.Errorf("迁移同步序列: %w", err)
@@ -508,10 +511,12 @@ func migrateV3(tx *sql.Tx) error {
 	}
 	now := time.Now().UTC()
 	for _, c := range DefaultCategories() {
+		// 按 (user_id,name) 作用域判重：同一用户逐条补装，先装的不影响后装的
 		if _, err := tx.Exec(
 			"INSERT OR IGNORE INTO categories (user_id, name, color, sort_order, created_at, updated_at) "+
-				"SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE NOT EXISTS (SELECT 1 FROM categories WHERE user_id = u.id)",
-			c.Name, c.Color, c.SortOrder, now, now,
+				"SELECT u.id, ?, ?, ?, ?, ? FROM users u "+
+				"WHERE NOT EXISTS (SELECT 1 FROM categories c WHERE c.user_id = u.id AND c.name = ?)",
+			c.Name, c.Color, c.SortOrder, now, now, c.Name,
 		); err != nil {
 			return err
 		}
