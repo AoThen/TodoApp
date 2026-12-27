@@ -58,6 +58,10 @@ func TestCategoryCrud(t *testing.T) {
 	if _, err := RenameCategory(user, 999999, "x"); !errors.Is(err, ErrCategoryNotFound) {
 		t.Errorf("不存在的分类应报 ErrCategoryNotFound, got %v", err)
 	}
+	// 404 优先于 409：目标不存在时即使目标名与已有分类重名也报不存在
+	if _, err := RenameCategory(user, 999999, "工作"); !errors.Is(err, ErrCategoryNotFound) {
+		t.Errorf("不存在分类的重命名应先报 ErrCategoryNotFound, got %v", err)
+	}
 
 	// 越权：用户 B 操作用户 A 的分类
 	userB := int(createTestUser(t, "{{EMAIL_cat_crud_b}}", "user"))

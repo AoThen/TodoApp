@@ -164,7 +164,7 @@ func CreateCategory(userID int, name string) (Category, error) {
 	return Category{ID: id, Name: name, Color: color, SortOrder: float64(count)}, nil
 }
 
-// RenameCategory 更名：校验名称合法性与去重（不含自身），同步 updated_at
+// RenameCategory 更名：先校验分类归属（404），再查重名（不含自身），同步 updated_at
 func RenameCategory(userID int, categoryID int64, name string) (Category, error) {
 	name, err := validateCategoryName(name)
 	if err != nil {
@@ -180,6 +180,15 @@ func RenameCategory(userID int, categoryID int64, name string) (Category, error)
 			_ = tx.Rollback()
 		}
 	}()
+	var owned int
+	if err := tx.QueryRow(
+		"SELECT COUNT(*) FROM categories WHERE user_id = ? AND id = ?", userID, categoryID,
+	).Scan(&owned); err != nil {
+		return Category{}, err
+	}
+	if owned == 0 {
+		return Category{}, ErrCategoryNotFound
+	}
 	var dup int
 	if err := tx.QueryRow(
 		"SELECT COUNT(*) FROM categories WHERE user_id = ? AND name = ? AND id != ?", userID, name, categoryID,
