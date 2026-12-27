@@ -366,7 +366,7 @@ TodoApp 使用 SQLite WAL 模式，具有以下表：
 | 表名 | 描述 | 关键字段 |
 |------|------|----------|
 | `delta_queue` | 离线更改队列 | user_id, local_id, op, payload |
-| `sync_meta` | 每用户同步游标 | user_id, last_sync_at, last_server_version |
+| `sync_meta` | 每用户同步游标 | user_id, last_change_seq（增量游标；last_sync_at/last_server_version 为历史列） |
 | `conflicts` | 同步冲突 | local_id, server_id, reason, resolved |
 | `tokens` | 刷新令牌 | user_id, token_hash, expires_at |
 | `login_logs` | 登录日志 | user_id, ip, success, attempt_count |

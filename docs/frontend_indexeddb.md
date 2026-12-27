@@ -9,7 +9,7 @@ IndexedDB Design (Web Frontend MVP)
     * fields: id, local_id, op, payload, client_version, timestamp
   - sync_meta
     * keyPath: user_id
-    * fields: last_sync_at, last_server_version
+    * fields: last_cursor, last_server_version
   - conflicts
     * keyPath: id
     * fields: id, local_id, server_id, reason, options, created_at

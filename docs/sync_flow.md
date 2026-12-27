@@ -4,12 +4,13 @@ Delta Sync Flow (End-to-End MVP)
   - op: insert | update | delete
   - payload: object with fields to apply
   - client_version: int
-- Client submits POST /api/v1/sync with last_sync_at and changes
+- Client submits POST /api/v1/sync with last_cursor and changes
 - Server validates user identity via JWT only (Bearer access token; X-User-ID header was removed for security and is ignored if sent), applies changes to its true source of truth (server DB)
 - Server responds with:
-  - server_changes: list of changes applied on server (id, server_version, updated_at, is_deleted, etc.)
+  - server_changes: list of changes applied on server (id, server_version, updated_at, is_deleted, category_id, etc.)
   - client_changes: mapping of local_id -> server_id (and op) for local changes acknowledgement
-  - last_sync_at: timestamp
+  - last_cursor: per-user monotonic change_seq watermark (0 = full history on first sync)
+  - has_more: true when this batch hit the page limit (1000) and the client should immediately continue pulling with last_cursor
   - conflicts: list of conflict records (if any), with reason and options for resolution
 - Conflicts are resolved by the client using the predefined strategy (default: latest write wins), or via user intervention.
 - Notes:
