@@ -97,6 +97,75 @@ func TestBatchDeleteTasksAliasMatches(t *testing.T) {
 	}
 }
 
+// TestBatchOpsAllocateIndependentChangeSeq 固化 P0 不变量：
+// 增量拉取按 `change_seq > cursor` 分页，多条任务共享同一 seq 时跨页边界会漏拉，
+// 因此任何批量写路径必须逐任务分配独立 seq。分类归零路径见
+// TestCategoryDeleteReassignsTasks；此处覆盖批量删除与导入两条路径。
+func TestBatchOpsAllocateIndependentChangeSeq(t *testing.T) {
+	const n = 5
+
+	t.Run("批量删除逐任务独立seq", func(t *testing.T) {
+		setupTestDB(t)
+		uid := int(createTestUser(t, "{{EMAIL_seqdel}}", "user"))
+		ids := make([]int64, 0, n)
+		for i := 0; i < n; i++ {
+			ids = append(ids, createTaskForBatch(t, uid, "seqdel-"+string(rune('a'+i)), "批量删除任务"))
+		}
+		maxBefore, err := GetMaxChangeSeq(DB, uid)
+		if err != nil {
+			t.Fatalf("读水位失败: %v", err)
+		}
+		if _, err := BatchDeleteTasksOptimized(uid, ids); err != nil {
+			t.Fatalf("批量删除失败: %v", err)
+		}
+
+		var distinct, total int
+		if err := DB.QueryRow(
+			"SELECT COUNT(DISTINCT change_seq), COUNT(*) FROM tasks WHERE user_id = ? AND is_deleted = 1 AND change_seq > ?",
+			uid, maxBefore,
+		).Scan(&distinct, &total); err != nil {
+			t.Fatalf("统计删除序列失败: %v", err)
+		}
+		if total != n || distinct != n {
+			t.Errorf("批量删除任务应各占一个独立变更序列: total=%d distinct=%d", total, distinct)
+		}
+	})
+
+	t.Run("导入逐任务独立seq", func(t *testing.T) {
+		setupTestDB(t)
+		uid := int(createTestUser(t, "{{EMAIL_seqimp}}", "user"))
+		maxBefore, err := GetMaxChangeSeq(DB, uid)
+		if err != nil {
+			t.Fatalf("读水位失败: %v", err)
+		}
+		tasks := make([]map[string]interface{}, 0, n)
+		for i := 0; i < n; i++ {
+			tasks = append(tasks, map[string]interface{}{
+				"local_id": "seqimp-" + string(rune('a'+i)),
+				"title":    "导入任务",
+			})
+		}
+		ids, skipped, err := BatchInsertTasks(uid, tasks)
+		if err != nil {
+			t.Fatalf("批量导入失败: %v", err)
+		}
+		if skipped != 0 || len(ids) != n {
+			t.Fatalf("导入应写入 %d 条, got inserted=%d skipped=%d", n, len(ids), skipped)
+		}
+
+		var distinct, total int
+		if err := DB.QueryRow(
+			"SELECT COUNT(DISTINCT change_seq), COUNT(*) FROM tasks WHERE user_id = ? AND change_seq > ?",
+			uid, maxBefore,
+		).Scan(&distinct, &total); err != nil {
+			t.Fatalf("统计导入序列失败: %v", err)
+		}
+		if total != n || distinct != n {
+			t.Errorf("导入任务应各占一个独立变更序列: total=%d distinct=%d", total, distinct)
+		}
+	})
+}
+
 // TestBatchDeleteBumpsServerVersion 回归：批量软删与单条删除一致，必须递增 server_version
 func TestBatchDeleteBumpsServerVersion(t *testing.T) {
 	setupTestDB(t)

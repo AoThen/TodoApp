@@ -46,6 +46,10 @@ const SyncFetchPageLimit = 1000
 // q 传同步事务可在提交前读到本请求自身写入（供 echo 去重），避免提交后独立读的竞态。
 // 返回值：本批任务、本批最大 change_seq、是否可能还有未拉取的后续批次
 // （批次拉满 SyncFetchPageLimit 行即 hasMore，下一轮以 batchMaxSeq 为游标续拉）。
+// 不变量：`change_seq > cursor` 分页正确性依赖每任务 seq 唯一——若多条任务共享同一
+// seq 且恰好跨页边界，同 seq 的尾部条目会被续拉游标跳过而漏拉。因此任何批量写路径
+// （批量删除/导入/删分类归零等）必须逐任务调用 AllocChangeSeq（P0 教训，回归见
+// TestBatchOpsAllocateIndependentChangeSeq、TestCategoryDeleteReassignsTasks）。
 func GetTasksChangedSinceSeq(q DBTX, userID int, sinceSeq int64) ([]map[string]interface{}, int64, bool, error) {
 	// 注意：必须携带 due_at/created_at/completed_at，否则对端（安卓增量拉取）会丢失
 	// 截止时间与完成时间——服务端生成的循环任务下一次 occurrence 也会因此缺 due_at

@@ -17,11 +17,10 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	committed := false
 	defer func() {
-		if err != nil {
+		if !committed {
 			_ = tx.Rollback()
-		} else {
-			_ = tx.Commit()
 		}
 	}()
 
@@ -124,6 +123,10 @@ func BatchDeleteTasksOptimized(userID int, taskIDs []int64) (int, error) {
 		return 0, err
 	}
 
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	committed = true
 	return len(tasksToProcess), nil
 }
 
