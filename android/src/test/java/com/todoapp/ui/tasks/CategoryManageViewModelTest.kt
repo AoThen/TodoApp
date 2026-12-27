@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -146,19 +147,19 @@ class CategoryManageViewModelTest {
     fun `delete 失败时不清零任务`() {
         stubList(emptyList())
         coEvery { mockApi.deleteCategory(any()) } returns
-            retrofit2.Response.error(409, ResponseBody.create(okhttp3.MediaType.parse("application/json"), "{}"))
+            retrofit2.Response.error(409, ResponseBody.create("application/json".toMediaType(), "{}"))
         coEvery { taskRepository.getCategories(any()) } returns cats
 
         val result = runBlocking { viewModel.delete(1) }
 
-        assertTrue(result is Result.Error<*>)
+        assertTrue(result is Result.Error)
         io.mockk.coVerify(exactly = 0) { taskRepository.zeroTaskCategoryId(any(), any()) }
     }
 
     @Test
     fun `add 空名称校验失败不发请求`() {
         val result = runBlocking { viewModel.add("   ") }
-        assertTrue(result is Result.Error<*>)
+        assertTrue(result is Result.Error)
         io.mockk.coVerify(exactly = 0) { mockApi.createCategory(any()) }
         assertFalse(viewModel.busy.value)
     }
