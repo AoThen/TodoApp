@@ -5,6 +5,7 @@ import TaskFilter, { FilterState } from './TaskFilter';
 const baseFilters: FilterState = {
   status: '',
   priority: '',
+  category: '',
   search: '',
   sortBy: 'created_at',
   sortOrder: 'desc',
@@ -49,11 +50,11 @@ describe('TaskFilter', () => {
     expect(onFilterChange).toHaveBeenLastCalledWith({ ...baseFilters, sortOrder: 'asc' });
   });
 
-  it('重置按钮恢复默认筛选', () => {
+  it('重置按钮恢复默认筛选（含分类）', () => {
     const onFilterChange = vi.fn();
     render(
       <TaskFilter
-        filters={{ status: 'done', priority: 'high', search: 'x', sortBy: 'priority', sortOrder: 'asc' }}
+        filters={{ status: 'done', priority: 'high', category: '9', search: 'x', sortBy: 'priority', sortOrder: 'asc' }}
         onFilterChange={onFilterChange}
       />
     );

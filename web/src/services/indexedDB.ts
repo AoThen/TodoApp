@@ -22,6 +22,16 @@ interface Task {
   recurrence_type?: string;
   /** 循环系列 ID：同一系列的任务共享，服务端据此生成下一次 */
   recurrence_series_id?: string;
+  /** 任务分类 ID（0/缺省 = 未分类）；已删除的分类在渲染时兜底显示为未分类 */
+  category_id?: number;
+}
+
+/** 用户自定义分类（服务端 /categories 下发，本地缓存供离线选择与徽章渲染） */
+export interface Category {
+  id: number;
+  name: string;
+  color: string;
+  sort_order: number;
 }
 
 interface DeltaChange {
@@ -87,11 +97,17 @@ interface TodoAppDB extends DBSchema {
     key: number;
     value: Conflict;
   };
+  // 分类本地缓存（按账号隔离的库内仅存当前用户分类；服务端 /categories 全量刷新）
+  categories: {
+    key: number;
+    value: Category;
+  };
 }
 
 const DB_NAME = 'todoapp-db';
-// 前端库内部版本：v2 为 tasks 增加 by-server-id 索引（既有库升级时幂等补建）
-const DB_VERSION = 2;
+// 前端库内部版本：v2 为 tasks 增加 by-server-id 索引；v3 增加 categories 缓存 store
+// （既有库升级时幂等补建，见 upgrade 回调）
+const DB_VERSION = 3;
 
 export class IndexedDBService {
   private db: IDBPDatabase<TodoAppDB> | null = null;
@@ -144,6 +160,11 @@ export class IndexedDBService {
         // Conflicts store
         if (!db.objectStoreNames.contains('conflicts')) {
           db.createObjectStore('conflicts', { keyPath: 'id', autoIncrement: true });
+        }
+
+        // Categories store（v3 新增；幂等补建）
+        if (!db.objectStoreNames.contains('categories')) {
+          db.createObjectStore('categories', { keyPath: 'id' });
         }
       },
     });
@@ -418,7 +439,40 @@ export class IndexedDBService {
     await this.db!.clear('conflicts');
   }
 
-  // 一次性清空全部本地数据（任务/增量/冲突/同步元数据），主动登出与账号切换确认后使用，
+  // ========== 分类本地缓存（服务端全量刷新；离线时表单选择与徽章渲染沿用旧缓存） ==========
+
+  async getCategories(): Promise<Category[]> {
+    const list = await this.db!.getAll('categories');
+    return list.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+  }
+
+  /** 服务端分类列表全量回写本地缓存（登录/每轮同步前拉取，失败不阻断同步） */
+  async saveCategories(list: Category[]): Promise<void> {
+    const tx = this.db!.transaction('categories', 'readwrite');
+    await tx.store.clear();
+    for (const c of list) {
+      await tx.store.put(c);
+    }
+    await tx.done;
+  }
+
+  /** 删除分类后本地任务即时归"未分类"（与服务端归零一致，避免离线期间悬空徽章） */
+  async zeroTasksInCategory(categoryId: number): Promise<number> {
+    if (categoryId <= 0 || !this.db) return 0;
+    const tasks = await this.getAllTasks();
+    const tx = this.db!.transaction('tasks', 'readwrite');
+    let count = 0;
+    for (const task of tasks) {
+      if (task.category_id === categoryId) {
+        await tx.store.put({ ...task, category_id: 0 });
+        count++;
+      }
+    }
+    await tx.done;
+    return count;
+  }
+
+  // 一次性清空全部本地数据（任务/增量/冲突/同步元数据/分类缓存），主动登出与账号切换确认后使用，
   // 避免多账号切换时残留上一账号的离线数据被推入新账号
   async clearAllLocalData(): Promise<void> {
     if (!this.db) return;
@@ -427,6 +481,7 @@ export class IndexedDBService {
       this.db!.clear('delta_queue'),
       this.db!.clear('conflicts'),
       this.db!.clear('sync_meta'),
+      this.db!.clear('categories'),
     ]);
   }
 

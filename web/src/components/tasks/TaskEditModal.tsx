@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Task } from '../../services/indexedDB';
+import { Task, Category } from '../../services/indexedDB';
 import './TaskEditModal.css';
 
 interface TaskEditModalProps {
   task: Task;
   onSave: (updates: Partial<Task>) => void;
   onClose: () => void;
+  /** 本地分类缓存（离线可用；空列表 = 尚未拉取到，仅"未分类"可选） */
+  categories?: Category[];
 }
 
 const STATUS_OPTIONS: Array<{ value: Task['status']; label: string }> = [
@@ -39,13 +41,14 @@ const generateSeriesId = (): string => {
   return `series-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-const TaskEditModal: React.FC<TaskEditModalProps> = ({ task, onSave, onClose }) => {
+const TaskEditModal: React.FC<TaskEditModalProps> = ({ task, onSave, onClose, categories = [] }) => {
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description || '');
   const [status, setStatus] = useState<Task['status']>(task.status);
   const [priority, setPriority] = useState<Task['priority']>(task.priority);
   const [dueAt, setDueAt] = useState(task.due_at ? task.due_at.slice(0, 10) : '');
   const [recurrenceType, setRecurrenceType] = useState(task.recurrence_type || '');
+  const [categoryId, setCategoryId] = useState<number>(task.category_id ?? 0);
 
   useEffect(() => {
     setTitle(task.title);
@@ -54,6 +57,7 @@ const TaskEditModal: React.FC<TaskEditModalProps> = ({ task, onSave, onClose }) 
     setPriority(task.priority);
     setDueAt(task.due_at ? task.due_at.slice(0, 10) : '');
     setRecurrenceType(task.recurrence_type || '');
+    setCategoryId(task.category_id ?? 0);
   }, [task]);
 
   const handleSave = () => {
@@ -64,6 +68,7 @@ const TaskEditModal: React.FC<TaskEditModalProps> = ({ task, onSave, onClose }) 
       status,
       priority,
       due_at: dueAt,
+      category_id: categoryId,
       recurrence_type: recurrenceType,
       // 首次设置循环时生成系列 ID；清除循环时不携带（服务端保留旧值但规则为空即不循环）
       recurrence_series_id: recurrenceType
@@ -128,6 +133,15 @@ const TaskEditModal: React.FC<TaskEditModalProps> = ({ task, onSave, onClose }) 
               <select value={recurrenceType} onChange={(e) => setRecurrenceType(e.target.value)}>
                 {RECURRENCE_OPTIONS.map((o) => (
                   <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="task-edit-field">
+              <label>分类</label>
+              <select value={String(categoryId)} onChange={(e) => setCategoryId(Number(e.target.value))}>
+                <option value="0">未分类</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.name}</option>
                 ))}
               </select>
             </div>

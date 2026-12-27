@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { indexedDBService, Task } from './services/indexedDB';
+import { indexedDBService, Task, Category } from './services/indexedDB';
 import { apiService, accountScopeFor } from './services/api';
 import { syncManager } from './services/syncManager';
 import { websocketService } from './services/websocket';
@@ -18,6 +18,8 @@ import TaskList from './components/tasks/TaskList';
 import TaskForm from './components/tasks/TaskForm';
 import TaskEditModal from './components/tasks/TaskEditModal';
 import TaskFilter, { FilterState } from './components/tasks/TaskFilter';
+import CategoryTabs from './components/tasks/CategoryTabs';
+import CategoryManager from './components/tasks/CategoryManager';
 import Pagination from './components/tasks/Pagination';
 import BatchActionBar from './components/tasks/BatchActionBar';
 import ConflictsModal from './components/tasks/ConflictsModal';
@@ -71,10 +73,31 @@ const AppContent: React.FC = () => {
   const [filters, setFilters] = useState<FilterState>({
     status: '',
     priority: '',
+    category: '',
     search: '',
     sortBy: 'created_at',
     sortOrder: 'desc',
   });
+  // 分类本地缓存（IndexedDB 按账号隔离；登录/每轮同步前拉取刷新，失败沿用旧缓存）
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+
+  // 拉取服务端分类列表刷新本地缓存：失败时沿用旧缓存（离线可用），不阻断账号激活。
+  // 须先于 activateAccount 声明（其 deps 直接引用本回调，渲染期求值不可命中 TDZ）
+  const loadCategories = useCallback(async () => {
+    try {
+      setCategories(await indexedDBService.getCategories());
+    } catch {
+      // 本地库不可用（如隐私模式）时从空列表开始
+    }
+    try {
+      const list = await apiService.getCategories();
+      setCategories(list);
+      await indexedDBService.saveCategories(list);
+    } catch {
+      // 拉取失败（离线/网络错误）：保留上面已回读的本地缓存值
+    }
+  }, []);
 
   const activateAccount = useCallback(async (token: string) => {
     const attempt = ++activation.current;
@@ -96,8 +119,9 @@ const AppContent: React.FC = () => {
     setMustChangePassword(!!user.must_change_password);
     setAuthToken(currentToken);
     syncManager.startAutoSync(30000);
+    void loadCategories();
     return true;
-  }, []);
+  }, [loadCategories]);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,6 +175,7 @@ const AppContent: React.FC = () => {
       page_size: PAGE_SIZE,
       status: filters.status || undefined,
       priority: filters.priority || undefined,
+      category: filters.category || undefined,
       search: filters.search || undefined,
       sort_by: filters.sortBy,
       sort_order: filters.sortOrder,
@@ -192,12 +217,31 @@ const AppContent: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: ['tasks'] });
   }, []);
 
+  // 分类管理成功后的本地即时生效（不等下一轮同步）：
+  // 删除分类时本地任务归"未分类"并刷新列表，与服务端归零语义一致
+  const handleCategoryDeleted = useCallback(async (deleted: Category, next: Category[]) => {
+    setCategories(next);
+    await indexedDBService.saveCategories(next);
+    await indexedDBService.zeroTasksInCategory(deleted.id);
+    setTasks(prev => prev.map(t => (t.category_id === deleted.id ? { ...t, category_id: 0 } : t)));
+    refreshTasks();
+  }, [refreshTasks]);
+
+  const handleCategoriesChanged = useCallback(async (next: Category[]) => {
+    setCategories(next);
+    await indexedDBService.saveCategories(next);
+  }, []);
+
   // 同步成功后刷新列表缓存：服务端生成的循环任务、其他设备变更需要重新拉取
+  // 分类列表同步刷新：他端增删改分类后，本端 Tab/表单/徽章保持一致
   useEffect(() => {
-    const onSynced = () => refreshTasks();
+    const onSynced = () => {
+      refreshTasks();
+      void loadCategories();
+    };
     window.addEventListener('todoapp:synced', onSynced);
     return () => window.removeEventListener('todoapp:synced', onSynced);
-  }, [refreshTasks]);
+  }, [refreshTasks, loadCategories]);
 
   // 筛选/搜索/排序变化时重置回第 1 页
   const handleFilterChange = (next: FilterState) => {
@@ -224,7 +268,7 @@ const AppContent: React.FC = () => {
     if (authToken) await syncManager.enqueueTaskMutation(task, op, payload);
   }, [authToken]);
 
-  const handleAddTaskFromForm = useCallback(async (title: string) => {
+  const handleAddTaskFromForm = useCallback(async (title: string, categoryId = 0) => {
     const revision = getAccountRevision();
     if (!title.trim()) return;
 
@@ -240,6 +284,7 @@ const AppContent: React.FC = () => {
       description: '',
       status: 'todo' as const,
       priority: 'medium' as const,
+      category_id: categoryId,
       is_deleted: false,
       last_modified: now,
     };
@@ -254,6 +299,7 @@ const AppContent: React.FC = () => {
         title: title,
         status: 'todo',
         priority: 'medium',
+        category_id: categoryId,
       }, 1);
     }
   }, [authToken]);
@@ -582,7 +628,14 @@ const AppContent: React.FC = () => {
 
       <main className="app-main">
         <TaskFilter filters={filters} onFilterChange={handleFilterChange} />
-        <TaskForm onAddTask={handleAddTaskFromForm} />
+        <CategoryTabs
+          categories={categories}
+          active={filters.category}
+          onChange={(value) => handleFilterChange({ ...filters, category: value })}
+          onManage={() => setShowCategoryManager(true)}
+          manageable={isOnline}
+        />
+        <TaskForm onAddTask={handleAddTaskFromForm} categories={categories} />
 
         {pagination && (
           <Pagination
@@ -611,6 +664,7 @@ const AppContent: React.FC = () => {
           onToggleStatus={handleToggleStatus}
           selectedTasks={selectedTasks}
           onReorder={filters.sortBy === 'manual' ? handleReorderTasks : undefined}
+          categories={categories}
         />
       </main>
 
@@ -619,6 +673,16 @@ const AppContent: React.FC = () => {
           task={editingTask}
           onSave={handleSaveTask}
           onClose={() => setEditingTask(null)}
+          categories={categories}
+        />
+      )}
+
+      {showCategoryManager && (
+        <CategoryManager
+          categories={categories}
+          onChanged={(next) => void handleCategoriesChanged(next)}
+          onDeleted={(deleted, next) => void handleCategoryDeleted(deleted, next)}
+          onClose={() => setShowCategoryManager(false)}
         />
       )}
 

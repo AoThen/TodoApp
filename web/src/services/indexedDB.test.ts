@@ -311,6 +311,45 @@ describe('indexedDBService', () => {
   });
 });
 
+describe('categories 分类本地缓存', () => {
+  it('saveCategories 全量回写并按 sort_order 读取', async () => {
+    await indexedDBService.saveCategories([
+      { id: 3, name: '其他', color: '#f59e0b', sort_order: 2 },
+      { id: 1, name: '工作', color: '#3b82f6', sort_order: 0 },
+      { id: 2, name: '生活', color: '#10b981', sort_order: 1 },
+    ]);
+    expect((await indexedDBService.getCategories()).map(c => c.name)).toEqual(['工作', '生活', '其他']);
+
+    // 全量覆盖：旧分类被清掉
+    await indexedDBService.saveCategories([{ id: 9, name: '新分类', color: '#111111', sort_order: 0 }]);
+    expect((await indexedDBService.getCategories()).map(c => c.id)).toEqual([9]);
+  });
+
+  it('zeroTasksInCategory 仅归零指定分类的任务', async () => {
+    const uid = uniqueUser();
+    const inCat = await indexedDBService.addTask(makeTask(uid, '在分类任务'));
+    const plain = await indexedDBService.addTask(makeTask(uid, '未分类任务'));
+    await indexedDBService.updateTask(inCat.local_id, { category_id: 9 });
+
+    const n = await indexedDBService.zeroTasksInCategory(9);
+    expect(n).toBe(1);
+    expect((await indexedDBService.getTaskByLocalId(inCat.local_id))?.category_id).toBe(0);
+    expect((await indexedDBService.getTaskByLocalId(plain.local_id))?.category_id).toBeUndefined();
+
+    // 未知/零分类无副作用
+    expect(await indexedDBService.zeroTasksInCategory(0)).toBe(0);
+    await indexedDBService.deleteTask(inCat.local_id);
+    await indexedDBService.deleteTask(plain.local_id);
+  });
+
+  it('clearAllLocalData 连分类缓存一并清空', async () => {
+    await indexedDBService.saveCategories([{ id: 1, name: '工作', color: '#000000', sort_order: 0 }]);
+    expect((await indexedDBService.getCategories()).length).toBe(1);
+    await indexedDBService.clearAllLocalData();
+    expect(await indexedDBService.getCategories()).toHaveLength(0);
+  });
+});
+
 it('isolates task data, queue and cursor by server/account and preserves the legacy store', async () => {
   const db = new IndexedDBService();
   const legacy = makeTask('legacy', 'unverified origin');

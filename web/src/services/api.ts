@@ -1,5 +1,5 @@
 import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
-import { Task, DeltaChange } from './indexedDB';
+import { Task, DeltaChange, Category } from './indexedDB';
 import { accountStorageKey, getAccountRevision, getVerifiedUserId, tokenUserId } from '../utils/accountScope';
 import { safeStorage } from '../utils/safeStorage';
 import { encrypt, decryptRaw, isEncryptionConfigured } from '../utils/crypto';
@@ -332,6 +332,8 @@ class ApiService {
     page_size?: number;
     status?: string;
     priority?: string;
+    /** 分类过滤：缺省/"all" = 全部；"0" = 未分类；数字 = 该分类 */
+    category?: string;
     search?: string;
     sort_by?: string;
     sort_order?: string;
@@ -358,7 +360,7 @@ class ApiService {
   }
 
   /** 获取单个任务（冲突解决"使用服务器版本"时拉取最新内容覆盖本地）。
-   *  服务端 DTO 主键为 id，本地模型为 server_id，在此完成映射 */
+    *  服务端 DTO 主键为 id，本地模型为 server_id，在此完成映射 */
   async getTask(id: number): Promise<Task> {
     const response = await this.client.get<Record<string, unknown>>(`/tasks/${id}`);
     const raw = response.data;
@@ -367,6 +369,28 @@ class ApiService {
       ...rest,
       server_id: serverId ?? id,
     } as unknown as Task;
+  }
+
+  // Category operations（在线管理 + 本地缓存：管理仅在线可用，拉取失败沿用旧缓存）
+  async getCategories(): Promise<Category[]> {
+    const response = await this.client.get<Category[]>('/categories');
+    return response.data ?? [];
+  }
+
+  async createCategory(name: string): Promise<Category> {
+    const response = await this.client.post<Category>('/categories', { name });
+    return response.data;
+  }
+
+  async renameCategory(id: number, name: string): Promise<Category> {
+    const response = await this.client.patch<Category>(`/categories/${id}`, { name });
+    return response.data;
+  }
+
+  /** 删除分类：服务端将其下任务归"未分类"并随变更序列下发；返回被归零任务数 */
+  async deleteCategory(id: number): Promise<{ status: string; tasks_reassigned: number }> {
+    const response = await this.client.delete<{ status: string; tasks_reassigned: number }>(`/categories/${id}`);
+    return response.data;
   }
 
   // Sync operations

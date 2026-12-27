@@ -3,6 +3,8 @@ import React from 'react';
 export interface FilterState {
   status: string;
   priority: string;
+  /** 分类过滤：'' = 全部；'0' = 未分类；数字 = 该分类（由分类 Tab 栏驱动） */
+  category: string;
   search: string;
   sortBy: string;
   sortOrder: string;
@@ -77,6 +79,7 @@ const TaskFilter: React.FC<TaskFilterProps> = ({ filters, onFilterChange }) => {
           onClick={() => onFilterChange({
             status: '',
             priority: '',
+            category: '',
             search: '',
             sortBy: 'created_at',
             sortOrder: 'desc'

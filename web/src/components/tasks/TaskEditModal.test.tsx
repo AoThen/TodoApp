@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import TaskEditModal from './TaskEditModal';
-import { Task } from '../../services/indexedDB';
+import { Task, Category } from '../../services/indexedDB';
 
 const baseTask: Task = {
   local_id: 'local-9',
@@ -18,10 +18,12 @@ const baseTask: Task = {
   last_modified: '2026-11-01T00:00:00Z',
 };
 
-function setup(overrides: Partial<Task> = {}) {
+function setup(overrides: Partial<Task> = {}, categories: Category[] = []) {
   const onSave = vi.fn();
   const onClose = vi.fn();
-  render(<TaskEditModal task={{ ...baseTask, ...overrides }} onSave={onSave} onClose={onClose} />);
+  render(
+    <TaskEditModal task={{ ...baseTask, ...overrides }} onSave={onSave} onClose={onClose} categories={categories} />
+  );
   return { onSave, onClose };
 }
 
@@ -36,7 +38,7 @@ describe('TaskEditModal', () => {
   it('编辑后保存回调携带合并字段', () => {
     const { onSave } = setup();
     fireEvent.change(screen.getByDisplayValue('旧标题'), { target: { value: '新标题' } });
-    // 状态/优先级/循环是 select（role=combobox）：[0]=状态，[1]=优先级，[2]=循环
+    // 状态/优先级/循环/分类是 select（role=combobox）：[0]=状态，[1]=优先级，[2]=循环，[3]=分类
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'done' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(onSave).toHaveBeenCalledTimes(1);
@@ -46,9 +48,20 @@ describe('TaskEditModal', () => {
       status: 'done',
       priority: 'medium',
       due_at: '2026-12-01',
+      category_id: 0,
       recurrence_type: '',
       recurrence_series_id: undefined,
     });
+  });
+
+  it('选择分类后保存携带 category_id', () => {
+    const cats: Category[] = [{ id: 5, name: '工作', color: '#3b82f6', sort_order: 0 }];
+    const { onSave } = setup({ category_id: 0 }, cats);
+    // 组合框：[0]=状态，[1]=优先级，[2]=循环，[3]=分类
+    fireEvent.change(screen.getAllByRole('combobox')[3], { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const payload = onSave.mock.calls[0][0] as Partial<Task>;
+    expect(payload.category_id).toBe(5);
   });
 
   it('设置循环规则后保存携带 recurrence_type 与新生成的系列 ID', () => {

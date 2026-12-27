@@ -192,6 +192,34 @@ describe('apiService', () => {
     expect((task as unknown as Record<string, unknown>).id).toBeUndefined();
   });
 
+  it('分类接口：列表/新增/更名/删除 请求转发与响应解包', async () => {
+    const catList = [{ id: 1, name: '工作', color: '#3b82f6', sort_order: 0 }];
+    getClient().get.mockResolvedValueOnce({ data: catList });
+    expect(await apiService.getCategories()).toEqual(catList);
+
+    getClient().post.mockResolvedValueOnce({ data: { id: 4, name: '健身', color: '#8b5cf6', sort_order: 3 } });
+    await apiService.createCategory('健身');
+    expect(getClient().post).toHaveBeenCalledWith('/categories', { name: '健身' });
+
+    getClient().patch.mockResolvedValueOnce({ data: { id: 4, name: '跑步', color: '#8b5cf6', sort_order: 3 } });
+    await apiService.renameCategory(4, '跑步');
+    expect(getClient().patch).toHaveBeenCalledWith('/categories/4', { name: '跑步' });
+
+    getClient().delete.mockResolvedValueOnce({ data: { status: 'deleted', tasks_reassigned: 2 } });
+    await apiService.deleteCategory(4);
+    expect(getClient().delete).toHaveBeenCalledWith('/categories/4');
+  });
+
+  it('getTasks：category 参数透传（空值跳过）', async () => {
+    getClient().get.mockResolvedValueOnce({ data: { tasks: [], pagination: { page: 1, pages: 1, total: 0 } } });
+    await apiService.getTasks({ page: 1, category: '0' });
+    expect(getClient().get).toHaveBeenCalledWith(expect.stringContaining('category=0'));
+
+    getClient().get.mockResolvedValueOnce({ data: { tasks: [], pagination: { page: 1, pages: 1, total: 0 } } });
+    await apiService.getTasks({ page: 1, category: undefined });
+    expect(getClient().get).not.toHaveBeenCalledWith(expect.stringContaining('category='));
+  });
+
   it('sync：提交增量变更并返回同步结果', async () => {
     getClient().post.mockResolvedValueOnce({ data: { server_changes: [], client_changes: [], last_cursor: 7 } });
 

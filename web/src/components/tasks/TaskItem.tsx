@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Task } from '../../services/indexedDB';
+import { Task, Category } from '../../services/indexedDB';
 
 interface TaskItemProps {
   task: Task;
@@ -10,6 +10,8 @@ interface TaskItemProps {
   isSelected: boolean;
   /** 手动排序（拖拽）：仅手动排序模式传入 */
   onReorder?: (draggedLocalId: string, targetLocalId: string) => void;
+  /** 本地分类缓存（徽章渲染；缓存中查不到的 category_id 不渲染徽章，按未分类处理） */
+  categories?: Category[];
 }
 
 const RECURRENCE_LABELS: Record<string, string> = {
@@ -19,7 +21,7 @@ const RECURRENCE_LABELS: Record<string, string> = {
   weekdays: '工作日',
 };
 
-const TaskItem: React.FC<TaskItemProps> = memo(({ task, onDelete, onToggleSelect, onEdit, onToggleStatus, isSelected, onReorder }) => {
+const TaskItem: React.FC<TaskItemProps> = memo(({ task, onDelete, onToggleSelect, onEdit, onToggleStatus, isSelected, onReorder, categories = [] }) => {
   const handleDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
     // 删除确认由上层对话框（ConfirmDialog）统一处理，任务行只负责上报
@@ -37,6 +39,10 @@ const TaskItem: React.FC<TaskItemProps> = memo(({ task, onDelete, onToggleSelect
 
   const dueLabel = task.due_at ? task.due_at.slice(0, 10) : '';
   const recurrenceLabel = task.recurrence_type ? RECURRENCE_LABELS[task.recurrence_type] : '';
+  // 分类徽章：本地缓存查不到该 ID（分类已删除/缓存未拉取）不渲染，等价"未分类"
+  const category = (task.category_id ?? 0) > 0
+    ? categories.find((c) => c.id === task.category_id)
+    : undefined;
 
   const dragProps = onReorder
     ? {
@@ -92,6 +98,15 @@ const TaskItem: React.FC<TaskItemProps> = memo(({ task, onDelete, onToggleSelect
         </span>
       )}
       {task.priority && <span className={`task-priority priority-${task.priority}`}>{task.priority}</span>}
+      {category && (
+        <span
+          className="task-category"
+          style={{ color: category.color, background: `${category.color}1a` }}
+          title={category.name}
+        >
+          {category.name}
+        </span>
+      )}
       <button onClick={handleDelete} className="delete-btn">Delete</button>
     </div>
   );
