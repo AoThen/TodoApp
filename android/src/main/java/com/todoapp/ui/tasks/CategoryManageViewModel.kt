@@ -21,7 +21,7 @@ import javax.inject.Inject
 class CategoryManageViewModel @Inject constructor(
     private val taskRepository: TaskRepository,
     @ApplicationContext private val context: Context
-) {
+) : androidx.lifecycle.ViewModel() {
 
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
     val categories: StateFlow<List<Category>> = _categories.asStateFlow()

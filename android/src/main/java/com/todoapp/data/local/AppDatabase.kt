@@ -45,17 +45,16 @@ data class Task(
 /** 用户自定义分类本地缓存（服务端 /categories 全量刷新；在线管理 + 离线沿用） */
 @Entity(
     tableName = "categories",
+    // 复合主键 (id, userId)：游客与登录账号、多账号切换的缓存互不冲突
+    primaryKeys = ["id", "userId"],
     indices = [
         Index(value = ["userId"]),
         Index(value = ["userId", "name"], unique = true)
     ]
 )
 data class Category(
-    // 服务端分类 ID（非自增：与同步协议一致；"未分类"是系统状态而非实体行，0 不入库）。
-    // 主键为 (id, userId) 复合：游客与登录账号、多账号切换的缓存互不冲突
-    @PrimaryKey
+    // 服务端分类 ID（非自增：与同步协议一致；"未分类"是系统状态而非实体行，0 不入库）
     val id: Long,
-    @PrimaryKey
     val userId: String,
     val name: String,
     val color: String = "",
