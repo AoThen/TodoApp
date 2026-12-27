@@ -14,6 +14,7 @@ type ServerTask = {
   title: string;
   status: string;
   is_deleted: boolean;
+  category_id: number;
 };
 
 type SyncChange = {
@@ -40,9 +41,9 @@ class DeviceB {
     return { Authorization: `Bearer ${this.token}` };
   }
 
-  async sync(changes: SyncChange[] = [], lastSyncAt = '1970-01-01T00:00:00Z') {
+  async sync(changes: SyncChange[] = [], lastCursor = 0) {
     const res = await this.request.post(`${API}/sync`, {
-      data: { last_sync_at: lastSyncAt, changes },
+      data: { last_cursor: lastCursor, changes },
       headers: this.headers(),
     });
     expect(res.ok(), `B 设备同步失败: ${res.status()} ${await res.text()}`).toBeTruthy();
@@ -50,7 +51,8 @@ class DeviceB {
       server_changes: Array<Record<string, unknown>>;
       client_changes: Array<Record<string, unknown>>;
       conflicts: Array<Record<string, unknown>>;
-      last_sync_at: string;
+      last_cursor: number;
+      has_more: boolean;
     };
   }
 
@@ -64,6 +66,15 @@ class DeviceB {
   async findTask(title: string): Promise<ServerTask | undefined> {
     return (await this.getTasks()).find(t => t.title === title && !t.is_deleted);
   }
+
+  async getCategoryIdByName(name: string): Promise<number> {
+    const res = await this.request.get(`${API}/categories`, { headers: this.headers() });
+    expect(res.ok(), `B 设备拉取分类失败: ${res.status()}`).toBeTruthy();
+    const body = await res.json();
+    const found = (body.data as Array<{ id: number; name: string }>).find(c => c.name === name);
+    expect(found, `未找到分类「${name}」`).toBeTruthy();
+    return found!.id;
+  }
 }
 
 async function login(page: Page) {
@@ -75,8 +86,9 @@ async function login(page: Page) {
   await expect(page.locator('input[placeholder="输入新任务..."]')).toBeVisible({ timeout: 15_000 });
 }
 
-async function createTaskViaUI(page: Page, title: string): Promise<Locator> {
+async function createTaskViaUI(page: Page, title: string, categoryLabel?: string): Promise<Locator> {
   await page.fill('input[placeholder="输入新任务..."]', title);
+  if (categoryLabel) await page.selectOption('.task-form-category', { label: categoryLabel });
   await page.click('button.add-task-btn');
   const item = page.locator('.task-item', { hasText: title });
   await expect(item).toBeVisible({ timeout: 15_000 });
@@ -224,5 +236,49 @@ test.describe('跨平台同步', () => {
 
     await manualSync(page);
     expect(await b.findTask(title)).toBeTruthy();
+  });
+
+  test('Web 建任务选择的分类随同步下发到 B 设备', async ({ page, request }) => {
+    const b = await DeviceB.create(request);
+    await login(page);
+
+    // 自建唯一分类，避免依赖共享库中默认分类的状态
+    const catName = `S-${Date.now()}`;
+    await page.click('.category-manage-btn');
+    await page.fill('.category-add input', catName);
+    await page.click('.category-add button[type="submit"]');
+    const tab = page.getByRole('button', { name: catName, exact: true });
+    await expect(tab).toBeVisible({ timeout: 15_000 });
+    await page.click('.category-manager-close');
+
+    const title = `分类同步任务-${Date.now()}`;
+    await createTaskViaUI(page, title, catName);
+    await manualSync(page);
+    // 等待任务确实落库（手动同步完成），再让 B 设备拉增量
+    await expect.poll(async () => (await b.findTask(title)) !== undefined, { timeout: 15_000 }).toBe(true);
+
+    // B 设备经同步协议拉取增量：server_changes 条目的 category_id 应与分类一致
+    const categoryID = await b.getCategoryIdByName(catName);
+    const syncResult = await b.sync();
+    const change = syncResult.server_changes.find((sc) => sc.title === title);
+    expect(change, `B 设备应经 server_changes 收到任务「${title}」`).toBeTruthy();
+    expect(change!.category_id).toBe(categoryID);
+
+    // 清理：先删除任务并同步，再删除分类（避免共享 E2E 库累积脏数据）
+    const item = page.locator('.task-item', { hasText: title });
+    await item.locator('.delete-btn').click();
+    await page.locator('.modal-content .btn-danger').click();
+    await expect(item).toHaveCount(0, { timeout: 15_000 });
+    await manualSync(page);
+    await page.click('.category-manage-btn');
+    await page
+      .locator('.category-item', { hasText: catName })
+      .getByRole('button', { name: '删除', exact: true })
+      .click();
+    await page
+      .locator('.category-item', { hasText: catName })
+      .getByRole('button', { name: '确认删除', exact: true })
+      .click();
+    await expect(tab).toHaveCount(0, { timeout: 15_000 });
   });
 });
