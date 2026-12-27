@@ -18,7 +18,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.runBlocking
-import okhttp3.MediaType
 import okhttp3.ResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -147,7 +146,7 @@ class CategoryManageViewModelTest {
     fun `delete 失败时不清零任务`() {
         stubList(emptyList())
         coEvery { mockApi.deleteCategory(any()) } returns
-            retrofit2.Response.error(409, ResponseBody.create(MediaType.get("application/json"), "{}"))
+            retrofit2.Response.error(409, ResponseBody.create(okhttp3.MediaType.parse("application/json"), "{}"))
         coEvery { taskRepository.getCategories(any()) } returns cats
 
         val result = runBlocking { viewModel.delete(1) }

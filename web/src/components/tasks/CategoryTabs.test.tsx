@@ -48,4 +48,16 @@ describe('CategoryTabs', () => {
     expect(screen.getByRole('button', { name: '全部' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '未分类' })).toBeInTheDocument();
   });
+
+  it('自定义分类选中时按分类色高亮，点击回传该分类 ID', () => {
+    const onChange = vi.fn();
+    render(<CategoryTabs categories={cats} active="1" onChange={onChange} onManage={vi.fn()} manageable />);
+
+    const workTab = screen.getByRole('button', { name: '工作' });
+    expect(workTab).toHaveClass('active');
+    expect(workTab.className).toContain('active');
+
+    fireEvent.click(screen.getByRole('button', { name: '生活' }));
+    expect(onChange).toHaveBeenCalledWith('2');
+  });
 });

@@ -100,4 +100,30 @@ describe('CategoryManager', () => {
     expect(onDeleted).not.toHaveBeenCalled();
     expect(await screen.findByText('工作')).toBeInTheDocument();
   });
+
+  it('重命名失败显示兜底文案且列表不变', async () => {
+    vi.mocked(apiService.renameCategory).mockRejectedValue(new Error('network down'));
+    const { onChanged } = setup();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '重命名' })[0]);
+    const input = screen.getByDisplayValue('工作') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '坏名' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('重命名失败')).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('删除失败显示服务端错误消息且列表不变', async () => {
+    vi.mocked(apiService.deleteCategory).mockRejectedValue({
+      response: { data: { error: '删除失败：任务数超限' } },
+    });
+    const { onDeleted } = setup();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+
+    expect(await screen.findByText('删除失败：任务数超限')).toBeInTheDocument();
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
 });

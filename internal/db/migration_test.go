@@ -162,7 +162,8 @@ func TestV2MigrationCleansLegacyDebt(t *testing.T) {
 		t.Fatalf("未知邮箱登录审计应可写入（login_logs 外键已移除）: %v", err)
 	}
 	var version int
-	if err := DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
-		t.Fatalf("user_version 应为 2，got %d err=%v", version, err)
+	// InitDB 同一事务内连跑 v2 债务清理与 v3 分类补装，最终版本号为 3
+	if err := DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("user_version 应为 3，got %d err=%v", version, err)
 	}
 }

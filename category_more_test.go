@@ -211,7 +211,7 @@ func TestSyncCategoryTolerance(t *testing.T) {
 		"client_version": 0,
 	}
 	// 先让任务有 server_id：重发 insert（幂等回执）再取 server_changes 的 ID
-	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{
+	_, out = syncChanges(t, userTok, 0, []map[string]interface{}{
 		{
 			"local_id": "cat-tol-a", "op": "insert",
 			"payload": map[string]interface{}{"title": "容错任务", "category_id": created.ID}, "client_version": 0,
