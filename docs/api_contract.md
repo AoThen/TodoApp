@@ -6,11 +6,29 @@ API Contract (High-Level)
   - Request: cookie-based refresh_token; and/or Authorization: Bearer <access_token> as fallback
   - Response: { access_token, expires_in }
 - /api/v1/sync
-  - Request: { last_sync_at, changes: [ { local_id, op, payload, client_version } ] }
-  - Response: { server_changes, client_changes, last_sync_at, conflicts }
+  - Request: { last_cursor, changes: [ { local_id, op, payload, client_version } ] }
+  - Response: { server_changes, client_changes, last_cursor, has_more, conflicts }
+  - 任务 insert/update delta 的 payload 可携带 `category_id`（int64，0=未分类；insert 缺省 0、update 缺省保持原值），`server_changes` 任务条目携带 `category_id`（即时删除回执除外）
+  - 容错语义：delta 携带的 category_id 不存在或已被删除时服务端置 0（未分类），不拒绝整条 delta，避免客户端同步队列滞留
+- /api/v1/categories
+  - GET /categories
+    - Response: [ { id, name, color, sort_order } ]（当前用户全部分类；各端在账号激活/每轮同步成功后拉取刷新本地缓存）
+  - POST /categories
+    - Request: { name }（1–20 个 UTF-8 字符，服务端 trim）
+    - Response: 201 { id, name, color, sort_order }；颜色服务端按 palette 自动分配
+    - 错误: 400 名称空/超长/已达 20 个上限；409 重名（UNIQUE(user_id,name) 并发兜底）
+  - PATCH /categories/{id}
+    - Request: { name }
+    - Response: 200 更新后的 { id, name, color, sort_order }
+    - 错误: 400 非法名称；404 分类不存在或非本用户；409 与已存在分类重名
+  - DELETE /categories/{id}
+    - Response: 200 { status: "deleted", tasks_reassigned: N }（其下未删除任务归"未分类"，逐任务分配独立 change_seq 随增量序列下发其他设备；软删任务保留原 category_id，恢复时若分类已删则归零）
+    - 错误: 404 分类不存在或非本用户
 - /api/v1/export
   - Method: GET with query parameters `type` (`tasks`) and `format` (`json`|`csv`), requires Authorization header
   - Response: file content in requested format
+  - 导出附带任务 `category` 分类名（未分类为空串）供导入回环匹配；JSON 导出同时保留 `category_id`，CSV 仅含分类名列
 - /api/v1/import
   - Request: data payload in JSON/CSV; requires same schema as export
   - Response: success/failure with details
+  - 分类映射优先级：JSON 显式 `category_id`（须属当前用户）＞ 分类名匹配/自动创建（CSV 仅按分类名）；失败/达 20 个上限则回退 0 未分类，不阻断导入
