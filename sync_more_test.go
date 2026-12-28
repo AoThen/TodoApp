@@ -214,13 +214,13 @@ func TestSyncUpdateOnSoftDeletedTaskRejected(t *testing.T) {
 		t.Errorf("拒绝回执 server_id 应为 0, got %v", rr)
 	}
 
-	// 任务保持软删态：更新 echo 不得复活
-	var deleted int
+	// 任务保持软删态：更新 echo 不得复活（is_deleted 列驱动层为 bool 类型）
+	var deleted bool
 	if err := db.DB.QueryRow("SELECT is_deleted FROM tasks WHERE id=?", serverID).Scan(&deleted); err != nil {
 		t.Fatalf("软删任务行应仍在: %v", err)
 	}
-	if deleted != 1 {
-		t.Errorf("update 被拒后任务不应被复活: is_deleted=%d", deleted)
+	if !deleted {
+		t.Errorf("update 被拒后任务不应被复活: is_deleted=%v", deleted)
 	}
 }
 
