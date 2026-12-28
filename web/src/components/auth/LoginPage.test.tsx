@@ -57,6 +57,17 @@ describe('LoginPage', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
+  it('服务端返回 error 键时展示具体失败原因', async () => {
+    login.mockRejectedValue(Object.assign(new Error('423'), {
+      response: { data: { error: '账户已锁定，请30分钟后再试' } },
+    }));
+    render(<LoginPage onSuccess={vi.fn()} />);
+
+    await fillAndSubmit('user@test.local', 'wrong');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('账户已锁定，请30分钟后再试');
+  });
+
   it('提交过程中按钮禁用，结束后恢复', async () => {
     let resolveLogin!: (v: { access_token: string; expires_in: number }) => void;
     login.mockReturnValue(new Promise((resolve) => { resolveLogin = resolve; }));

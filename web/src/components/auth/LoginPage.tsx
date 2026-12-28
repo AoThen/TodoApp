@@ -20,9 +20,12 @@ const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
     try {
       const { access_token } = await apiService.login(email, password);
       await onSuccess(access_token);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Login failed:', err);
-      setError('登录失败，请检查账号、密码和网络连接');
+      // 服务端错误契约为 {"error": "..."}：展示具体原因（如锁定、限流、密码错误），
+      // 网络类失败（无 response）回退通用文案
+      const axErr = err as { response?: { data?: { error?: string } } };
+      setError(axErr?.response?.data?.error || '登录失败，请检查账号、密码和网络连接');
     } finally {
       setSubmitting(false);
     }

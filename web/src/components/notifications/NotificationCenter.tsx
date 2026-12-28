@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Notification, NotificationService, NotificationFilters } from '../../services/notification';
 import { apiService } from '../../services/api';
 import NotificationItem from './NotificationItem';
@@ -18,7 +18,8 @@ const NotificationCenter: React.FC<NotificationCenterProps> = ({ onClose, onUpda
   const [filters, setFilters] = useState<NotificationFilters>({});
   const [error, setError] = useState<string | null>(null);
 
-  const notificationService = new NotificationService(apiService.getClient());
+  // 无状态服务单例：避免每次渲染都 new 一个新实例（与 NotificationSystem 的 useMemo 口径一致）
+  const notificationService = useMemo(() => new NotificationService(apiService.getClient()), []);
 
   const loadNotifications = async () => {
     try {

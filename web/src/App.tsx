@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { indexedDBService, Task, Category } from './services/indexedDB';
 import { apiService, accountScopeFor } from './services/api';
@@ -27,6 +27,7 @@ import NotificationSystem from './components/NotificationSystem';
 import { safeStorage } from './utils/safeStorage';
 import { getAccountRevision, setAccountScope, tokenUserId } from './utils/accountScope';
 import { makeUniqueId } from './utils/uniqueId';
+import { useDebouncedValue } from './utils/debounce';
 import { toast, ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import './App.css';
@@ -78,6 +79,21 @@ const AppContent: React.FC = () => {
     sortBy: 'created_at',
     sortOrder: 'desc',
   });
+  // 搜索框高频输入：UI 即时响应（filters.search），网络请求按 300ms 防抖值触发，
+  // 避免每击键一次 /tasks 请求。queryFilters 仅依赖稳定字段，输入期间引用不变，
+  // React Query 的 queryKey 不抖动
+  const debouncedSearch = useDebouncedValue(filters.search, 300);
+  const queryFilters = useMemo(
+    () => ({
+      status: filters.status,
+      priority: filters.priority,
+      category: filters.category,
+      search: debouncedSearch,
+      sortBy: filters.sortBy,
+      sortOrder: filters.sortOrder,
+    }),
+    [filters.status, filters.priority, filters.category, filters.sortBy, filters.sortOrder, debouncedSearch]
+  );
   // 分类本地缓存（IndexedDB 按账号隔离；登录/每轮同步前拉取刷新，失败沿用旧缓存）
   const [categories, setCategories] = useState<Category[]>([]);
   const [showCategoryManager, setShowCategoryManager] = useState(false);
@@ -167,18 +183,18 @@ const AppContent: React.FC = () => {
     };
   }, [activateAccount]);
 
-  // 服务端任务列表：随登录态、分页与筛选条件自动拉取
+  // 服务端任务列表：随登录态、分页与筛选条件自动拉取（搜索走防抖值）
   const tasksQuery = useQuery({
-    queryKey: ['tasks', authToken, page, filters],
+    queryKey: ['tasks', authToken, page, queryFilters],
     queryFn: () => apiService.getTasks({
       page,
       page_size: PAGE_SIZE,
-      status: filters.status || undefined,
-      priority: filters.priority || undefined,
-      category: filters.category || undefined,
-      search: filters.search || undefined,
-      sort_by: filters.sortBy,
-      sort_order: filters.sortOrder,
+      status: queryFilters.status || undefined,
+      priority: queryFilters.priority || undefined,
+      category: queryFilters.category || undefined,
+      search: queryFilters.search || undefined,
+      sort_by: queryFilters.sortBy,
+      sort_order: queryFilters.sortOrder,
     }),
     enabled: !!authToken,
   });
@@ -304,7 +320,9 @@ const AppContent: React.FC = () => {
     }
   }, [authToken]);
 
-  const handleToggleStatus = async (task: Task) => {
+  // memo 化的 TaskList 要求回调引用稳定：任意状态变化（如搜索输入）不得
+  // 因 handler 重建击穿 memo 导致全量重渲染
+  const handleToggleStatus = useCallback(async (task: Task) => {
     const revision = getAccountRevision();
     const newStatus = task.status === 'done' ? 'todo' : 'done';
     const now = new Date().toISOString();
@@ -327,9 +345,9 @@ const AppContent: React.FC = () => {
       // client_version 语义：客户端所见版本号（服务端据此做乐观并发校验）
       await enqueueTaskChange(task, 'update', { status: newStatus });
     }
-  };
+  }, [authToken, enqueueTaskChange]);
 
-  const handleSaveTask = async (updates: Partial<Task>) => {
+  const handleSaveTask = useCallback(async (updates: Partial<Task>) => {
     const revision = getAccountRevision();
     if (!editingTask) return;
     const now = new Date().toISOString();
@@ -352,7 +370,7 @@ const AppContent: React.FC = () => {
     if (authToken) {
       await enqueueTaskChange(editingTask, 'update', { ...updates });
     }
-  };
+  }, [editingTask, authToken, enqueueTaskChange]);
 
   // 手动排序：拖拽落点以中点插入法计算新 sort_order，仅产生一条 update delta；
   // 服务端分页/筛选下取可视相邻项中点仍等价于全局正确位置
@@ -393,12 +411,13 @@ const AppContent: React.FC = () => {
 
   const [confirmDeleteTask, setConfirmDeleteTask] = useState<Task | null>(null);
 
-  // 删除确认统一走 ConfirmDialog：先上报再确认，原生对话框会阻塞整页且样式生硬
-  const handleDeleteTask = (task: Task) => {
+  // 删除确认统一走 ConfirmDialog：先上报再确认，原生对话框会阻塞整页且样式生硬。
+  // memo 化的 TaskList 要求回调引用稳定（含 onDeleteTask），否则搜索输入仍会击穿 memo
+  const handleDeleteTask = useCallback((task: Task) => {
     setConfirmDeleteTask(task);
-  };
+  }, []);
 
-  const executeDeleteTask = async (task: Task) => {
+  const executeDeleteTask = useCallback(async (task: Task) => {
     try {
       const revision = getAccountRevision();
       await indexedDBService.deleteTask(task.local_id);
@@ -415,9 +434,9 @@ const AppContent: React.FC = () => {
       // 无论成功/失败/账号切换提前返回，对话框都要关闭，避免旧账号任务的确认框滞留界面
       setConfirmDeleteTask(null);
     }
-  };
+  }, [authToken, enqueueTaskChange]);
 
-  const toggleTaskSelection = (localId: string, checked: boolean) => {
+  const toggleTaskSelection = useCallback((localId: string, checked: boolean) => {
     const newSelected = new Set(selectedTasks);
     if (checked) {
       newSelected.add(localId);
@@ -426,7 +445,7 @@ const AppContent: React.FC = () => {
       setSelectAll(false);
     }
     setSelectedTasks(newSelected);
-  };
+  }, [selectedTasks]);
 
   const handleSelectAll = (checked: boolean) => {
     setSelectAll(checked);
@@ -438,7 +457,7 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const handleBatchDelete = async () => {
+  const handleBatchDelete = useCallback(async () => {
     const revision = getAccountRevision();
     if (!authToken) {
       toast.error('请先登录');
@@ -456,7 +475,8 @@ const AppContent: React.FC = () => {
     const taskIds = tasksToDelete.map(t => t.server_id).filter((id): id is number => typeof id === 'number') as number[];
 
     try {
-      setIsLoading(true);
+      // 不使用全局 setIsLoading：整页 Loading 会卸载 Header/NotificationSystem，
+      // 每次批删都拆掉并重建 WebSocket。确认弹窗自带 loading 态即可
       // 服务端单次批量删除上限 500：超限分片调用，避免整批 400 无响应
       const CHUNK = 500;
       const chunks: number[][] = [];
@@ -494,27 +514,8 @@ const AppContent: React.FC = () => {
       console.error('Batch delete failed:', error);
       toast.error('批量删除失败');
       setShowBatchConfirm(false);
-    } finally {
-      setIsLoading(false);
     }
-  };
-
-  const handleUndo = async () => {
-    try {
-      setIsLoading(true);
-      await Promise.all(undoTaskIds.map(id => apiService.restoreTask(id)));
-
-      // 撤销后刷新任务列表
-      refreshTasks();
-
-      setUndoTaskIds([]);
-    } catch (error) {
-      console.error('Undo failed:', error);
-      toast.error('撤销失败');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, [authToken, selectedTasks, tasks, enqueueTaskChange]);
 
   const handleManualSync = async () => {
     if (!authToken) {

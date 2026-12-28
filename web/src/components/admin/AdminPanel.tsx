@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { safeStorage } from '../../utils/safeStorage';
-import { adminService, User } from '../../services/admin';
+import { apiService } from '../../services/api';
 import UserManagement from './UserManagement';
 import SystemLogs from './SystemLogs';
 import SystemConfig from './SystemConfig';
@@ -25,11 +24,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onBack }) => {
 
   const checkAdminStatus = async () => {
     try {
-      const users = await adminService.getUsers();
-      const currentUserEmail = safeStorage.get('user_email');
-      const currentUser = users.users.find((u: User) => u.email === currentUserEmail);
-      
-      if (currentUser && currentUser.role === 'admin') {
+      // 以会话自身的 role 判定：旧实现翻用户列表第一页（默认 20 条）找邮箱，
+      // 管理员不在第一页会被误判"无权限"
+      const me = await apiService.getCurrentUser();
+      if (me.role === 'admin') {
         setIsAdmin(true);
       } else {
         setError('您没有管理员权限');

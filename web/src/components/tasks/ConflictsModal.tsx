@@ -103,6 +103,8 @@ const ConflictsModal: React.FC = () => {
           await forgetConflict(conflict.id);
         } else {
           const clientVersion = conflict.server_version ?? localTask.server_version;
+          // 全量本地快照重放（对齐 Android 端全量重放语义）：分类/排序/循环字段仅在本地
+          // 确有值时携带（显式 0/空串也是本地值），避免缺省 payload 误清服务端配置
           const payload: Record<string, unknown> = {
             id: conflict.server_id,
             title: localTask.title,
@@ -113,6 +115,19 @@ const ConflictsModal: React.FC = () => {
           // 仅在本地确有截止时间时携带，避免误清服务端已设置的 due_at
           if (localTask.due_at) {
             payload.due_at = localTask.due_at;
+          }
+          if (localTask.category_id !== undefined) {
+            payload.category_id = localTask.category_id;
+          }
+          if (localTask.sort_order !== undefined) {
+            payload.sort_order = localTask.sort_order;
+          }
+          // 空串表示用户清除了循环，须显式携带（服务端空串 = 清除规则）
+          if (localTask.recurrence_type !== undefined) {
+            payload.recurrence_type = localTask.recurrence_type;
+          }
+          if (localTask.recurrence_series_id) {
+            payload.recurrence_series_id = localTask.recurrence_series_id;
           }
           await syncManager.enqueueLocalChange('update', payload, clientVersion);
           await forgetConflict(conflict.id);

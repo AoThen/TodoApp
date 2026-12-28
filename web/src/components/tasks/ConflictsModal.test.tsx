@@ -98,6 +98,10 @@ const localTask = {
   updated_at: '2026-11-20T00:00:00Z',
   is_deleted: false,
   last_modified: '2026-11-20T00:00:00Z',
+  category_id: 3,
+  sort_order: 1.5,
+  recurrence_type: 'daily',
+  recurrence_series_id: 'series-x',
 };
 
 beforeEach(() => {
@@ -176,6 +180,7 @@ describe('ConflictsModal', () => {
     expect(enqueueLocalChange).toHaveBeenCalledTimes(1);
     const [op, payload, clientVersion] = enqueueLocalChange.mock.calls[0];
     expect(op).toBe('update');
+    // 全量本地快照重放：分类/排序/循环字段一并携带，避免"保留本地"静默丢失这些改动
     expect(payload).toMatchObject({
       id: 42,
       title: '本地标题',
@@ -183,10 +188,52 @@ describe('ConflictsModal', () => {
       status: 'in_progress',
       priority: 'high',
       due_at: '2026-12-01T00:00:00Z',
+      category_id: 3,
+      sort_order: 1.5,
+      recurrence_type: 'daily',
+      recurrence_series_id: 'series-x',
     });
     expect(clientVersion).toBe(8);
     expect(clearConflict).toHaveBeenCalledWith(CONFLICT_ID);
     expect(toastSuccess).toHaveBeenCalledWith('已保留本地版本');
+  });
+
+  it('可选扩展字段缺省时重放不携带（避免误清服务端已有配置）', async () => {
+    getTaskByServerId.mockResolvedValue({
+      ...localTask,
+      category_id: undefined,
+      sort_order: undefined,
+      recurrence_type: undefined,
+      recurrence_series_id: undefined,
+    });
+    await renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('保留本地'));
+    });
+
+    const [, payload] = enqueueLocalChange.mock.calls[0];
+    expect(payload).not.toHaveProperty('category_id');
+    expect(payload).not.toHaveProperty('sort_order');
+    expect(payload).not.toHaveProperty('recurrence_type');
+    expect(payload).not.toHaveProperty('recurrence_series_id');
+  });
+
+  it('本地清除循环（recurrence_type 为空串）时重放显式携带以清除服务端规则', async () => {
+    getTaskByServerId.mockResolvedValue({
+      ...localTask,
+      recurrence_type: '',
+      recurrence_series_id: undefined,
+    });
+    await renderWithConflict();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('保留本地'));
+    });
+
+    const [, payload] = enqueueLocalChange.mock.calls[0];
+    expect(payload).toHaveProperty('recurrence_type', '');
+    expect(payload).not.toHaveProperty('recurrence_series_id');
   });
 
   it('冲突记录缺少版本号时回退到本地任务的版本号', async () => {

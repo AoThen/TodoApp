@@ -82,6 +82,11 @@ const DevicePairing: React.FC<DevicePairingProps> = ({ onClose }) => {
       console.error('初始化配对失败:', err);
       if (err.response?.status === 409) {
         setPaired(true);
+      } else {
+        // 非"已配对"失败不得静默：二维码区域会空白，用户无从知晓，须展示原因供排查/重试。
+        // 服务端错误取契约键 error；无响应体（网络/异常）回退字符串化错误，避免拼出 "undefined"
+        const reason = err.response?.data?.error || String(err?.message ?? err);
+        setError('配对初始化异常: ' + reason);
       }
     }
   };

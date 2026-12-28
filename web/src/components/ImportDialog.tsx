@@ -37,15 +37,20 @@ const ImportDialog: React.FC<ImportDialogProps> = ({ isOpen, onClose, onImportSu
 
     setFile(selectedFile);
     setError('');
+    // 换文件先清旧预览，避免上一个合法 JSON 的预览残留到新选文件解析失败的场景
+    setPreviewData(null);
 
+    // 按文件名/类型探测格式；无法判定时沿用当前手动选择（旧值闭包不可靠，须在本地推导）
+    let detected: 'json' | 'csv' | null = null;
     if (selectedFile.type.includes('json') || selectedFile.name.endsWith('.json')) {
-      setFormat('json');
+      detected = 'json';
     } else if (selectedFile.type.includes('csv') || selectedFile.name.endsWith('.csv')) {
-      setFormat('csv');
+      detected = 'csv';
     }
+    if (detected) setFormat(detected);
 
-    // 预览文件内容JSON文件
-    if (format === 'json') {
+    // 预览文件内容JSON文件（按实际生效格式判断，避免用切换前的旧值误判）
+    if ((detected ?? format) === 'json') {
       const reader = new FileReader();
       reader.onload = (e: ProgressEvent<FileReader>) => {
         try {
@@ -197,16 +202,6 @@ const ImportDialog: React.FC<ImportDialogProps> = ({ isOpen, onClose, onImportSu
               </div>
             </div>
           )}
-
-          <div className="import-upload">
-            <button 
-              className="btn btn-primary" 
-              onClick={handleUpload} 
-              disabled={isUploading || !file}
-            >
-              {isUploading ? '导入中...' : '开始导入'}
-            </button>
-          </div>
 
           <div className="import-help">
             <h4>导入说明</h4>
