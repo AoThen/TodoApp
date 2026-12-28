@@ -3,7 +3,7 @@
 ## 现状分析
 后端（Go）已具备认证、任务、同步、通知、设备配对、管理员等集成测试与单元测试；
 前端（Vitest + React Testing Library）覆盖全部组件目录与服务层，另有 Playwright 冒烟 E2E；
-Android 具备 6 个单元测试与 2 个 instrumentation 测试（后者受 CI 无 KVM 限制无法云端执行）。
+Android 具备 6 个单元测试与 2 个 instrumentation 测试（后者由 android-e2e.yml 在托管 runner 的 KVM 模拟器执行）。
 当前重点是补齐跨平台同步 E2E 与管理员 E2E 场景。
 
 ## 测试策略

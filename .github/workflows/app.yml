@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - master
     paths:
       - 'android/**'
       - 'tailnet/**'
@@ -97,9 +96,8 @@ jobs:
           path: android/build/outputs/apk/debug/
           retention-days: 7
 
-      - name: Run unit tests
-        run: ./gradlew test
-        working-directory: android
+      # 单元测试由 ci.yml 的 android-test job 负责（testDebugUnitTest + lint），
+      # 此处不再重复跑 ./gradlew test，避免 android/** 变更时两套流水线双重执行
 
   release:
     name: Release 正式签名构建

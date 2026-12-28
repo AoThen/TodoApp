@@ -430,10 +430,8 @@ MIT License
 - [AGENTS.md](AGENTS.md) - 开发者指南（给 AI 代理的编码指南）
 - [DEPLOYMENT.md](DEPLOYMENT.md) - 详细部署指南
 - [docs/ui_revamp_plan.md](docs/ui_revamp_plan.md) - UI 改版与工程化实施方案
-- [SECURITY_REVIEW.md](SECURITY_REVIEW.md) - 安全审查报告
-- [ANDROID_INTEGRATION_GUIDE.md](ANDROID_INTEGRATION_GUIDE.md) - Android 集成指南
 - [docs/android-device-acceptance.md](docs/android-device-acceptance.md) - Android 真机验收人工测试流程
-- [NOTIFICATION_IMPLEMENTATION_COMPLETE.md](NOTIFICATION_IMPLEMENTATION_COMPLETE.md) - 通知系统实现报告
+- 历史一次性报告（安全审查/集成指南/通知实现等）已归档至 [docs/archive/](docs/archive/)
 
 ---
 
