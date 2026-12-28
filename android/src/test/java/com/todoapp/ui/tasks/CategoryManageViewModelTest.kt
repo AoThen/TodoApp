@@ -22,7 +22,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -103,7 +102,6 @@ class CategoryManageViewModelTest {
         assertTrue(result is Result.Success<*>)
         assertEquals(3, viewModel.categories.value.size)
         assertEquals("健身", viewModel.categories.value[2].name)
-        assertFalse(viewModel.busy.value)
         io.mockk.coVerify(exactly = 0) { taskRepository.zeroTaskCategoryId(any(), any()) }
     }
 
@@ -161,6 +159,5 @@ class CategoryManageViewModelTest {
         val result = runBlocking { viewModel.add("   ") }
         assertTrue(result is Result.Error)
         io.mockk.coVerify(exactly = 0) { mockApi.createCategory(any()) }
-        assertFalse(viewModel.busy.value)
     }
 }

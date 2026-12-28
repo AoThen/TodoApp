@@ -36,7 +36,9 @@ class CategoryManageBottomSheet : BottomSheetDialogFragment() {
 
     private val adapter = CategoryAdapter(
         onRename = { category, target ->
-            lifecycleScope.launch {
+            // viewLifecycleOwner：回调经 binding 访问，弹层 dismiss（onDestroyView 置空 _binding）后
+            // Fragment 级 scope 仍存活的请求返回会 NPE；view 销毁即取消
+            viewLifecycleOwner.lifecycleScope.launch {
                 val result = viewModel.rename(category.id, target)
                 if (result is com.todoapp.utils.Result.Error) {
                     showError(result.exception.message ?: getString(R.string.category_rename_error))
@@ -78,7 +80,7 @@ class CategoryManageBottomSheet : BottomSheetDialogFragment() {
             val imm = requireContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(binding.etCategoryName.windowToken, 0)
             binding.etCategoryName.setText("")
-            lifecycleScope.launch {
+            viewLifecycleOwner.lifecycleScope.launch {
                 val result = viewModel.add(name)
                 if (result is com.todoapp.utils.Result.Error) {
                     showError(result.exception.message ?: getString(R.string.category_add_error))
@@ -105,7 +107,7 @@ class CategoryManageBottomSheet : BottomSheetDialogFragment() {
             .setTitle(getString(R.string.category_delete_title, category.name))
             .setMessage(R.string.category_delete_confirm_message)
             .setPositiveButton(R.string.category_delete) { _, _ ->
-                lifecycleScope.launch {
+                viewLifecycleOwner.lifecycleScope.launch {
                     val result = viewModel.delete(category.id)
                     if (result is com.todoapp.utils.Result.Error) {
                         showError(result.exception.message ?: getString(R.string.category_delete_error))

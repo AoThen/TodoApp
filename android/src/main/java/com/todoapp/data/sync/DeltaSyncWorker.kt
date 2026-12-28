@@ -9,8 +9,10 @@ import com.todoapp.data.local.DeltaChange
 import com.todoapp.data.local.SyncMeta
 import com.todoapp.data.local.Task
 import com.todoapp.data.remote.DeltaChangeRequest
+import com.todoapp.data.remote.FieldConflict
 import com.todoapp.data.remote.RetrofitClient
 import com.todoapp.data.remote.SyncRequest
+import com.todoapp.data.remote.SyncResponse
 import com.todoapp.config.AppConfig
 import com.todoapp.config.SyncConfig
 import com.todoapp.utils.DateTimeUtils
@@ -202,8 +204,9 @@ class DeltaSyncWorker(
                                 // version_conflict 除外：服务端因并发修改拒绝了本次编辑，
                                 // 保留 delta 下一轮重发（届时按 CV 失配走智能合并，编辑不丢）
                                 database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "update")
-                            } else if (clientChange.reason == "not_found" && localTask != null && localTask.serverId != null) {
-                                // 服务端返回 reason=not_found：任务已硬删，本地同步软删并清理 delta
+                            } else if ((clientChange.reason == "not_found" || clientChange.reason == "already_deleted") && localTask != null && localTask.serverId != null) {
+                                // 服务端返回 reason=not_found：任务已硬删；already_deleted：任务已被他端软删。
+                                // 本地同步软删并清理 delta（删除态亦随服务端变更拉取送达，二者幂等）
                                 database.taskDao().softDeleteTask(localTask.id, DateTimeUtils.getCurrentTimestamp())
                                 database.deltaQueueDao().deleteDeltasByLocalIdAndOp(clientChange.localId, "update")
                             }
@@ -213,120 +216,34 @@ class DeltaSyncWorker(
                     }
                 }
 
-                // 再应用服务端变更：按 serverId 匹配本地任务；不存在且未删除 → 其他设备新建的任务，插入本地
-                for (serverChange in syncResponse.serverChanges) {
-                    val existing = database.taskDao().getTaskByServerId(userId, serverChange.id)
-                    if (existing != null) {
-                        if (serverChange.isDeleted) {
-                            database.taskDao().softDeleteTask(existing.id, serverChange.updatedAt)
-                            continue
-                        }
-                        // 本地仍有待上传的修改时保留本地值：服务端 insert 回显/冲突合并结果
-                        // 携带的可能是创建时旧值，直接覆盖会冲掉尚未同步的离线编辑
-                        val pendingMutations = database.deltaQueueDao().countPendingMutations(existing.localId)
-                        if (pendingMutations > 0) {
-                            continue
-                        }
-                        database.taskDao().updateTask(
-                            existing.copy(
-                                serverId = serverChange.id,
-                                serverVersion = serverChange.serverVersion,
-                                title = serverChange.title ?: existing.title,
-                                description = serverChange.description ?: existing.description,
-                                status = serverChange.status ?: existing.status,
-                                priority = serverChange.priority ?: existing.priority,
-                                dueAt = serverChange.dueAt ?: existing.dueAt,
-                                // completed_at 以服务端为唯一事实源：null/空串 = 已清除，一律覆盖本地
-                                completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
-                                updatedAt = serverChange.updatedAt,
-                                isDeleted = false,
-                                sortOrder = serverChange.sortOrder ?: existing.sortOrder,
-                                recurrenceType = serverChange.recurrenceType ?: existing.recurrenceType,
-                                recurrenceSeriesId = serverChange.recurrenceSeriesId ?: existing.recurrenceSeriesId,
-                                // 分类：0 = 服务端已归零（删除分类批量修正），null = 旧服务端未下发（保留本地）
-                                categoryId = serverChange.categoryId ?: existing.categoryId
-                            )
-                        )
-                    } else if (!serverChange.isDeleted) {
-                        val timestamp = serverChange.updatedAt
-                        // 优先按 local_id 精确匹配本地尚未同步的离线任务（离线创建后回执丢失时的自愈），
-                        // 不按标题猜测，避免同名不同任务被错误合并
-                        val ghost = serverChange.localId
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { database.taskDao().getUnsyncedTaskByLocalId(it) }
-                        if (ghost != null) {
-                            database.taskDao().updateTask(
-                                ghost.copy(
-                                    serverId = serverChange.id,
-                                    serverVersion = serverChange.serverVersion,
-                                    description = serverChange.description ?: ghost.description,
-                                    status = serverChange.status ?: ghost.status,
-                                    priority = serverChange.priority ?: ghost.priority,
-                                    dueAt = serverChange.dueAt ?: ghost.dueAt,
-                                    completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
-                                    updatedAt = serverChange.updatedAt,
-                                    lastModified = serverChange.updatedAt,
-                                    sortOrder = serverChange.sortOrder ?: ghost.sortOrder,
-                                    recurrenceType = serverChange.recurrenceType ?: ghost.recurrenceType,
-                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: ghost.recurrenceSeriesId,
-                                    categoryId = serverChange.categoryId ?: ghost.categoryId
-                                )
-                            )
-                        } else {
-                            database.taskDao().insertTask(
-                                Task(
-                                    localId = UUID.randomUUID().toString(),
-                                    serverId = serverChange.id,
-                                    userId = userId,
-                                    serverVersion = serverChange.serverVersion,
-                                    title = serverChange.title ?: "",
-                                    description = serverChange.description ?: "",
-                                    status = serverChange.status ?: "todo",
-                                    priority = serverChange.priority ?: "medium",
-                                    dueAt = serverChange.dueAt,
-                                    completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
-                                    createdAt = timestamp,
-                                    updatedAt = timestamp,
-                                    lastModified = timestamp,
-                                    sortOrder = serverChange.sortOrder ?: 0.0,
-                                    recurrenceType = serverChange.recurrenceType ?: "",
-                                    recurrenceSeriesId = serverChange.recurrenceSeriesId ?: "",
-                                    categoryId = serverChange.categoryId ?: 0L
-                                )
-                            )
-                        }
-                    }
-                }
+                applyServerSide(syncResponse, userId, syncMeta?.lastServerVersion ?: 0)
+            }
 
-                for (conflict in syncResponse.conflicts) {
-                    // 按 (localId, serverId) 去重：version_conflict 的 delta 滞留逐轮重放，
-                    // 不去重时同一冲突每轮同步都新增一行，conflicts 表无界增长
-                    val existing = database.conflictDao().getConflictByKey(conflict.localId, conflict.serverId)
-                    val record = com.todoapp.data.local.Conflict(
-                        localId = conflict.localId,
-                        serverId = conflict.serverId,
-                        reason = conflict.reason,
-                        options = conflict.options?.joinToString(",") ?: "",
-                        serverVersion = conflict.serverVersion ?: 0,
-                        createdAt = java.time.Instant.now().toString()
-                    )
-                    if (existing != null) {
-                        database.conflictDao().deleteConflict(existing.id)
-                    }
-                    database.conflictDao().insertConflict(record)
+            // has_more 续拉页：服务端单页上限 1000，大批量变更须以游标继续拉取，
+            // 否则其余变更要等下个周期任务（≥15 分钟）才可见。每页独立事务落库；
+            // 续拉失败不整轮重试——已落库页的水位已写入，下轮从新水位继续即可
+            var cursor = syncResponse.lastCursor
+            var hasMore = syncResponse.hasMore
+            // 续拉页的 lastServerVersion 回退基线须随已应用页滚动，否则"恰好整页拉满、
+            // 续拉页为空"时回写的仍是首次同步前的旧基线，把首页推进的水位倒退
+            var fallbackVer = maxOf(
+                syncMeta?.lastServerVersion ?: 0,
+                syncResponse.serverChanges.maxOfOrNull { it.serverVersion } ?: 0
+            )
+            while (hasMore) {
+                val nextResp = apiService.sync(SyncRequest(cursor, emptyList()))
+                val page = nextResp.body()
+                if (!nextResp.isSuccessful || page == null) {
+                    android.util.Log.w("DeltaSyncWorker", "同步续拉页失败 (${nextResp.code()})，下轮从已写水位继续")
+                    break
                 }
-
-                // 记录服务端变更序列水位与最新版本号，供下一轮增量拉取使用
-                val maxServerVersion = syncResponse.serverChanges
-                    .maxOfOrNull { it.serverVersion }
-                    ?: syncMeta?.lastServerVersion ?: 0
-                database.syncMetaDao().insertSyncMeta(
-                    SyncMeta(
-                        userId = userId,
-                        lastCursor = syncResponse.lastCursor,
-                        lastServerVersion = maxServerVersion
-                    )
-                )
+                database.withTransaction {
+                    applyServerSide(page, userId, fallbackVer)
+                }
+                fallbackVer = maxOf(fallbackVer, page.serverChanges.maxOfOrNull { it.serverVersion } ?: 0)
+                if (page.lastCursor <= cursor) break // 游标停滞守卫：服务端不前进游标即停止，避免死循环
+                cursor = page.lastCursor
+                hasMore = page.hasMore
             }
 
             Result.success()
@@ -360,6 +277,136 @@ class DeltaSyncWorker(
         } catch (e: Exception) {
             AppConfig.GUEST_USER_ID
         }
+    }
+
+    /**
+     * 应用同步响应的服务端侧内容：任务变更 + 冲突记录 + 水位。
+     * 调用方须已在 database.withTransaction 内：首页与 delta 回执清理同事务（原子），
+     * has_more 续拉页各自独立事务落库。
+     */
+    private suspend fun applyServerSide(page: SyncResponse, userId: String, fallbackServerVersion: Int) {
+        // 再应用服务端变更：按 serverId 匹配本地任务；不存在且未删除 → 其他设备新建的任务，插入本地
+        for (serverChange in page.serverChanges) {
+            val existing = database.taskDao().getTaskByServerId(userId, serverChange.id)
+            if (existing != null) {
+                if (serverChange.isDeleted) {
+                    database.taskDao().softDeleteTask(existing.id, serverChange.updatedAt)
+                    continue
+                }
+                // 本地仍有待上传的修改时保留本地值：服务端 insert 回显/冲突合并结果
+                // 携带的可能是创建时旧值，直接覆盖会冲掉尚未同步的离线编辑
+                val pendingMutations = database.deltaQueueDao().countPendingMutations(existing.localId)
+                if (pendingMutations > 0) {
+                    continue
+                }
+                database.taskDao().updateTask(
+                    existing.copy(
+                        serverId = serverChange.id,
+                        serverVersion = serverChange.serverVersion,
+                        title = serverChange.title ?: existing.title,
+                        description = serverChange.description ?: existing.description,
+                        status = serverChange.status ?: existing.status,
+                        priority = serverChange.priority ?: existing.priority,
+                        dueAt = serverChange.dueAt ?: existing.dueAt,
+                        // completed_at 以服务端为唯一事实源：null/空串 = 已清除，一律覆盖本地
+                        completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
+                        updatedAt = serverChange.updatedAt,
+                        isDeleted = false,
+                        sortOrder = serverChange.sortOrder ?: existing.sortOrder,
+                        recurrenceType = serverChange.recurrenceType ?: existing.recurrenceType,
+                        recurrenceSeriesId = serverChange.recurrenceSeriesId ?: existing.recurrenceSeriesId,
+                        // 分类：0 = 服务端已归零（删除分类批量修正），null = 旧服务端未下发（保留本地）
+                        categoryId = serverChange.categoryId ?: existing.categoryId
+                    )
+                )
+            } else if (!serverChange.isDeleted) {
+                val timestamp = serverChange.updatedAt
+                // 优先按 local_id 精确匹配本地尚未同步的离线任务（离线创建后回执丢失时的自愈），
+                // 不按标题猜测，避免同名不同任务被错误合并
+                val ghost = serverChange.localId
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { database.taskDao().getUnsyncedTaskByLocalId(it) }
+                if (ghost != null) {
+                    database.taskDao().updateTask(
+                        ghost.copy(
+                            serverId = serverChange.id,
+                            serverVersion = serverChange.serverVersion,
+                            description = serverChange.description ?: ghost.description,
+                            status = serverChange.status ?: ghost.status,
+                            priority = serverChange.priority ?: ghost.priority,
+                            dueAt = serverChange.dueAt ?: ghost.dueAt,
+                            completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
+                            updatedAt = serverChange.updatedAt,
+                            lastModified = serverChange.updatedAt,
+                            sortOrder = serverChange.sortOrder ?: ghost.sortOrder,
+                            recurrenceType = serverChange.recurrenceType ?: ghost.recurrenceType,
+                            recurrenceSeriesId = serverChange.recurrenceSeriesId ?: ghost.recurrenceSeriesId,
+                            categoryId = serverChange.categoryId ?: ghost.categoryId
+                        )
+                    )
+                } else {
+                    database.taskDao().insertTask(
+                        Task(
+                            localId = UUID.randomUUID().toString(),
+                            serverId = serverChange.id,
+                            userId = userId,
+                            serverVersion = serverChange.serverVersion,
+                            title = serverChange.title ?: "",
+                            description = serverChange.description ?: "",
+                            status = serverChange.status ?: "todo",
+                            priority = serverChange.priority ?: "medium",
+                            dueAt = serverChange.dueAt,
+                            completedAt = serverChange.completedAt?.takeIf { it.isNotBlank() },
+                            createdAt = timestamp,
+                            updatedAt = timestamp,
+                            lastModified = timestamp,
+                            sortOrder = serverChange.sortOrder ?: 0.0,
+                            recurrenceType = serverChange.recurrenceType ?: "",
+                            recurrenceSeriesId = serverChange.recurrenceSeriesId ?: "",
+                            categoryId = serverChange.categoryId ?: 0L
+                        )
+                    )
+                }
+            }
+        }
+
+        for (conflict in page.conflicts) {
+            // 按 (localId, serverId) 去重：version_conflict 的 delta 滞留逐轮重放，
+            // 不去重时同一冲突每轮同步都新增一行，conflicts 表无界增长
+            val existing = database.conflictDao().getConflictByKey(conflict.localId, conflict.serverId)
+            val record = com.todoapp.data.local.Conflict(
+                localId = conflict.localId,
+                serverId = conflict.serverId,
+                reason = conflict.reason,
+                options = conflict.options?.joinToString(",") ?: "",
+                serverVersion = conflict.serverVersion ?: 0,
+                // 字段级冲突明细 JSON（裁决页展示逐字段差异）；旧服务端不下发时落空串
+                fieldConflicts = serializeFieldConflicts(conflict.conflicts),
+                createdAt = java.time.Instant.now().toString()
+            )
+            if (existing != null) {
+                database.conflictDao().deleteConflict(existing.id)
+            }
+            database.conflictDao().insertConflict(record)
+        }
+
+        // 记录服务端变更序列水位与最新版本号，供下一轮增量拉取使用
+        val maxServerVersion = page.serverChanges
+            .maxOfOrNull { it.serverVersion }
+            ?: fallbackServerVersion
+        database.syncMetaDao().insertSyncMeta(
+            SyncMeta(
+                userId = userId,
+                lastCursor = page.lastCursor,
+                lastServerVersion = maxServerVersion
+            )
+        )
+    }
+
+    // 字段级冲突明细序列化为 JSON 存储；服务端未下发明细（null/空）返回空串
+    private fun serializeFieldConflicts(fields: List<FieldConflict>?): String {
+        if (fields.isNullOrEmpty()) return ""
+        return com.google.gson.Gson().toJson(fields)
     }
 
     /**

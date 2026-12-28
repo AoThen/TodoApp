@@ -115,6 +115,8 @@ data class TaskResponse(
     @SerializedName("created_at") val createdAt: String?,
     @SerializedName("updated_at") val updatedAt: String?,
     @SerializedName("completed_at") val completedAt: String?,
+    // 服务端任务版本号：裁决"使用服务器"后回写本地基线 CV，避免下次编辑 CV 落后 oldVer 再触发虚假冲突
+    @SerializedName("server_version") val serverVersion: Int? = null,
     @SerializedName("sort_order") val sortOrder: Double? = null,
     @SerializedName("recurrence_type") val recurrenceType: String? = null,
     @SerializedName("recurrence_series_id") val recurrenceSeriesId: String? = null,
@@ -194,7 +196,10 @@ data class SyncResponse(
     @SerializedName("client_changes") val clientChanges: List<ClientChange>,
     // 服务端变更序列水位：下一轮同步原样回传
     @SerializedName("last_cursor") val lastCursor: Long,
-    @SerializedName("conflicts") val conflicts: List<Conflict>
+    @SerializedName("conflicts") val conflicts: List<Conflict>,
+    // 增量拉取是否还有后续页（单页上限 1000）：true 时须用 lastCursor 续拉，
+    // 否则大量变更要等下个周期任务（≥15 分钟）才可见
+    @SerializedName("has_more") val hasMore: Boolean = false
 )
 
 data class ServerChange(
@@ -238,7 +243,16 @@ data class Conflict(
     // "保留本地"重放 delta 时作 client_version，避免 CV 与 oldVer 失配反复产生虚假冲突
     @SerializedName("server_version") val serverVersion: Int? = null,
     // 服务端冲突响应可能不下发 options，需可空避免 Gson 填 null 触发 NPE
-    @SerializedName("options") val options: List<String>? = null
+    @SerializedName("options") val options: List<String>? = null,
+    // 字段级冲突明细（与网页端 ConflictsModal 渲染口径一致）：旧服务端不下发时为 null
+    @SerializedName("conflicts") val conflicts: List<FieldConflict>? = null
+)
+
+// 字段级冲突明细：服务器值 vs 本地值，供冲突页展示逐字段差异
+data class FieldConflict(
+    @SerializedName("field_name") val fieldName: String,
+    @SerializedName("server_value") val serverValue: Any?,
+    @SerializedName("client_value") val clientValue: Any?
 )
 
 // Device pairing data classes

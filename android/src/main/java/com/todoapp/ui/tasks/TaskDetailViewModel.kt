@@ -181,7 +181,10 @@ class TaskDetailViewModel @Inject constructor(
                 dueAt = if (currentDueDate.isNotBlank()) "${currentDueDate}T00:00:00Z" else null,
                 categoryId = currentCategoryId,
                 updatedAt = DateTimeUtils.getCurrentTimestamp(),
-                serverVersion = task.serverVersion + 1,
+                // 本地行保留"上次同步回写的服务端版本"作为 delta 基线 CV（乐观锁契约，
+                // 见 TaskRepository.addToDeltaQueue 注释）；预递增 +1 会使 CV 与 oldVer 失配
+                // 触发虚假冲突，且无服务端确认时基线累计漂移
+                serverVersion = task.serverVersion,
                 lastModified = DateTimeUtils.getCurrentTimestamp(),
                 recurrenceType = currentRecurrenceType,
                 // 首次设置循环时生成系列 ID；清除循环时保留旧值（规则为空即不参与循环）

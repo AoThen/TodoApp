@@ -27,6 +27,18 @@
         android:textColor="@color/text_muted"
         tools:text="任务：买牛奶" />
 
+    <TextView
+        android:id="@+id/tvConflictFieldDetails"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:lineSpacingExtra="2dp"
+        android:textAppearance="?attr/textAppearanceBodySmall"
+        android:textColor="@color/text_muted"
+        android:visibility="gone"
+        tools:text="标题：服务器「A」 vs 本地「B」"
+        tools:visibility="visible" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

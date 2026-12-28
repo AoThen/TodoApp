@@ -172,6 +172,8 @@ class TaskRepository(
                 priority = server.priority ?: "medium",
                 dueAt = server.dueAt,
                 completedAt = server.completedAt,
+                // 版本号回写：以服务端当前版本为后续编辑的基线 CV（旧服务端不下发时保留本地值）
+                serverVersion = server.serverVersion ?: task.serverVersion,
                 sortOrder = server.sortOrder ?: 0.0,
                 recurrenceType = server.recurrenceType ?: "",
                 recurrenceSeriesId = server.recurrenceSeriesId ?: "",

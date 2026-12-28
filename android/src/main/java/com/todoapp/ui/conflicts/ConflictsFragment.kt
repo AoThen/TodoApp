@@ -84,6 +84,14 @@ class ConflictsFragment : Fragment() {
             val conflict = items[position]
             holder.b.tvConflictReason.text = getString(R.string.conflict_reason_prefix) + reasonLabel(conflict.reason)
             holder.b.tvConflictServerId.text = getString(R.string.conflict_local_id_prefix) + conflict.localId
+            // 字段级冲突明细：仅当服务端下发明细时展示（旧数据/删除类冲突为空串，隐藏）
+            val detailLines = parseFieldConflicts(conflict.fieldConflicts)
+            if (detailLines.isEmpty()) {
+                holder.b.tvConflictFieldDetails.visibility = View.GONE
+            } else {
+                holder.b.tvConflictFieldDetails.visibility = View.VISIBLE
+                holder.b.tvConflictFieldDetails.text = detailLines.joinToString("\n")
+            }
             holder.b.btnKeepLocal.setOnClickListener {
                 viewModel.resolveKeepLocal(conflict) {
                     afterResolve()
@@ -111,6 +119,28 @@ class ConflictsFragment : Fragment() {
         "intelligent_merge" -> getString(R.string.conflict_reason_merge)
         "delete_while_modified" -> getString(R.string.conflict_reason_delete)
         else -> reason
+    }
+
+    /** 解析冲突记录中的字段级明细 JSON（DeltaSyncWorker 落库）；解析失败/无明细返回空 */
+    private fun parseFieldConflicts(json: String): List<String> {
+        if (json.isBlank()) return emptyList()
+        val type = com.google.gson.reflect.TypeToken<List<com.todoapp.data.remote.FieldConflict>>() {
+        }.type
+        val fields: List<com.todoapp.data.remote.FieldConflict> = try {
+            com.google.gson.Gson().fromJson(json, type)
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        return fields.map { f ->
+            val label = when (f.fieldName) {
+                "title" -> "标题"
+                "description" -> "描述"
+                "status" -> "状态"
+                "priority" -> "优先级"
+                else -> f.fieldName
+            }
+            "$label：服务器「${f.serverValue ?: ""}」 vs 本地「${f.clientValue ?: ""}」"
+        }
     }
 
     private fun toast(msg: String) {

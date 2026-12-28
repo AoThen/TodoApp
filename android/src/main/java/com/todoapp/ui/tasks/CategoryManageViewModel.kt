@@ -26,12 +26,6 @@ class CategoryManageViewModel @Inject constructor(
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
     val categories: StateFlow<List<Category>> = _categories.asStateFlow()
 
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
-
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
-
     /** 载入当前身份的分类缓存（挂起；fragment 在 lifecycleScope 内调用） */
     suspend fun load(): List<Category> {
         val list = taskRepository.getCategoriesForCurrent()
@@ -45,19 +39,14 @@ class CategoryManageViewModel @Inject constructor(
         return Result.runCatching {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty()) { "分类名称不能为空" }
-            _busy.value = true
-            try {
-                val userId = currentUserId()
-                val api = RetrofitClient.getApiService(context)
-                val resp = api.createCategory(com.todoapp.data.remote.CategoryRequest(trimmed))
-                if (!resp.isSuccessful || resp.body() == null) {
-                    throw IllegalStateException(errorMessage(resp))
-                }
-                applyServerList(userId, api)
-                _categories.value = taskRepository.getCategories(userId)
-            } finally {
-                _busy.value = false
+            val userId = currentUserId()
+            val api = RetrofitClient.getApiService(context)
+            val resp = api.createCategory(com.todoapp.data.remote.CategoryRequest(trimmed))
+            if (!resp.isSuccessful || resp.body() == null) {
+                throw IllegalStateException(errorMessage(resp))
             }
+            applyServerList(userId, api)
+            _categories.value = taskRepository.getCategories(userId)
         }
     }
 
@@ -65,39 +54,29 @@ class CategoryManageViewModel @Inject constructor(
         return Result.runCatching {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty()) { "分类名称不能为空" }
-            _busy.value = true
-            try {
-                val userId = currentUserId()
-                val api = RetrofitClient.getApiService(context)
-                val resp = api.renameCategory(id, com.todoapp.data.remote.CategoryRequest(trimmed))
-                if (!resp.isSuccessful || resp.body() == null) {
-                    throw IllegalStateException(errorMessage(resp))
-                }
-                applyServerList(userId, api)
-                _categories.value = taskRepository.getCategories(userId)
-            } finally {
-                _busy.value = false
+            val userId = currentUserId()
+            val api = RetrofitClient.getApiService(context)
+            val resp = api.renameCategory(id, com.todoapp.data.remote.CategoryRequest(trimmed))
+            if (!resp.isSuccessful || resp.body() == null) {
+                throw IllegalStateException(errorMessage(resp))
             }
+            applyServerList(userId, api)
+            _categories.value = taskRepository.getCategories(userId)
         }
     }
 
     /** 删除：服务端归零其下任务（随变更序列下发他端）；本地缓存与任务同步归零，不等下轮同步 */
     suspend fun delete(id: Long): Result<Unit> {
         return Result.runCatching {
-            _busy.value = true
-            try {
-                val userId = currentUserId()
-                val api = RetrofitClient.getApiService(context)
-                val resp = api.deleteCategory(id)
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(errorMessage(resp))
-                }
-                applyServerList(userId, api)
-                taskRepository.zeroTaskCategoryId(userId, id)
-                _categories.value = taskRepository.getCategories(userId)
-            } finally {
-                _busy.value = false
+            val userId = currentUserId()
+            val api = RetrofitClient.getApiService(context)
+            val resp = api.deleteCategory(id)
+            if (!resp.isSuccessful) {
+                throw IllegalStateException(errorMessage(resp))
             }
+            applyServerList(userId, api)
+            taskRepository.zeroTaskCategoryId(userId, id)
+            _categories.value = taskRepository.getCategories(userId)
         }
     }
 

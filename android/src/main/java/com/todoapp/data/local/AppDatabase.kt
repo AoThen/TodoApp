@@ -94,6 +94,8 @@ data class Conflict(
     val options: String,
     // 冲突裁决时的服务端版本（"保留本地"重放 delta 作 client_version，避免 CV 失配反复冲突）
     val serverVersion: Int = 0,
+    // 字段级冲突明细 JSON（[{"fieldName","serverValue","clientValue"},…]）：旧数据为空串
+    val fieldConflicts: String = "",
     val createdAt: String
 )
 
@@ -292,7 +294,7 @@ interface NotificationDao {
 
 @Database(
     entities = [Task::class, DeltaChange::class, SyncMeta::class, Conflict::class, Notification::class, Category::class],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -314,6 +316,7 @@ abstract class AppDatabase : RoomDatabase() {
         private const val VERSION_7 = 7
         private const val VERSION_8 = 8
         private const val VERSION_9 = 9
+        private const val VERSION_10 = 10
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -466,6 +469,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 9 → 10：conflicts 表新增 fieldConflicts 列（字段级冲突明细 JSON，
+         * "保留本地/使用服务器"裁决页展示逐字段差异；旧数据为空串）。
+         */
+        private val MIGRATION_9_10 = object : Migration(VERSION_9, VERSION_10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conflicts ADD COLUMN fieldConflicts TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -475,7 +488,8 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                    MIGRATION_8_9, MIGRATION_9_10
                 )
                 .build()
                 .also { INSTANCE = it }
@@ -490,7 +504,8 @@ abstract class AppDatabase : RoomDatabase() {
             )
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                MIGRATION_8_9, MIGRATION_9_10
             )
             .build()
         }
