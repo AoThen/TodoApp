@@ -4,7 +4,12 @@ import AdminPanel from './AdminPanel';
 import { apiService } from '../../services/api';
 
 vi.mock('../../services/api', () => ({
-  apiService: { getCurrentUser: vi.fn() },
+  // admin.ts 在模块加载即 new AdminService() 调 apiService.getClient()，
+  // 本测试导入 AdminPanel 会经 TailnetKeys→admin.ts 触发该构造，须提供 getClient 桩
+  apiService: {
+    getCurrentUser: vi.fn(),
+    getClient: () => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }),
+  },
 }));
 
 vi.mock('./UserManagement', () => ({ default: () => <div data-testid="tab-users">用户管理内容</div> }));

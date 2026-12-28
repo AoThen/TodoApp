@@ -150,7 +150,7 @@ func TestRestoreDeletedTaskFlow(t *testing.T) {
 	}
 
 	// 批量删除（写入 deleted_tasks，30 秒内可撤销）
-	resp, out := doJSON(t, http.MethodDelete, "/api/v1/tasks/batch", userTok, map[string]interface{}{"task_ids": []int64{id}})
+	resp, out = doJSON(t, http.MethodDelete, "/api/v1/tasks/batch", userTok, map[string]interface{}{"task_ids": []int64{id}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("batch delete 应 200, got %d: %v", resp.StatusCode, out)
 	}

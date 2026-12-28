@@ -124,13 +124,13 @@ class ConflictsFragment : Fragment() {
     /** 解析冲突记录中的字段级明细 JSON（DeltaSyncWorker 落库）；解析失败/无明细返回空 */
     private fun parseFieldConflicts(json: String): List<String> {
         if (json.isBlank()) return emptyList()
-        val type = com.google.gson.reflect.TypeToken<List<com.todoapp.data.remote.FieldConflict>>() {
-        }.type
-        val fields: List<com.todoapp.data.remote.FieldConflict> = try {
+        val type = object : com.google.gson.reflect.TypeToken<List<com.todoapp.data.remote.FieldConflict>>() {}.type
+        val fields: List<com.todoapp.data.remote.FieldConflict>? = try {
             com.google.gson.Gson().fromJson(json, type)
         } catch (e: Exception) {
             return emptyList()
         }
+        if (fields.isNullOrEmpty()) return emptyList()
         return fields.map { f ->
             val label = when (f.fieldName) {
                 "title" -> "标题"
