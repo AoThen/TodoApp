@@ -22,53 +22,6 @@ func GetUserRole(userID string) (string, error) {
 	return role, nil
 }
 
-// GetAllUsers 获取所有用户列表
-func GetAllUsers() ([]map[string]interface{}, error) {
-	rows, err := DB.Query(`
-		SELECT id, email, role, failed_attempts, locked_until, must_change_password, created_at, updated_at
-		FROM users ORDER BY created_at DESC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var results []map[string]interface{}
-	for rows.Next() {
-		var id int64
-		var email, role string
-		var failedAttempts int
-		var lockedUntil sql.NullTime
-		var mustChangePassword bool
-		var createdAt, updatedAt string
-
-		if err := rows.Scan(&id, &email, &role, &failedAttempts, &lockedUntil, &mustChangePassword, &createdAt, &updatedAt); err != nil {
-			return nil, err
-		}
-
-		results = append(results, map[string]interface{}{
-			"id":              id,
-			"email":           email,
-			"role":            role,
-			"failed_attempts": failedAttempts,
-			"locked_until": func() interface{} {
-				if lockedUntil.Valid {
-					return lockedUntil.Time.Format(time.RFC3339)
-				}
-				return nil
-			}(),
-			"must_change_password": mustChangePassword,
-			"created_at":           createdAt,
-			"updated_at":           updatedAt,
-			"is_locked":            lockedUntil.Valid && lockedUntil.Time.After(time.Now()),
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return results, nil
-}
-
 // GetUsersPaginated 分页获取用户列表
 func GetUsersPaginated(page, pageSize int, email, role string) ([]map[string]interface{}, int, error) {
 	// 验证分页参数
@@ -168,12 +121,12 @@ func CreateUser(email, password, role string) (int64, error) {
 		return 0, err
 	}
 	if count > 0 {
-		return 0, fmt.Errorf("邮箱已被注册")
+		return 0, ErrEmailExists
 	}
 
 	// 验证角色
 	if role != "admin" && role != "user" {
-		return 0, fmt.Errorf("无效的角色")
+		return 0, ErrInvalidRole
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
@@ -231,14 +184,18 @@ func UpdateUser(userID int64, email, role string) error {
 		return err
 	}
 
-	// 最后一名管理员禁止降级（与 DeleteUser 的保护对称：删除路径已有 adminCount<=1 检查）
+	// 最后一名管理员禁止降级（与 DeleteUser 的保护对称：删除路径已有 adminCount<=1 检查）。
+	// 先写后读：deferred 事务首个写语句才拿写锁，并发降级在写锁后重验，两个并发无法双双通过
 	if role == "user" && oldRole == "admin" {
+		if _, err = tx.Exec("UPDATE users SET updated_at = updated_at WHERE id = ?", userID); err != nil {
+			return err
+		}
 		var adminCount int
 		if err = tx.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&adminCount); err != nil {
 			return err
 		}
 		if adminCount <= 1 {
-			return fmt.Errorf("无法降级最后一个管理员")
+			return fmt.Errorf("无法降级系统中最后一个管理员: %w", ErrLastAdmin)
 		}
 	}
 
@@ -269,14 +226,28 @@ func ResetUserPassword(userID int64, newPassword string) error {
 	now := time.Now().UTC()
 	// 密码重置后旧刷新令牌全部作废；同时记录凭证生效时间点：
 	// 此前签发的 access token 即使未过期也立即失效（只看 refresh 表会留下最长 15 分钟窗口）
-	if _, err = tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, token_valid_before = ?, updated_at = ? WHERE id = ?",
-		string(hash), true, now, now, userID); err != nil {
+	res, err := tx.Exec("UPDATE users SET password_hash = ?, must_change_password = ?, token_valid_before = ?, updated_at = ? WHERE id = ?",
+		string(hash), true, now, now, userID)
+	if err != nil {
 		return err
+	}
+	// 用户不存在（如并发删除）：不落"重置成功"，按无匹配行回报，与 ChangeOwnPassword 的 CAS 口径一致（defer 回滚事务）
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
 	}
 	return tx.Commit()
 }
 
 var (
+	// ErrEmailExists 邮箱已被注册
+	ErrEmailExists = errors.New("邮箱已被注册")
+	// ErrInvalidRole 用户角色非法
+	ErrInvalidRole = errors.New("无效的角色")
+	// ErrLastAdmin 系统中不存在其他有效管理员，最后一名管理员保护生效
+	// （删除/降级/锁定均被拒绝）；handler 经 errors.Is 匹配后按路径回 400 业务消息
+	ErrLastAdmin = errors.New("系统中最后一个管理员")
 	// ErrSamePassword 新密码与旧密码相同
 	ErrSamePassword = errors.New("新密码必须与旧密码不同")
 	// ErrPasswordStateChanged 提交前旧哈希已被并发操作（如管理员重置）改变
@@ -337,16 +308,43 @@ func GetTokenValidBefore(userID string) (*time.Time, error) {
 	return &t, nil
 }
 
-// LockUserAccount 锁定用户账户
+// LockUserAccount 锁定用户账户；最后一名的有效管理员保护在写锁内重验，
+// 并发解锁/删除改变计数时以锁内状态为准
 func LockUserAccount(userID int64, durationMinutes int) error {
 	// 锁定时间由 Go 侧计算：SQLite 的 datetime modifier 不支持 %d 字面量，
 	// 原实现会把无效 modifier 传入 datetime() 得到 NULL，导致锁定从未生效
 	lockedUntil := time.Now().UTC().Add(time.Duration(durationMinutes) * time.Minute)
-	_, err := DB.Exec(
+
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollbackOnExit(tx)
+
+	// 先写后读：写锁生效前并发解锁/删除可使"最后一名有效管理员"检查失真
+	if _, err = tx.Exec("UPDATE users SET updated_at = updated_at WHERE id = ?", userID); err != nil {
+		return err
+	}
+	var role string
+	if err = tx.QueryRow("SELECT role FROM users WHERE id = ?", userID).Scan(&role); err != nil {
+		return err
+	}
+	if role == "admin" {
+		var activeAdmins int
+		if err = tx.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin' AND (locked_until IS NULL OR datetime(locked_until) <= datetime('now'))").Scan(&activeAdmins); err != nil {
+			return err
+		}
+		if activeAdmins <= 1 {
+			return fmt.Errorf("无法锁定系统中最后一个管理员: %w", ErrLastAdmin)
+		}
+	}
+	if _, err = tx.Exec(
 		"UPDATE users SET locked_until = ?, updated_at = ? WHERE id = ?",
 		lockedUntil, time.Now().UTC(), userID,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CountAdmins 统计当前有效（未锁定）的管理员数量（用于"最后一名管理员"保护类校验）：
@@ -371,25 +369,9 @@ func UnlockUserAccount(userID int64) error {
 // admin_logs 中仅清理 admin_id 指向该用户的记录（外键约束），
 // 其作为操作目标的审计记录（target_* 无外键）保留
 func DeleteUser(userID int64) error {
-	// 检查是否为最后一个管理员
-	var adminCount int
-	err := DB.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&adminCount)
-	if err != nil {
-		return err
-	}
-
-	var isAdmin string
-	err = DB.QueryRow("SELECT role FROM users WHERE id = ?", userID).Scan(&isAdmin)
-	if err != nil {
-		return err
-	}
-
-	if isAdmin == "admin" && adminCount <= 1 {
-		return fmt.Errorf("无法删除最后一个管理员")
-	}
-
 	var email string
-	if err := DB.QueryRow("SELECT email FROM users WHERE id = ?", userID).Scan(&email); err != nil {
+	err := DB.QueryRow("SELECT email FROM users WHERE id = ?", userID).Scan(&email)
+	if err != nil {
 		return err
 	}
 
@@ -404,6 +386,23 @@ func DeleteUser(userID int64) error {
 			_ = tx.Commit()
 		}
 	}()
+
+	// 保护检查须在写锁内进行：deferred 事务首个写语句才拿锁，
+	// 并发的"删除最后两名管理员"若在锁外各查各的会双双通过，系统失去管理入口
+	if _, err = tx.Exec("UPDATE users SET updated_at = updated_at WHERE id = ?", userID); err != nil {
+		return err
+	}
+	var adminCount int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&adminCount); err != nil {
+		return err
+	}
+	var isAdmin string
+	if err = tx.QueryRow("SELECT role FROM users WHERE id = ?", userID).Scan(&isAdmin); err != nil {
+		return err
+	}
+	if isAdmin == "admin" && adminCount <= 1 {
+		return fmt.Errorf("无法删除系统中最后一个管理员: %w", ErrLastAdmin)
+	}
 
 	stmts := []struct {
 		query string

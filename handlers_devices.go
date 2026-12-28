@@ -390,5 +390,3 @@ func handleRevokeDevice(w http.ResponseWriter, r *http.Request, wsHub *websocket
 		"device_id": deviceID,
 	}, http.StatusOK)
 }
-
-// toImportString 安全地转换JSON中的值为字符串（用于导入功能）

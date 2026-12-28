@@ -232,7 +232,7 @@ func securityMiddleware(next http.Handler) http.Handler {
 		if r.Method != "GET" && r.Method != "DELETE" && !encryptedBody {
 			contentType := r.Header.Get("Content-Type")
 			if !strings.Contains(contentType, "application/json") && !strings.Contains(contentType, "multipart/form-data") {
-				http.Error(w, "不支持的媒体类型", http.StatusUnsupportedMediaType)
+				response.ErrorResponse(w, "不支持的媒体类型", http.StatusUnsupportedMediaType)
 				return
 			}
 		}
@@ -276,24 +276,24 @@ func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			http.Error(w, "未授权", http.StatusUnauthorized)
+			response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
 			return
 		}
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
-			http.Error(w, "授权头格式无效", http.StatusUnauthorized)
+			response.ErrorResponse(w, "授权头格式无效", http.StatusUnauthorized)
 			return
 		}
 
 		claims, role, err := auth.ValidateAccess(r.Context(), parts[1])
 		if errors.Is(err, auth.ErrInvalidAccess) {
-			http.Error(w, "令牌已失效，请重新登录", http.StatusUnauthorized)
+			response.ErrorResponse(w, "令牌已失效，请重新登录", http.StatusUnauthorized)
 			return
 		}
 		if err != nil {
 			log.Printf("凭证校验失败: %v", err)
-			http.Error(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
+			response.ErrorResponse(w, "令牌校验暂不可用，请稍后重试", http.StatusServiceUnavailable)
 			return
 		}
 

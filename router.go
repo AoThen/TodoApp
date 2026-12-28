@@ -117,7 +117,7 @@ func buildRouter(wsHub *websocket.Hub, enforceWSEncryption bool, serverPort stri
 	admin.HandleFunc("/users", handleAdminListUsers).Methods("GET")
 	admin.HandleFunc("/users", func(w http.ResponseWriter, r *http.Request) {
 		email := getEmailFromContext(r.Context())
-		handleAdminCreateUserWithNotification(w, r, email, wsHub)
+		handleAdminCreateUser(w, r, email)
 	}).Methods("POST")
 	admin.HandleFunc("/users/{id}", handleAdminUpdateUser).Methods("PATCH")
 	admin.HandleFunc("/users/{id}/password", handleAdminResetPassword).Methods("POST")

@@ -295,13 +295,8 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 记录更新前状态，用于循环任务"完成时生成下一次"的迁移判断
-		oldTask, _ := db.GetTaskByID(taskID, userID)
-		oldStatus := ""
-		if oldTask != nil {
-			oldStatus, _ = oldTask["status"].(string)
-		}
-
+		// 循环任务的系列 ID 补齐与"完成时物化下一次"由 UpdateTaskFull 在同一事务内完成
+		// （旧状态基准在写锁后读取，事务外预读会被并发写打陈旧 → 迁移判断失真）
 		err := db.UpdateTaskFull(taskID, userID, title, description, status, priority, dueAt, hasDueAt, extra)
 		if err != nil {
 			if strings.Contains(err.Error(), "任务不存在") {
@@ -310,22 +305,6 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 			}
 			response.ErrorResponse(w, "更新任务失败", http.StatusInternalServerError)
 			return
-		}
-
-		// 循环任务衍生处理：补齐系列 ID；完成时物化下一次 occurrence（失败不阻断本次更新）
-		newStatus := oldStatus
-		if status != "" {
-			newStatus = status
-		}
-		if extra.RecurrenceType != nil && db.IsValidRecurrenceRule(*extra.RecurrenceType) {
-			if _, sErr := db.EnsureRecurrenceSeriesID(db.DB, userID, taskID); sErr != nil {
-				log.Printf("补齐循环系列 ID 失败: task_id=%d %v", taskID, sErr)
-			}
-		}
-		if newStatus == "done" && oldStatus != "done" {
-			if mErr := db.MaterializeNextIfRecurring(userID, taskID); mErr != nil {
-				log.Printf("生成循环任务下一次失败: task_id=%d %v", taskID, mErr)
-			}
 		}
 
 		task, _ := db.GetTaskByID(taskID, userID)
@@ -350,7 +329,7 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 
 type syncReq struct {
 	// 增量拉取游标：per-user 单调变更序列号（0 表示尚无基线，拉全量历史）
-	LastCursor int64  `json:"last_cursor"`
+	LastCursor int64 `json:"last_cursor"`
 	Changes    []struct {
 		LocalID string                 `json:"local_id"`
 		Op      string                 `json:"op"`
@@ -377,7 +356,7 @@ func handleBatchDeleteTasks(w http.ResponseWriter, r *http.Request, wsHub *wscli
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.ErrorResponse(w, "无效的请�数据", http.StatusBadRequest)
+		response.ErrorResponse(w, "无效的请求数据", http.StatusBadRequest)
 		return
 	}
 
@@ -446,21 +425,14 @@ func handleRestoreTask(w http.ResponseWriter, r *http.Request) {
 	}, http.StatusOK)
 }
 
-// handleImport 导入任务数据（JSON 或 CSV 格式）
-
+// intelligentMerge 字段级冲突的智能合并：标题/状态以服务器优先，描述合并两者，
+// 状态取优先级更高（更"已完成"）者
 func intelligentMerge(serverTitle, serverDesc, serverStatus string, clientProps map[string]interface{}) (string, string, string) {
+	// 标题：两分支结果恒等于 serverTitle（客户端值仅在与服务端相同时才取用，
+	// 即仍为 serverTitle），直接以服务器值为准
 	mergedTitle := serverTitle
 	mergedDesc := serverDesc
 	mergedStatus := serverStatus
-
-	// 标题：优先服务器
-	if clientTitle, ok := clientProps["title"].(string); ok && clientTitle != "" {
-		if clientTitle != serverTitle {
-			mergedTitle = serverTitle
-		} else {
-			mergedTitle = clientTitle
-		}
-	}
 
 	// 描述：合并两者的描述
 	if clientDesc, ok := clientProps["description"].(string); ok {

@@ -162,6 +162,68 @@ func TestSyncDeleteOp(t *testing.T) {
 	}
 }
 
+// TestSyncUpdateOnSoftDeletedTaskRejected 验证被其他端软删任务的 update delta
+// 以 already_deleted 拒绝：更新 echo 不复活已删任务，回执供客户端清理滞留 delta
+func TestSyncUpdateOnSoftDeletedTaskRejected(t *testing.T) {
+	cleanTables(t)
+	resp, out := syncChanges(t, userTok, 0, []map[string]interface{}{insertChange("upd-dead", "待删任务")})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("insert sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+	serverChanges, _ := out["server_changes"].([]interface{})
+	if len(serverChanges) != 1 {
+		t.Fatalf("应返回 1 条 server_change: %v", out)
+	}
+	change, _ := serverChanges[0].(map[string]interface{})
+	serverID, _ := change["id"].(float64)
+	if serverID == 0 {
+		t.Fatalf("server_change 应含任务 id: %v", out)
+	}
+
+	delChange := map[string]interface{}{
+		"local_id": "upd-dead", "op": "delete",
+		"payload":        map[string]interface{}{"id": serverID},
+		"client_version": 1,
+	}
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{delChange})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete sync 应 200, got %d %v", resp.StatusCode, out)
+	}
+
+	// 旧 CV 的 update delta（模拟离线端待发的编辑重发）：应被拒
+	updChange := map[string]interface{}{
+		"local_id": "upd-dead", "op": "update",
+		"payload": map[string]interface{}{
+			"id": serverID, "title": "离线编辑", "description": "", "status": "todo", "priority": "medium",
+		},
+		"client_version": 1,
+	}
+	resp, out = syncChanges(t, userTok, 0, []map[string]interface{}{updChange})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("拒绝滞留 update 的 sync 仍应 200, got %d %v", resp.StatusCode, out)
+	}
+	clientChanges, _ := out["client_changes"].([]interface{})
+	if len(clientChanges) != 1 {
+		t.Fatalf("应回执 1 条拒绝变更: %v", out)
+	}
+	rr, _ := clientChanges[0].(map[string]interface{})
+	if rr["reason"] != "already_deleted" {
+		t.Errorf("拒绝原因应为 already_deleted, got %v", rr)
+	}
+	if sid, _ := rr["server_id"].(float64); sid != 0 {
+		t.Errorf("拒绝回执 server_id 应为 0, got %v", rr)
+	}
+
+	// 任务保持软删态：更新 echo 不得复活
+	var deleted int
+	if err := db.DB.QueryRow("SELECT is_deleted FROM tasks WHERE id=?", serverID).Scan(&deleted); err != nil {
+		t.Fatalf("软删任务行应仍在: %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("update 被拒后任务不应被复活: is_deleted=%d", deleted)
+	}
+}
+
 func TestSyncBatchChanges(t *testing.T) {
 	cleanTables(t)
 	changes := make([]map[string]interface{}, 0, 30)

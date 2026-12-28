@@ -41,8 +41,7 @@ func toImportString(v interface{}) string {
 	}
 }
 
-// handleBatchDeleteTasks 批量删除任务
-
+// handleImport 导入任务（JSON/CSV），跳过非法行，返回导入/跳过计数
 func handleImport(w http.ResponseWriter, r *http.Request) {
 	userID := getUserIDFromContext(r.Context())
 	if userID == "" {
@@ -202,8 +201,10 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 				categoryID = resolveCategory(catName)
 			}
 
+			// 与 JSON 路径一致：local_id 留空交给 DB 层用密码学随机源生成，
+			// 不再在 handler 层用 UnixNano 拼可预测 ID
 			task := map[string]interface{}{
-				"local_id":             fmt.Sprintf("import-%d", time.Now().UnixNano()),
+				"local_id":             "",
 				"title":                title,
 				"description":          description,
 				"status":               status,
@@ -423,5 +424,3 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 
 	response.ErrorResponse(w, "未知的格式", http.StatusBadRequest)
 }
-
-// intelligentMerge 策略：字段级冲突智能合并

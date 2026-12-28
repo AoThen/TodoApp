@@ -34,15 +34,6 @@ func ValidatePassword(password string) error {
 	return nil
 }
 
-// IsValidUserID 验证用户 ID 格式
-func IsValidUserID(userID string) bool {
-	if userID == "" {
-		return false
-	}
-	userIDRegex := regexp.MustCompile(`^\d+$`)
-	return userIDRegex.MatchString(userID)
-}
-
 // IsValidTaskTitle 验证任务标题（按 Unicode 字符计：中文 200 字与英文 200 字母等长）
 func IsValidTaskTitle(title string) bool {
 	length := utf8.RuneCountInString(title)

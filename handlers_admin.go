@@ -20,7 +20,6 @@ import (
 	"todoapp/internal/db"
 	"todoapp/internal/response"
 	"todoapp/internal/validator"
-	wsclient "todoapp/internal/websocket"
 )
 
 func handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +62,8 @@ func handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	}, http.StatusOK)
 }
 
-// handleAdminCreateUserWithNotification 创建用户并发送通知
-
-func handleAdminCreateUserWithNotification(w http.ResponseWriter, r *http.Request, adminEmail string, wsHub *wsclient.Hub) {
+// handleAdminCreateUser 管理员创建用户
+func handleAdminCreateUser(w http.ResponseWriter, r *http.Request, adminEmail string) {
 	var req adminCreateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		response.ErrorResponse(w, "无效的请求体", http.StatusBadRequest)
@@ -94,7 +92,16 @@ func handleAdminCreateUserWithNotification(w http.ResponseWriter, r *http.Reques
 
 	userID, err := db.CreateUser(req.Email, req.Password, req.Role)
 	if err != nil {
-		response.ErrorResponse(w, err.Error(), http.StatusBadRequest)
+		// 业务冲突给精确状态码；底层错误只进日志，不回传客户端
+		switch {
+		case errors.Is(err, db.ErrEmailExists):
+			response.ErrorResponse(w, "该邮箱已注册", http.StatusConflict)
+		case errors.Is(err, db.ErrInvalidRole):
+			response.ErrorResponse(w, "无效的角色", http.StatusBadRequest)
+		default:
+			log.Printf("创建用户失败: %v", err)
+			response.ErrorResponse(w, "创建用户失败", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -165,7 +172,7 @@ func handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 
 	if err := db.UpdateUser(userID, newEmail, newRole); err != nil {
 		// 最后一名管理员禁止降级：否则系统失去管理入口（与删除路径保护对称）
-		if strings.Contains(err.Error(), "最后一个管理员") {
+		if errors.Is(err, db.ErrLastAdmin) {
 			response.ErrorResponse(w, "无法降级系统最后一个管理员，请先创建新的管理员", http.StatusBadRequest)
 			return
 		}
@@ -228,6 +235,10 @@ func handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.ResetUserPassword(userID, req.NewPassword); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			response.ErrorResponse(w, "用户不存在", http.StatusNotFound)
+			return
+		}
 		response.ErrorResponse(w, "重置密码失败", http.StatusInternalServerError)
 		return
 	}
@@ -253,28 +264,11 @@ func handleAdminLockUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 自我保护：锁当前管理员账户会导致管理面板无人可用
+	// 自我保护：锁当前管理员账户会导致管理面板无人可用。
+	// 最后一名有效管理员保护由 db.LockUserAccount 在写锁内重验（handler 预查与写之间存在竞态窗口）
 	if toInt(getUserIDFromContext(r.Context())) == int(userID) {
 		response.ErrorResponse(w, "无法锁定当前管理员账户", http.StatusBadRequest)
 		return
-	}
-	// 最后一名（未锁定的）管理员被锁定时无其他管理员可执行解锁，禁止；
-	// 角色/计数查询失败时 fail-closed 返回 500，绝不因瞬时 DB 错误跳过保护继续锁定
-	if role, roleErr := db.GetUserRole(userIDStr); roleErr != nil {
-		log.Printf("锁定用户前检查角色失败 user_id=%d: %v", userID, roleErr)
-		response.ErrorResponse(w, "检查用户角色失败", http.StatusInternalServerError)
-		return
-	} else if role == "admin" {
-		adminCount, countErr := db.CountAdmins()
-		if countErr != nil {
-			log.Printf("锁定用户前统计管理员数失败: %v", countErr)
-			response.ErrorResponse(w, "检查管理员数量失败", http.StatusInternalServerError)
-			return
-		}
-		if adminCount <= 1 {
-			response.ErrorResponse(w, "无法锁定系统最后一个管理员", http.StatusBadRequest)
-			return
-		}
 	}
 
 	var req adminLockUserRequest
@@ -287,6 +281,10 @@ func handleAdminLockUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.LockUserAccount(userID, req.DurationMinutes); err != nil {
+		if errors.Is(err, db.ErrLastAdmin) {
+			response.ErrorResponse(w, "无法锁定系统最后一个管理员", http.StatusBadRequest)
+			return
+		}
 		response.ErrorResponse(w, "锁定账户失败", http.StatusInternalServerError)
 		return
 	}
@@ -351,7 +349,12 @@ func handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 			response.ErrorResponse(w, "用户不存在", http.StatusNotFound)
 			return
 		}
-		response.ErrorResponse(w, "删除用户失败", http.StatusBadRequest)
+		if errors.Is(err, db.ErrLastAdmin) {
+			response.ErrorResponse(w, "无法删除系统最后一个管理员，请先创建新的管理员", http.StatusBadRequest)
+			return
+		}
+		log.Printf("删除用户失败: user_id=%d %v", userID, err)
+		response.ErrorResponse(w, "删除用户失败", http.StatusInternalServerError)
 		return
 	}
 

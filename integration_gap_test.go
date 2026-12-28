@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"testing"
@@ -141,6 +142,13 @@ func TestRestoreDeletedTaskFlow(t *testing.T) {
 	task := createTaskViaAPI(t, userTok, "待恢复任务")
 	id := int64(task["id"].(float64))
 
+	// 带截止时间：撤销删除后 due_at 须原样写回（NULLIF 语义：空串还原 NULL）
+	resp, out := doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/tasks/%d", id), userTok,
+		map[string]interface{}{"due_at": "2027-01-02T03:04:05Z"})
+	if resp.StatusCode != http.StatusOK || dataMap(out)["due_at"] != "2027-01-02T03:04:05Z" {
+		t.Fatalf("设置截止时间失败: %d %v", resp.StatusCode, out)
+	}
+
 	// 批量删除（写入 deleted_tasks，30 秒内可撤销）
 	resp, out := doJSON(t, http.MethodDelete, "/api/v1/tasks/batch", userTok, map[string]interface{}{"task_ids": []int64{id}})
 	if resp.StatusCode != http.StatusOK {
@@ -164,12 +172,17 @@ func TestRestoreDeletedTaskFlow(t *testing.T) {
 	// 恢复必须递增 server_version：否则其他设备用旧 client_version 同步时会静默覆盖
 	var serverVersion int
 	var isDeleted bool
-	if err := db.DB.QueryRow("SELECT server_version, is_deleted FROM tasks WHERE id=?", id).
-		Scan(&serverVersion, &isDeleted); err != nil {
+	var restoredDueAt sql.NullString
+	if err := db.DB.QueryRow("SELECT server_version, is_deleted, due_at FROM tasks WHERE id=?", id).
+		Scan(&serverVersion, &isDeleted, &restoredDueAt); err != nil {
 		t.Fatalf("查询任务失败: %v", err)
 	}
 	if isDeleted {
 		t.Error("恢复后 is_deleted 应为 0")
+	}
+	// 取消删除须写回删除前的截止时间（快照含 due_at），避免撤销删除丢失数据
+	if !restoredDueAt.Valid || restoredDueAt.String == "" {
+		t.Errorf("恢复后 due_at 应还原删除前值, got %v", restoredDueAt)
 	}
 	// 创建 ver=1 → 删除 ver=2 → 恢复 ver=3
 	if serverVersion < 3 {

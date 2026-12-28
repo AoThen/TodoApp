@@ -126,21 +126,33 @@ func nullTimeRFC3339(t sql.NullTime) string {
 }
 
 // GetTasksStreaming 流式获取任务（用于大规模导出）
+// keyset 分页（created_at, id 复合游标）：并发插入/删除不影响游标稳定性，
+// 且免掉 OFFSET 深翻页的 O(n²) 扫描；同刻 created_at 以自增 id 决胜，顺序确定
 func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]interface{}) error) error {
-	offset := 0
+	var cursorCreatedAt string
+	var cursorID int64
+	haveCursor := false
 
 	for {
+		where := "WHERE user_id = ? AND is_deleted = 0"
+		args := []interface{}{userID}
+		if haveCursor {
+			// COALESCE 归一 NULL 创建时间为空串，与扫描展示值（NULL→""）一致
+			where += " AND (COALESCE(created_at,'') < ? OR (COALESCE(created_at,'') = ? AND id < ?))"
+			args = append(args, cursorCreatedAt, cursorCreatedAt, cursorID)
+		}
 		query := `
 				SELECT id, local_id, server_version, title, description, status, priority,
 				       due_at, created_at, updated_at, completed_at, is_deleted, last_modified,
 				       COALESCE(sort_order,0) sort_order, COALESCE(recurrence_type,'') recurrence_type,
 				       COALESCE(recurrence_series_id,'') recurrence_series_id, COALESCE(category_id,0) category_id
 				FROM tasks
-				WHERE user_id = ? AND is_deleted = 0
-				ORDER BY created_at DESC
-				LIMIT ? OFFSET ?
+				` + where + `
+				ORDER BY COALESCE(created_at,'') DESC, id DESC
+				LIMIT ?
 			`
-		rows, err := DB.Query(query, userID, batchSize, offset)
+		args = append(args, batchSize)
+		rows, err := DB.Query(query, args...)
 		if err != nil {
 			return err
 		}
@@ -213,7 +225,13 @@ func GetTasksStreaming(userID int, batchSize int, processFunc func([]map[string]
 			return err
 		}
 
-		offset += batchSize
+		// 推进复合游标：本批最后一行（created_at, id）
+		cursorCreatedAt, _ = batch[len(batch)-1]["created_at"].(string)
+		cursorID, _ = batch[len(batch)-1]["id"].(int64)
+		haveCursor = true
+		if len(batch) < batchSize {
+			break
+		}
 	}
 
 	return nil
@@ -597,8 +615,9 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 	// 完成时间服务端推导（唯一事实源）：仅当本次显式更新 status 时按迁移推导，
 	// 客户端携带的 completed_at 一律忽略；状态未变保持原值。
 	// 旧状态在取锁后的事务内读取，与本次 UPDATE 一致，避免推导基准被并发写打陈旧
+	// （循环任务"完成时物化下一次"的迁移判断也以此为基准，同事务内 TOCTOU 安全）
+	oldTaskStatus := ""
 	if status != "" {
-		var oldTaskStatus string
 		_ = tx.QueryRow("SELECT status FROM tasks WHERE id = ? AND user_id = ?", taskID, userID).Scan(&oldTaskStatus)
 		if derived := DeriveCompletedAt(oldTaskStatus, status, true, now); derived != nil {
 			query += ", completed_at = ?"
@@ -622,6 +641,18 @@ func UpdateTaskFull(taskID int64, userID int, title, description, status, priori
 	}
 	if rows == 0 {
 		return fmt.Errorf("任务不存在")
+	}
+	// 循环任务衍生处理与本次更新同事务（与 sync 通道 afterTaskUpdate 口径一致）：
+	// 旧状态基准在写锁后读取，"完成时物化下一次"不再受事务外并发写干扰
+	if extra != nil && extra.RecurrenceType != nil && IsValidRecurrenceRule(*extra.RecurrenceType) {
+		if _, err := EnsureRecurrenceSeriesID(tx, userID, taskID); err != nil {
+			return err
+		}
+	}
+	if status == "done" && oldTaskStatus != "" && oldTaskStatus != "done" {
+		if err := MaterializeNextTx(tx, userID, taskID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

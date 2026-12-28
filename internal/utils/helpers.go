@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -108,14 +107,4 @@ func CalculatePagination(page, pageSize int, total int) (offset int, totalPages 
 	hasNext = page < totalPages
 
 	return offset, totalPages, hasPrev, hasNext
-}
-
-// GenerateID 生成唯一ID
-func GenerateID() string {
-	return fmt.Sprintf("%d", timestamp())
-}
-
-func timestamp() int64 {
-	// 简化的时间戳生成
-	return 0
 }

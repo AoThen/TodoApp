@@ -1,21 +1,8 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"fmt"
 	"strconv"
 )
-
-// randomString 生成密码学安全的随机字符串（hex 编码），用于 local_id 冲突副本后缀。
-// 随机源失败直接返回错误，不降级为可预测的时间戳源
-func randomString(length int) (string, error) {
-	b := make([]byte, (length+1)/2)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("生成随机数失败: %w", err)
-	}
-	return hex.EncodeToString(b)[:length], nil
-}
 
 // ============ Admin Handlers ============
 

@@ -302,5 +302,3 @@ func cleanupExpiredTokens() {
 		log.Printf("Failed to cleanup expired tokens: %v", err)
 	}
 }
-
-// sendNotificationToUser 发送通知给用户（数据库 + WebSocket）

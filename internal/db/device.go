@@ -156,15 +156,6 @@ func GetUserDevices(userID int) ([]map[string]interface{}, error) {
 	return results, nil
 }
 
-// RegeneratePairingKey 重新生成设备配对密钥
-func RegeneratePairingKey(deviceID string, newKey string) error {
-	_, err := DB.Exec(
-		"UPDATE devices SET pairing_key = ? WHERE device_id = ?",
-		newKey, deviceID,
-	)
-	return err
-}
-
 // RevokeDevice 撤销设备
 func RevokeDevice(deviceID string) error {
 	_, err := DB.Exec(

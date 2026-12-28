@@ -303,6 +303,15 @@ func TestAdminDeleteNonexistentUser(t *testing.T) {
 	}
 }
 
+func TestAdminResetPasswordNonexistentUser(t *testing.T) {
+	cleanTables(t)
+	resp, _ := doJSON(t, http.MethodPost, "/api/v1/admin/users/999999/reset_password", adminTok,
+		map[string]interface{}{"new_password": testPassword})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("重置不存在用户的密码应 404（不得谎报重置成功）, got %d", resp.StatusCode)
+	}
+}
+
 func TestAdminLockSelfDenied(t *testing.T) {
 	cleanTables(t)
 	id := userIDByEmail(t, "admin@test.local")

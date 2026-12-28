@@ -27,25 +27,22 @@ func NewEncryptionMiddleware(resolve KeyResolver, requireEncrypted bool) *Encryp
 }
 
 var noEncryptionPaths = map[string]bool{
-	"/api/v1/health":             true,
-	"/api/v1/auth/login":         true,
-	"/api/v1/auth/refresh":       true,
-	"/api/v1/auth/logout":        true,
-	"/api/v1/admin/config":       true,
-	"/api/v1/admin/users":        true,
-	"/api/v1/admin/users/create": true,
-	"/ws":                        true,
+	"/api/v1/health":       true,
+	"/api/v1/auth/login":   true,
+	"/api/v1/auth/refresh": true,
+	"/api/v1/auth/logout":  true,
+	"/api/v1/admin/config": true,
+	"/api/v1/admin/users":  true,
+	"/ws":                  true,
 }
 
 func (em *EncryptionMiddleware) ShouldEncrypt(path string, method string) bool {
 	if noEncryptionPaths[path] {
 		return false
 	}
+	// 仅 /sync 与非 GET /tasks 需加密；admin 等其余路径一律明文（admin/users 已在白名单）
 	if path == "/api/v1/sync" || strings.HasPrefix(path, "/api/v1/tasks") {
 		return method != http.MethodGet
-	}
-	if strings.HasPrefix(path, "/api/v1/admin/") {
-		return false
 	}
 	return false
 }
@@ -75,7 +72,7 @@ func (em *EncryptionMiddleware) DecryptRequest(next http.Handler) http.Handler {
 
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			response.ErrorResponse(w, "failed to read request body", http.StatusBadRequest)
+			response.ErrorResponse(w, "请求体读取失败", http.StatusBadRequest)
 			return
 		}
 		defer func() { _ = r.Body.Close() }()
@@ -90,7 +87,7 @@ func (em *EncryptionMiddleware) DecryptRequest(next http.Handler) http.Handler {
 		decrypted, err := cm.Decrypt(string(body))
 		if err != nil {
 			log.Printf("Decryption failed: %v", err)
-			response.ErrorResponse(w, "invalid encrypted data", http.StatusBadRequest)
+			response.ErrorResponse(w, "加密数据无效或已损坏", http.StatusBadRequest)
 			return
 		}
 
@@ -134,7 +131,7 @@ func (em *EncryptionMiddleware) EncryptResponse(next http.Handler) http.Handler 
 		encrypted, err := cm.EncryptBytes(crw.body.Bytes())
 		if err != nil {
 			log.Printf("Encryption failed: %v", err)
-			response.ErrorResponse(w, "encryption failed", http.StatusInternalServerError)
+			response.ErrorResponse(w, "加密处理失败", http.StatusInternalServerError)
 			return
 		}
 

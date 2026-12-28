@@ -121,7 +121,8 @@ func EnsureRecurrenceSeriesID(q DBTX, userID int, taskID int64) (string, error) 
 // NewSeriesID 生成新的循环系列 ID（供插入路径在写入前预生成）
 func NewSeriesID() (string, error) { return newUUID() }
 
-// MaterializeNextIfRecurring 独立事务版物化入口（REST PATCH 等非同步事务路径使用）
+// MaterializeNextIfRecurring 独立事务版物化入口（供非同步事务路径使用；
+// REST PATCH 现已在 UpdateTaskFull 同事务内直接调 MaterializeNextTx，本函数保留供测试与独立调用）
 func MaterializeNextIfRecurring(userID int, taskID int64) error {
 	tx, err := DB.Begin()
 	if err != nil {

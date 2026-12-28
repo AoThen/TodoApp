@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -21,6 +22,10 @@ import (
 
 func handleGetNotifications(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -62,6 +67,10 @@ func handleGetNotifications(w http.ResponseWriter, r *http.Request) {
 
 func handleCreateNotification(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -116,6 +125,10 @@ func handleCreateNotification(w http.ResponseWriter, r *http.Request) {
 
 func handleMarkAsRead(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -131,8 +144,8 @@ func handleMarkAsRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.MarkNotificationAsRead(userID, notificationID); err != nil {
-		if err.Error() == "通知不存在" {
-			response.ErrorResponse(w, err.Error(), http.StatusNotFound)
+		if errors.Is(err, db.ErrNotificationNotFound) {
+			response.ErrorResponse(w, "通知不存在", http.StatusNotFound)
 		} else {
 			response.ErrorResponse(w, "标记已读失败", http.StatusInternalServerError)
 		}
@@ -144,6 +157,10 @@ func handleMarkAsRead(w http.ResponseWriter, r *http.Request) {
 
 func handleMarkAllAsRead(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -164,6 +181,10 @@ func handleMarkAllAsRead(w http.ResponseWriter, r *http.Request) {
 
 func handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -179,8 +200,8 @@ func handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.DeleteNotification(userID, notificationID); err != nil {
-		if err.Error() == "通知不存在" {
-			response.ErrorResponse(w, err.Error(), http.StatusNotFound)
+		if errors.Is(err, db.ErrNotificationNotFound) {
+			response.ErrorResponse(w, "通知不存在", http.StatusNotFound)
 		} else {
 			response.ErrorResponse(w, "删除通知失败", http.StatusInternalServerError)
 		}
@@ -192,6 +213,10 @@ func handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
 
 func handleClearNotifications(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -226,6 +251,10 @@ func handleClearNotifications(w http.ResponseWriter, r *http.Request) {
 
 func handleGetUnreadCount(w http.ResponseWriter, r *http.Request) {
 	userIDStr := getUserIDFromContext(r.Context())
+	if userIDStr == "" {
+		response.ErrorResponse(w, "未授权", http.StatusUnauthorized)
+		return
+	}
 	userID, err := strconv.Atoi(userIDStr)
 	if err != nil {
 		response.ErrorResponse(w, "无效的用户ID", http.StatusBadRequest)
@@ -262,8 +291,7 @@ func cleanupExpiredNotifications() {
 	}
 }
 
-// cleanupExpiredTokens 清理过期令牌
-
+// sendNotificationToUser 发送通知给用户（数据库 + WebSocket 实时推送）
 func sendNotificationToUser(userID int, ntype, title, content, priority string, wsHub *wsclient.Hub) (int64, error) {
 	// 1. 保存到数据库
 	notificationID, err := db.CreateNotification(userID, ntype, title, content, priority, nil)

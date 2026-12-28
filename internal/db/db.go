@@ -575,16 +575,14 @@ func seedIfEmpty() error {
 		return err
 	}
 	if !production {
-		userID, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		seq, err := AllocChangeSeq(tx, int(userID))
+		// 复用同一 res 的 LastInsertId（同值），不再二次查询
+		seq, err := AllocChangeSeq(tx, int(adminID))
 		if err != nil {
 			return err
 		}
 		// is_deleted 显式写 0：老库该列可能无 DEFAULT 0，依赖默认值会产生 NULL 行
-		if _, err := tx.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, is_deleted, created_at, updated_at, last_modified, change_seq) VALUES (?, 'sample-1', 0, 'Sample Task', 'todo', 0, ?, ?, ?, ?)", userID, now, now, now, seq); err != nil {
+		// server_version=1 与所有插入路径一致（0 是客户端"尚未确认"的语义）
+		if _, err := tx.Exec("INSERT INTO tasks (user_id, local_id, server_version, title, status, is_deleted, created_at, updated_at, last_modified, change_seq) VALUES (?, 'sample-1', 1, 'Sample Task', 'todo', 0, ?, ?, ?, ?)", adminID, now, now, now, seq); err != nil {
 			return err
 		}
 	}

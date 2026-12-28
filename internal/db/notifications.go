@@ -2,9 +2,16 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+)
+
+// 通知查询/操作的哨兵错误，供调用方 errors.Is 精确匹配（避免字符串比较）
+var (
+	// ErrNotificationNotFound 通知不存在或不属于该用户
+	ErrNotificationNotFound = errors.New("通知不存在")
 )
 
 // CreateNotification 创建通知
@@ -129,7 +136,7 @@ func MarkNotificationAsRead(userID, notificationID int) error {
 	}
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
-		return fmt.Errorf("通知不存在")
+		return ErrNotificationNotFound
 	}
 	return nil
 }
@@ -177,7 +184,7 @@ func DeleteNotification(userID, notificationID int) error {
 	}
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
-		return fmt.Errorf("通知不存在")
+		return ErrNotificationNotFound
 	}
 	return nil
 }
@@ -262,7 +269,7 @@ func GetNotificationByID(userID, notificationID int) (map[string]interface{}, er
 
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("通知不存在")
+			return nil, ErrNotificationNotFound
 		}
 		return nil, err
 	}

@@ -358,7 +358,7 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 				}
 
 				// ✅ 获取服务器当前版本和数据（校验任务归属，防止越权修改他人任务）
-				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, serverCategory, _, serverCompletedAt, queryErr := db.GetTaskForSync(tx, userID, id)
+				oldVer, serverTitle, serverDesc, serverStatus, serverPriority, serverCategory, isDeleted, serverCompletedAt, queryErr := db.GetTaskForSync(tx, userID, id)
 
 				if queryErr != nil {
 					if errors.Is(queryErr, sql.ErrNoRows) {
@@ -372,6 +372,18 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					}
 					syncFail("查询任务失败", queryErr)
 					return
+				}
+
+				if isDeleted {
+					// 任务已被他端软删：拒绝该 update delta，防止更新 echo 把已删任务复活
+					// （taskUpdateEcho 恒回 is_deleted:false，与 delete 分支 already_deleted 防护口径对齐）。
+					// 回执 already_deleted（server_id=0）供客户端清理滞留 delta；删除态随下方增量拉取送达本地
+					log.Printf("跳过已软删任务的 update delta: local_id=%s id=%v", c.LocalID, idVal)
+					clientChanges = append(clientChanges, map[string]interface{}{
+						"local_id": c.LocalID, "server_id": int64(0), "op": op,
+						"reason": "already_deleted",
+					})
+					continue
 				}
 
 				newVer := oldVer + 1
@@ -478,6 +490,10 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 					}
 				} else {
 					// 正常更新
+					// delta 通道携带的是本地全量快照：显式空标题 = 用户主动清空，放行（与
+					// REST PATCH 的严格 400 通道区分——那里的空值语义是"未提供"而非"清空"）。
+					// validateTaskFields 跳过空串即此决策，勿改为拒绝：拒绝会让本地已清空的
+					// 任务 delta 永远滞留
 					title := serverTitle
 					description := serverDesc
 					status := serverStatus
@@ -689,9 +705,15 @@ func handleSync(w http.ResponseWriter, r *http.Request, wsHub *wsclient.Hub) {
 
 	// 发送同步结果通知：仅冲突时落库+推送。
 	// 无冲突的"同步完成"不落库——多设备自动同步每轮触发会灌爆 notifications 表
-	// 且在通知列表刷屏；被拒 delta 回执也会计入 clientChanges，误报"同步成功"
+	// 且在通知列表刷屏。被拒回执（reason 非空）不计入成功数，避免虚高
 	if len(conflicts) > 0 {
-		_, _ = sendNotificationToUser(userID, "sync_conflict", "同步完成但存在冲突", fmt.Sprintf("成功同步 %d 个任务，但检测到 %d 个冲突", len(clientChanges), len(conflicts)), "high", wsHub)
+		syncedCount := 0
+		for _, cc := range clientChanges {
+			if _, rejected := cc["reason"]; !rejected {
+				syncedCount++
+			}
+		}
+		_, _ = sendNotificationToUser(userID, "sync_conflict", "同步完成但存在冲突", fmt.Sprintf("成功同步 %d 个任务，但检测到 %d 个冲突", syncedCount, len(conflicts)), "high", wsHub)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

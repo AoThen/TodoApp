@@ -48,6 +48,8 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 	description := taskJSONValue(taskData["description"])
 	status := taskJSONValue(taskData["status"])
 	priority := taskJSONValue(taskData["priority"])
+	// 截止日期同样写回：NULLIF 使空串还原为 NULL，避免撤销删除丢失删除前已有截止时间
+	dueAt := taskJSONValue(taskData["due_at"])
 
 	tx, err := DB.Begin()
 	if err != nil {
@@ -65,8 +67,8 @@ func RestoreDeletedTask(taskID int64, userID int) error {
 		return err
 	}
 	res, err := tx.Exec(
-		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id=? AND user_id=? AND is_deleted=1",
-		title, description, status, priority, now, now, seq, taskID, userID,
+		"UPDATE tasks SET is_deleted=0, title=?, description=?, status=?, priority=?, due_at=NULLIF(?, ''), server_version=server_version+1, updated_at=?, last_modified=?, change_seq=? WHERE id=? AND user_id=? AND is_deleted=1",
+		title, description, status, priority, dueAt, now, now, seq, taskID, userID,
 	)
 	if err != nil {
 		return err
