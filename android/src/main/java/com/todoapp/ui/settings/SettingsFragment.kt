@@ -155,6 +155,7 @@ class SettingsFragment : Fragment() {
             openUrl(binding.tvTailnetLoginUrl.text.toString())
         }
         binding.btnTailnetProbeCert.setOnClickListener { probeServerCert() }
+        binding.btnTailnetDnsProbe.setOnClickListener { TailnetManager.diagnoseServerDns() }
 
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -215,6 +216,20 @@ class SettingsFragment : Fragment() {
         binding.tvTailnetError.isVisible = state.status == "error" && state.lastError.isNotEmpty()
         if (binding.tvTailnetError.isVisible) {
             binding.tvTailnetError.text = state.lastError
+        }
+
+        val dns = state.dnsDiagnostic
+        binding.tvTailnetDnsResult.isVisible = dns != null
+        if (dns != null) {
+            binding.tvTailnetDnsResult.text = when {
+                dns.error.isNotEmpty() -> dns.error
+                dns.ips.isEmpty() -> getString(R.string.settings_tailnet_dns_no_address, dns.host)
+                else -> {
+                    val resolvers = if (dns.resolvers.isEmpty()) "" else
+                        " · " + getString(R.string.settings_tailnet_dns_resolver, dns.resolvers.joinToString(", "))
+                    getString(R.string.settings_tailnet_dns_resolved, dns.host, dns.ips.joinToString(", ")) + resolvers
+                }
+            }
         }
 
         binding.btnTailnetRetry.isVisible = state.status == "error"

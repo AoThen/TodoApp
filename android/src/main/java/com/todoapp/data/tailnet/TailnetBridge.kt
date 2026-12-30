@@ -39,6 +39,13 @@ interface TailnetBridge {
     /** 共享子网路由 CIDR（JSON 数组字符串） */
     fun listRoutes(): String
 
+    /**
+     * DNS 查询（经 tailnet 完整 DNS 链：MagicDNS + split DNS + 上游 resolver，
+     * 可解析内网域名）；返回 JSON `{"ips":[...],"resolvers":[...],"bytes":"<base64>"}`；
+     * 节点未运行或查询失败时抛出（消息形如 "tsnetbridge[E_TIMEOUT]: ..."）
+     */
+    fun queryDns(name: String, queryType: String): String
+
     /** 在线 peer 的直连/中继/路由快照（JSON 字符串） */
     fun connectionInfo(): String
 
@@ -107,6 +114,8 @@ class TsnetBridge : TailnetBridge {
     override fun isHttpProxyRunning(): Boolean = Tsnetbridge.isHTTPProxyRunning()
 
     override fun listRoutes(): String = Tsnetbridge.listRoutes()
+
+    override fun queryDns(name: String, queryType: String): String = Tsnetbridge.queryDNS(name, queryType)
 
     override fun connectionInfo(): String = Tsnetbridge.connectionInfo()
 

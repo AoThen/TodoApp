@@ -405,6 +405,33 @@ func TestMarshalConnectionInfo(t *testing.T) {
 	}
 }
 
+func TestRoutesFromStatus(t *testing.T) {
+	one, err := netip.ParsePrefix("192.168.1.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := netip.ParsePrefix("10.9.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aRoutes := views.SliceOf([]netip.Prefix{one, two})
+	bRoutes := views.SliceOf([]netip.Prefix{one}) // duplicate CIDR across peers
+	na := &ipnstate.PeerStatus{HostName: "nas", PrimaryRoutes: &aRoutes}
+	nb := &ipnstate.PeerStatus{HostName: "office", PrimaryRoutes: &bRoutes}
+	st := peerState(na, nb, &ipnstate.PeerStatus{HostName: "plain"})
+
+	routes, nets := routesFromStatus(st)
+	if len(routes) != 2 || routes[0] != "10.9.0.0/16" || routes[1] != "192.168.1.0/24" {
+		t.Fatalf("routes = %v; want sorted dedup [10.9.0.0/16 192.168.1.0/24]", routes)
+	}
+	if len(nets) != 2 {
+		t.Fatalf("nets = %v; want 2 parsed CIDRs", nets)
+	}
+	if r, n := routesFromStatus(&ipnstate.Status{}); len(r) != 0 || len(n) != 0 {
+		t.Fatalf("empty status: got routes=%v nets=%v", r, n)
+	}
+}
+
 func TestConnectionInfoNotRunning(t *testing.T) {
 	if _, err := NewNodeForTest(0).ConnectionInfo(); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("err = %v; want ErrNotRunning", err)

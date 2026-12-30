@@ -50,7 +50,16 @@ object TailnetManager {
         val lastError: String = "",
         val selfIp: String = "",
         val targetMode: String = "",
-        val subnetRoutes: List<String> = emptyList()
+        val subnetRoutes: List<String> = emptyList(),
+        val dnsDiagnostic: DnsDiagnostic? = null
+    )
+
+    /** 服务器域名 tailnet DNS 解析诊断结果（设置页"解析诊断"按钮驱动） */
+    data class DnsDiagnostic(
+        val host: String,
+        val ips: List<String> = emptyList(),
+        val resolvers: List<String> = emptyList(),
+        val error: String = ""
     )
 
     var bridge: TailnetBridge = TsnetBridge()
@@ -157,6 +166,73 @@ object TailnetManager {
         val port = proxyPort
         if (port <= 0 || proxyHost.isEmpty()) return null
         return java.net.InetSocketAddress(proxyHost, port)
+    }
+
+    /**
+     * 诊断当前服务器域名的 tailnet DNS 解析（设置页"解析诊断"按钮）：
+     * A/AAAA 双探测（AAAA 失败不影响 A 结果），结果写入 [TailnetUiState.dnsDiagnostic]。
+     * 内网自签名域名的 DNS 解析由 tailnet 完整 DNS 链承担，证书信任由应用层 pin 承担。
+     */
+    fun diagnoseServerDns() {
+        val host = targetHostFromServerUrl()
+        if (host.isEmpty()) {
+            postDnsDiagnostic("", emptyList(), emptyList(), "未配置服务器地址")
+            return
+        }
+        if (!enabledFlag) {
+            postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 未启用，请先开启")
+            return
+        }
+        workerExec.execute {
+            when (uiState.status) {
+                "running" -> {
+                    val rawA = try {
+                        bridge.queryDns(host, "A")
+                    } catch (e: Exception) {
+                        postDnsDiagnostic(
+                            host, emptyList(), emptyList(),
+                            describeBridgeError(e.message ?: e.javaClass.simpleName)
+                        )
+                        return@execute
+                    } catch (e: LinkageError) {
+                        postDnsDiagnostic(host, emptyList(), emptyList(), "原生库不可用: ${e.message}")
+                        return@execute
+                    }
+                    val ips = parseJsonStringList(rawA, "ips").toMutableList()
+                    val resolvers = parseJsonStringList(rawA, "resolvers")
+                    val aaaIps = try {
+                        parseJsonStringList(bridge.queryDns(host, "AAAA"), "ips")
+                    } catch (e: Exception) {
+                        emptyList()
+                    } catch (e: LinkageError) {
+                        emptyList()
+                    }
+                    ips += aaaIps.filter { it !in ips }
+                    postDnsDiagnostic(host, ips, resolvers, "")
+                }
+                "error" -> postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 连接失败，暂无法诊断")
+                else -> postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 节点未就绪，暂无法诊断")
+            }
+        }
+    }
+
+    private fun postDnsDiagnostic(
+        host: String,
+        ips: List<String>,
+        resolvers: List<String>,
+        error: String
+    ) {
+        state.update { it.copy(dnsDiagnostic = DnsDiagnostic(host, ips, resolvers, error)) }
+    }
+
+    /** 从 Go 侧 JSON 响应取字符串数组字段；解析失败返回空列表（诊断容错） */
+    private fun parseJsonStringList(raw: String, key: String): List<String> {
+        return try {
+            val arr = JSONObject(raw).optJSONArray(key) ?: return emptyList()
+            (0 until arr.length()).map { arr.getString(it) }
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     /**
@@ -640,5 +716,31 @@ object TailnetManager {
     private fun randomLoopbackHost(): String {
         val rnd = java.util.concurrent.ThreadLocalRandom.current()
         return "127." + rnd.nextInt(1, 255) + "." + rnd.nextInt(1, 255) + "." + rnd.nextInt(1, 255)
+    }
+}
+
+/**
+ * Go bridge 错误消息（形如 "tsnetbridge[E_TIMEOUT]: timeout waiting for node online"）
+ * 按稳定错误码映射为用户可见中文文案；非 bridge 错误原样返回。
+ */
+internal fun describeBridgeError(raw: String): String {
+    val code = if (raw.startsWith("tsnetbridge[")) {
+        raw.substringAfter("[", "").substringBefore(']')
+    } else {
+        ""
+    }
+    return when (code) {
+        "E_NOT_RUNNING" -> "Tailnet 节点未运行"
+        "E_ALREADY_RUNNING" -> "Tailnet 节点已在运行"
+        "E_BAD_PARAM" -> "参数无效"
+        "E_AUTH_FAILED" -> "Tailnet 认证失败，请检查 AuthKey 或重新批准"
+        "E_OFFLINE" -> "Tailnet 网络不可用（节点离线）"
+        "E_TIMEOUT" -> "操作超时（等待节点就绪）"
+        "E_DNS_NO_MATCH" -> "域名未解析到地址"
+        "E_LISTEN_FAIL" -> "本地代理监听失败"
+        "E_TOKEN_MISMATCH" -> "本地代理访问令牌不匹配"
+        "E_IO" -> "网络 I/O 错误"
+        "E_ACCESS_DENIED" -> "访问被拒绝"
+        else -> raw
     }
 }

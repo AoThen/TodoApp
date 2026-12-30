@@ -34,6 +34,8 @@ class TailnetManagerTest {
         var lastToken: String? = null
         var lastRoutes = "[]"
         var lastConnInfo = "{}"
+        var queryDnsResult = """{"ips":[],"resolvers":[]}"""
+        var queryDnsShouldThrow: Exception? = null
         var onStatus: ((String) -> Unit)? = null
 
         override fun setCallbacks(onStatus: (String) -> Unit, onLog: (String) -> Unit) {
@@ -89,6 +91,12 @@ class TailnetManagerTest {
         override fun listRoutes(): String {
             callOrder += "listRoutes"
             return lastRoutes
+        }
+
+        override fun queryDns(name: String, queryType: String): String {
+            queryDnsShouldThrow?.let { throw it }
+            callOrder += "queryDns:$name:$queryType"
+            return queryDnsResult
         }
 
         override fun connectionInfo(): String {
@@ -317,5 +325,49 @@ class TailnetManagerTest {
         empty.put("selfIPs", JSONArray())
         empty.put("peers", JSONArray())
         assertEquals(Pair("", ""), TailnetManager.resolveTargetMode(empty.toString(), "1.2.3.4"))
+    }
+
+    @Test
+    fun testDiagnoseServerDnsMergesAAndAAAA() {
+        com.todoapp.config.AppConfig.setBaseUrl(context, "https://nas.local:8443")
+        TailnetManager.setEnabled(context, true)
+        assertTrue(waitForReady(10_000))
+        fake.queryDnsResult = """{"ips":["192.168.1.50"],"resolvers":["10.1.1.1"],"bytes":""}"""
+
+        TailnetManager.diagnoseServerDns()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (TailnetManager.status.value.dnsDiagnostic == null &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(50)
+        }
+        val d = TailnetManager.status.value.dnsDiagnostic
+        assertNotNull("诊断结果应已发布", d)
+        assertEquals("nas.local", d!!.host)
+        assertEquals(listOf("192.168.1.50"), d.ips)
+        assertEquals(listOf("10.1.1.1"), d.resolvers)
+        assertEquals("", d.error)
+        assertTrue(fake.callOrder.contains("queryDns:nas.local:A"))
+        assertTrue(fake.callOrder.contains("queryDns:nas.local:AAAA"))
+    }
+
+    @Test
+    fun testDiagnoseServerDnsErrorMappedToChinese() {
+        com.todoapp.config.AppConfig.setBaseUrl(context, "https://nas.local:8443")
+        TailnetManager.setEnabled(context, true)
+        assertTrue(waitForReady(10_000))
+        fake.queryDnsShouldThrow = RuntimeException("tsnetbridge[E_NOT_RUNNING]: node stopped")
+
+        TailnetManager.diagnoseServerDns()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (TailnetManager.status.value.dnsDiagnostic == null &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(50)
+        }
+        val d = TailnetManager.status.value.dnsDiagnostic
+        assertNotNull(d)
+        assertEquals("Tailnet 节点未运行", d!!.error)
+        assertTrue(d.ips.isEmpty())
     }
 }

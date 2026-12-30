@@ -118,6 +118,10 @@ func (w *reconnectWatcher) loop() {
 				n.logf("watcher: data plane incomplete, retrying rebuild")
 				n.rebuildDataPlane()
 			}
+			// Routes may have changed while the node stayed healthy; refresh
+			// the proxy-target filter cache from the status already polled
+			// instead of waiting for the app's next periodic ListRoutes.
+			n.refreshSubnetRoutesFrom(st)
 			continue
 		}
 		if offlineSince.IsZero() {

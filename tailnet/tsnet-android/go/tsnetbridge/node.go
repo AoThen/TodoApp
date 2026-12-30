@@ -1032,6 +1032,22 @@ func (n *Node) ListRoutes() (string, error) {
 	if err != nil || st == nil {
 		return "", bridgeErr(CodeIO, "routes: status", err)
 	}
+	routes, nets := routesFromStatus(st)
+	// Cache the advertised CIDRs for the proxy-target filter; unparseable
+	// entries are skipped rather than failing the whole list.
+	n.mu.Lock()
+	n.subnetRoutes = nets
+	n.mu.Unlock()
+	b, jerr := json.Marshal(routes)
+	if jerr != nil {
+		return "", bridgeErr(CodeIO, "routes: marshal", jerr)
+	}
+	return string(b), nil
+}
+
+// routesFromStatus extracts the deduped, sorted shared-subnet CIDRs a status
+// snapshot advertises plus their parsed networks for the proxy-target filter.
+func routesFromStatus(st *ipnstate.Status) ([]string, []*net.IPNet) {
 	seen := map[string]struct{}{}
 	for _, peer := range st.Peer {
 		if peer == nil || peer.PrimaryRoutes == nil {
@@ -1048,22 +1064,23 @@ func (n *Node) ListRoutes() (string, error) {
 		routes = append(routes, route)
 	}
 	sort.Strings(routes)
-	// Cache the advertised CIDRs for the proxy-target filter; unparseable
-	// entries are skipped rather than failing the whole list.
 	nets := make([]*net.IPNet, 0, len(routes))
 	for _, route := range routes {
 		if _, ipNet, perr := net.ParseCIDR(route); perr == nil {
 			nets = append(nets, ipNet)
 		}
 	}
+	return routes, nets
+}
+
+// refreshSubnetRoutesFrom caches the shared-subnet CIDRs of a fresh status
+// snapshot (reused by the watcher's healthy poll) so the proxy-target filter
+// picks up new routes without an extra local-client round trip.
+func (n *Node) refreshSubnetRoutesFrom(st *ipnstate.Status) {
+	_, nets := routesFromStatus(st)
 	n.mu.Lock()
 	n.subnetRoutes = nets
 	n.mu.Unlock()
-	b, jerr := json.Marshal(routes)
-	if jerr != nil {
-		return "", bridgeErr(CodeIO, "routes: marshal", jerr)
-	}
-	return string(b), nil
 }
 
 // refreshSubnetRoutes refreshes the cached shared-subnet CIDRs used by the
@@ -1100,18 +1117,33 @@ func (n *Node) QueryDNS(name, queryType string) (string, error) {
 	if err != nil {
 		return "", bridgeErr(transientCode(err), "dns query", err)
 	}
-	view := struct {
-		Bytes     string   `json:"bytes"`
-		Resolvers []string `json:"resolvers"`
-	}{
-		Bytes:     base64.StdEncoding.EncodeToString(raw),
-		Resolvers: resolverAddresses(resolvers),
-	}
-	b, jerr := json.Marshal(view)
+	b, jerr := dnsQueryView(raw, resolvers)
 	if jerr != nil {
 		return "", bridgeErr(CodeIO, "dns query: marshal", jerr)
 	}
-	return string(b), nil
+	return b, nil
+}
+
+// dnsQueryView assembles the JSON payload for QueryDNS: the raw response
+// (base64, for advanced consumers), the resolvers that answered, and the
+// A/AAAA addresses extracted so the app can display them directly. Split
+// out so the parse path is unit-testable without a live node.
+func dnsQueryView(raw []byte, resolvers []*dnstype.Resolver) (string, error) {
+	ips, _ := parseDNSAddresses(raw)
+	if ips == nil {
+		ips = []string{}
+	}
+	view := struct {
+		Bytes     string   `json:"bytes"`
+		Resolvers []string `json:"resolvers"`
+		Ips       []string `json:"ips"`
+	}{
+		Bytes:     base64.StdEncoding.EncodeToString(raw),
+		Resolvers: resolverAddresses(resolvers),
+		Ips:       ips,
+	}
+	b, jerr := json.Marshal(view)
+	return string(b), jerr
 }
 
 // connectionInfoView is a single online peer's connectivity snapshot.
