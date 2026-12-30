@@ -434,8 +434,8 @@ object TailnetManager {
                 }
             }, "tailnet-stop").apply { isDaemon = true }
             stopper.start()
-            val joined = stopper.join(15_000)
-            if (!joined) {
+            stopper.join(15_000)
+            if (stopper.isAlive) {
                 // Go 侧 Stop 有界且并发安全（stopGen 守卫）：超时仅记录，
                 // 残留线程不会污染新纪元（isCurrentEpoch 校验兜底）
                 android.util.Log.w("TailnetManager", "Tailnet 停止超时（15s），停止线程仍在运行")
