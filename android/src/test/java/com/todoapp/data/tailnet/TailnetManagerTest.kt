@@ -231,6 +231,35 @@ class TailnetManagerTest {
     }
 
     @Test
+    fun testSaveConfigRoutesOnlyHotUpdate() {
+        TailnetManager.setEnabled(context, true)
+        assertTrue(waitForReady(10_000))
+        val startsBefore = fake.callOrder.count { it == "start" }
+        TailnetManager.saveConfig(context, "test-node", "tskey-auth-test", "", false)
+        assertTrue("应热更新路由开关", fake.callOrder.contains("setAcceptRoutes:false"))
+        assertEquals("仅路由变更不应重启节点", startsBefore, fake.callOrder.count { it == "start" })
+    }
+
+    @Test
+    fun testSaveConfigNoChangeSkipsRestart() {
+        TailnetManager.setEnabled(context, true)
+        assertTrue(waitForReady(10_000))
+        val startsBefore = fake.callOrder.count { it == "start" }
+        TailnetManager.saveConfig(context, "test-node", "tskey-auth-test", "", true)
+        assertEquals("无变更不应重启节点", startsBefore, fake.callOrder.count { it == "start" })
+    }
+
+    @Test
+    fun testDescribeBridgeErrorMapping() {
+        assertEquals(
+            "操作超时（等待节点就绪）",
+            describeBridgeError("tsnetbridge[E_TIMEOUT]: timeout waiting for node online")
+        )
+        assertEquals("Tailnet 节点未运行", describeBridgeError("tsnetbridge[E_NOT_RUNNING]: stopped"))
+        assertEquals("原生库加载失败", describeBridgeError("原生库加载失败"))
+    }
+
+    @Test
     fun testLoginUrlPolledWhileStartStillBlocked() {
         fake.loginUrlValue = "https://headscale.example.com/a/approve"
         fake.startDelayMs = 1_200

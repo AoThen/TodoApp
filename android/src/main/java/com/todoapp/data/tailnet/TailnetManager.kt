@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -80,8 +81,8 @@ object TailnetManager {
         private set
     @Volatile
     private var background: Boolean = true
-    @Volatile
-    private var periodicScheduled = false
+    /** 轮询链存活标志（原子：stop 线程 cancel 与主线程 run 存在跨线程读写） */
+    private val periodicScheduled = AtomicBoolean(false)
     /** 轻量启用标志：避免每次 OkHttp 连接（proxySelector 热路径）重建 TailnetSettings/EncryptedSP */
     @Volatile
     private var enabledFlag = false
@@ -236,7 +237,10 @@ object TailnetManager {
     }
 
     /**
-     * 保存配置并（若已启用）重启节点使新配置生效。
+     * 保存配置并（若已启用且配置有变更）使新配置生效：
+     * - 仅共享子网路由开关变更且节点 running：热更新（setAcceptRoutes），不断连
+     * - 主机名/Control/AuthKey 变更（或未 running）：重启节点
+     * - 无变更：不重启（避免保存即断连的空转）
      * 返回 false 表示安全存储不可用导致 AuthKey 未能保存（release fail-closed），
      * 调用方应提示用户而不是当作保存成功。
      */
@@ -248,16 +252,26 @@ object TailnetManager {
         acceptRoutes: Boolean
     ): Boolean {
         val s = settings() ?: return false
-        s.hostname = hostname.trim()
+        val trimmedHost = hostname.trim()
         val trimmedKey = authKey.trim()
+        val trimmedUrl = controlUrl.trim()
+        val hostChanged = s.hostname != trimmedHost
+        val urlChanged = s.controlUrl != trimmedUrl
+        val keyChanged = s.authKey != trimmedKey
+        val routesChanged = s.acceptRoutes != acceptRoutes
+        s.hostname = trimmedHost
         val keySaved = s.setAuthKey(trimmedKey)
         if (!keySaved && trimmedKey.isNotEmpty()) {
             return false
         }
-        s.controlUrl = controlUrl.trim()
+        s.controlUrl = trimmedUrl
         s.acceptRoutes = acceptRoutes
-        if (s.isEnabled) {
-            start()
+        if (s.isEnabled && (hostChanged || urlChanged || keyChanged || routesChanged)) {
+            if (bridgeStatus() == "running" && !hostChanged && !urlChanged && !keyChanged) {
+                bridge.setAcceptRoutes(acceptRoutes)
+            } else {
+                start()
+            }
         }
         return true
     }
@@ -325,7 +339,7 @@ object TailnetManager {
             } else {
                 postStatus(
                     "error",
-                    lastError = e.message ?: e.javaClass.simpleName
+                    lastError = describeBridgeError(e.message ?: e.javaClass.simpleName)
                 )
             }
         } catch (e: LinkageError) {
@@ -342,7 +356,7 @@ object TailnetManager {
         } catch (e: Exception) {
             if (!isCurrentEpoch(epoch)) return
             proxyPort = -1
-            postStatus("error", lastError = "本地代理启动失败: ${e.message}")
+            postStatus("error", lastError = "本地代理启动失败: ${describeBridgeError(e.message ?: e.javaClass.simpleName)}")
             return
         } catch (e: LinkageError) {
             if (!isCurrentEpoch(epoch)) return
@@ -414,7 +428,12 @@ object TailnetManager {
                 }
             }, "tailnet-stop").apply { isDaemon = true }
             stopper.start()
-            stopper.join(15_000)
+            val joined = stopper.join(15_000)
+            if (!joined) {
+                // Go 侧 Stop 有界且并发安全（stopGen 守卫）：超时仅记录，
+                // 残留线程不会污染新纪元（isCurrentEpoch 校验兜底）
+                android.util.Log.w("TailnetManager", "Tailnet 停止超时（15s），停止线程仍在运行")
+            }
         }
     }
 
@@ -439,7 +458,7 @@ object TailnetManager {
 
     private fun cancelPeriodic() {
         main.removeCallbacks(periodicRunnable)
-        periodicScheduled = false
+        periodicScheduled.set(false)
     }
 
     // ---- 前后台节奏 ----
@@ -476,13 +495,12 @@ object TailnetManager {
     }
 
     private fun schedulePeriodic() {
-        if (periodicScheduled) return
-        periodicScheduled = true
+        if (!periodicScheduled.compareAndSet(false, true)) return
         main.postDelayed(periodicRunnable, nextPeriodicDelay())
     }
 
     private fun reschedulePeriodic() {
-        if (!periodicScheduled) return
+        if (!periodicScheduled.get()) return
         main.removeCallbacks(periodicRunnable)
         main.postDelayed(periodicRunnable, nextPeriodicDelay())
     }
@@ -493,7 +511,8 @@ object TailnetManager {
 
     private val periodicRunnable = object : Runnable {
         override fun run() {
-            if (!periodicScheduled) return
+            // 二次校验：cancelPeriodic 可能在入队后、执行前清除了标志（跨线程）
+            if (!periodicScheduled.get()) return
             // 停用后不再派发刷新任务（watcher 已停，轮询无意义）
             if (enabledFlag) refreshPeriodicNow()
             main.postDelayed(this, nextPeriodicDelay())
