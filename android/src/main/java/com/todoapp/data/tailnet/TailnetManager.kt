@@ -174,6 +174,8 @@ object TailnetManager {
      */
     fun diagnoseServerDns() {
         val host = targetHostFromServerUrl()
+        // 新诊断先清除旧结果：避免 UI 展示过期数据（也保证测试等待"新结果发布"的语义）
+        state.update { it.copy(dnsDiagnostic = null) }
         if (host.isEmpty()) {
             postDnsDiagnostic("", emptyList(), emptyList(), "未配置服务器地址")
             return
