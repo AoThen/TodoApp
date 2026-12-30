@@ -14,6 +14,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 
 /**
  * Tailnet 网络层接线：所有 OkHttpClient 统一挂“本地代理 + origin 令牌 + 就绪等待 +
@@ -34,7 +36,19 @@ object TailnetHttp {
     /** 就绪等待上限：WorkManager 冷启动后 tsnet 建立控制连接的典型耗时 */
     private const val AWAIT_READY_TIMEOUT_MS = 30_000L
 
-    /** 统一配置入口：证书 pin（如有）+ Tailnet 动态代理（selector/interceptor 均始终注入，运行时按 isEnabled 动态判定） */
+    /**
+     * 证书 pin 装配失败原因：非 null 表示读取或应用 pin 失败（https 请求将回退
+     * 系统校验，自签服务器不可达）。设置页据此显示用户可见警告，避免误判为网络故障。
+     */
+    @Volatile
+    var certPinFailure: String? = null
+        internal set
+
+    /** 装配入口注入点：单测替换以模拟装配失败（生产默认走 TailnetCertPin） */
+    internal var sslFactoryProvider: (pins: Set<String>) -> Pair<SSLSocketFactory, X509TrustManager> =
+        { keys -> TailnetCertPin.sslSocketFactory(keys) }
+
+    /** 统一配置入口：证书 pin（失败经 [certPinFailure] 暴露给用户）+ Tailnet 动态代理（selector/interceptor 均始终注入，运行时按 isEnabled 动态判定） */
     fun configure(builder: OkHttpClient.Builder, context: Context): OkHttpClient.Builder {
         applyCertPins(builder, context)
         builder.proxySelector(TailnetProxySelector)
@@ -50,24 +64,33 @@ object TailnetHttp {
         return configure(builder, context).build()
     }
 
-    /** 自签证书 pin：命中且 host 匹配时放行（含 IP/SAN 不匹配），其余 host 回退系统信任链 */
+    /** 自签证书 pin：命中且 host 匹配时放行（含 IP/SAN 不匹配），其余 host 回退系统信任链；
+     *  读取/应用失败写入 [certPinFailure]（不阻断网络栈，https 走系统校验） */
     private fun applyCertPins(builder: OkHttpClient.Builder, context: Context) {
         val pins = try {
             TailnetSettings(context).getCertPins()
         } catch (e: Exception) {
+            certPinFailure = "证书 pin 读取失败: ${e.message}"
             emptyMap()
         } catch (e: LinkageError) {
+            certPinFailure = "证书 pin 读取失败（原生库不可用）"
             emptyMap()
         }
-        if (pins.isEmpty()) return
+        if (pins.isEmpty()) {
+            certPinFailure = null
+            return
+        }
         try {
-            val (factory, trustManager) = TailnetCertPin.sslSocketFactory(pins.values.toSet())
+            val (factory, trustManager) = sslFactoryProvider(pins.values.toSet())
             builder.sslSocketFactory(factory, trustManager)
                 .hostnameVerifier(TailnetCertPin.hostnameVerifier(pins))
+            certPinFailure = null
         } catch (e: Exception) {
             // pin 应用失败不阻断网络栈：https 请求将走系统校验（自签地址失败可见）
+            certPinFailure = "证书 pin 应用失败: ${e.message}"
             android.util.Log.e("TailnetHttp", "应用证书 pin 失败", e)
         } catch (e: LinkageError) {
+            certPinFailure = "证书 pin 应用失败（原生库不可用）"
             android.util.Log.e("TailnetHttp", "应用证书 pin 失败（LinkageError）", e)
         }
     }

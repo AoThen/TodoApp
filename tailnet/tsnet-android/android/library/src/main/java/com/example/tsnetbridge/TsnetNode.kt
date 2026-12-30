@@ -14,6 +14,12 @@ import javax.net.SocketFactory
  * Threading: start() blocks until the node is ready (up to ~60s for a
  * keyed node; up to ~15min during a keyless first enrollment awaiting
  * web approval). Call from a background dispatcher.
+ *
+ * ⚠ 参考目录（not in build graph）：android/library 未被 android/settings.gradle.kts
+ * include，CI 从不编译本目录。此处 Int 形参签名与 gomobile 实际生成不符——x/mobile
+ * 将 Go int 生成为 Java long（setWatcherInterval(long)/startHTTPProxyOn(String, long): long）。
+ * 接线代码请以 app 模块 com.todoapp.data.tailnet.TailnetBridge/TsnetBridge 为准
+ * （该处签名经 CI 验证），勿直接照抄本文件调用签名。
  */
 class TsnetNode private constructor() {
     companion object {

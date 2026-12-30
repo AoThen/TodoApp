@@ -256,6 +256,13 @@
                 android:layout_height="wrap_content"
                 android:text="@string/settings_tailnet_btn_retry"
                 android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTailnetDnsProbe"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_tailnet_btn_dns_probe" />
         </LinearLayout>
 
         <LinearLayout
@@ -281,6 +288,25 @@
                 android:layout_height="wrap_content"
                 android:text="@string/settings_tailnet_btn_probe_cert" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvTailnetCertWarning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="?attr/colorError"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvTailnetDnsResult"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textIsSelectable="true"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
 
         <LinearLayout

@@ -26,6 +26,7 @@ import com.todoapp.data.remote.ServerSwitchHelper
 import com.todoapp.data.repository.AuthRepository
 import com.todoapp.data.repository.TaskRepository
 import com.todoapp.data.tailnet.TailnetCertPin
+import com.todoapp.data.tailnet.TailnetHttp
 import com.todoapp.data.tailnet.TailnetManager
 import com.todoapp.data.tailnet.TailnetSettings
 import com.todoapp.databinding.FragmentSettingsBinding
@@ -225,6 +226,11 @@ class SettingsFragment : Fragment() {
 
     /** 证书指纹确认状态（按当前服务器地址的 host:port 维度展示） */
     private fun renderTailnetCertRow() {
+        val warning = TailnetHttp.certPinFailure
+        binding.tvTailnetCertWarning.isVisible = warning != null
+        if (warning != null) {
+            binding.tvTailnetCertWarning.text = getString(R.string.settings_tailnet_cert_pin_failed, warning)
+        }
         val (host, port) = currentServerHostPort()
         val baseUrl = AppConfig.getBaseUrl()
         if (host.isEmpty()) {

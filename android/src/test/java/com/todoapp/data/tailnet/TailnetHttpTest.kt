@@ -8,6 +8,8 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -56,6 +58,8 @@ class TailnetHttpTest {
     fun tearDown() {
         drain()
         server.shutdown()
+        TailnetHttp.certPinFailure = null
+        TailnetHttp.sslFactoryProvider = { keys -> TailnetCertPin.sslSocketFactory(keys) }
     }
 
     private fun drain() {
@@ -146,5 +150,38 @@ class TailnetHttpTest {
         assertEquals("启用后 selector 应返回代理路由", 1, routes.size)
         assertEquals("路由应为 HTTP 代理", java.net.Proxy.Type.HTTP, routes[0].type())
         assertFalse("代理令牌不应为空", fake.lastToken.isNullOrEmpty())
+    }
+
+    /** 证书 pin 装配失败必须写入 certPinFailure（设置页用户可见警告），不得静默降级 */
+    @Test
+    fun testCertPinApplyFailureSurfaced() {
+        val settings = TailnetSettings(context)
+        assertTrue(settings.setCertPin("127.0.0.1:443", "AA".repeat(32)))
+        TailnetHttp.sslFactoryProvider = { throw RuntimeException("模拟装配失败") }
+        TailnetHttp.buildClient(context) {}
+        assertNotNull("装配失败必须可观察", TailnetHttp.certPinFailure)
+        assertTrue(TailnetHttp.certPinFailure!!.contains("模拟装配失败"))
+    }
+
+    /** pin 装配成功（默认 provider）清除历史失败标记 */
+    @Test
+    fun testCertPinSuccessClearsFailure() {
+        val settings = TailnetSettings(context)
+        assertTrue(settings.setCertPin("127.0.0.1:443", "BB".repeat(32)))
+        TailnetHttp.certPinFailure = "历史失败"
+        TailnetHttp.buildClient(context) {}
+        assertNull(TailnetHttp.certPinFailure)
+    }
+
+    /** 无 pin 配置属正常路径：清除历史失败标记 */
+    @Test
+    fun testNoCertPinsClearsFailure() {
+        val settings = TailnetSettings(context)
+        for (key in settings.getCertPins().keys) {
+            settings.removeCertPin(key)
+        }
+        TailnetHttp.certPinFailure = "历史失败"
+        TailnetHttp.buildClient(context) {}
+        assertNull(TailnetHttp.certPinFailure)
     }
 }

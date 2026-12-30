@@ -22,6 +22,14 @@ Gradle 侧默认引用该文件；也可 `-PTAILNET_AAR=/path/to/xxx.aar` 覆盖
 
 产物 `out/` 与 `*.aar/*.so` 已被 .gitignore 排除，不入库。
 
+## 参考目录（不在构建图）
+
+`tsnet-android/android/library/` 下的 Kotlin 是 Median fork 的参考实现，**未被
+`android/settings.gradle.kts` include，CI 从不编译**。目录内调用签名可能滞后于
+gomobile 实际生成（x/mobile 将 Go int 生成为 Java long，如 `startHTTPProxyOn(String, long): long`）。
+接线代码以 app 模块 `com.todoapp.data.tailnet.TailnetBridge`/`TsnetBridge` 为准（经 CI 验证），
+勿直接照抄参考目录的调用。
+
 ## CI
 
 - `app.yml` build job：composite action 生成 AAR → 构建 debug APK 并断言含双 ABI 的

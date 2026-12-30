@@ -185,11 +185,16 @@
     <string name="settings_tailnet_cert_manual_hint">SHA-256 指纹（64 位十六进制）</string>
     <string name="settings_tailnet_cert_invalid">指纹格式不正确：需 64 位十六进制字符（可含冒号/空格）</string>
     <string name="settings_tailnet_cert_save_failed">保存证书指纹失败（安全存储不可用）</string>
+    <string name="settings_tailnet_cert_pin_failed">证书 pin 未生效（%1$s），加密连接可能不可用</string>
     <string name="settings_tailnet_cert_confirm_title">确认证书指纹</string>
     <string name="settings_tailnet_cert_confirm_message">%1$s:%2$d 的证书指纹为：\n%3$s\n\n请与服务端核对一致后信任（换证书需重新确认）。</string>
     <string name="settings_tailnet_btn_probe_cert">检查证书</string>
     <string name="settings_tailnet_btn_manual">手动输入指纹</string>
     <string name="settings_tailnet_btn_trust">信任并保存</string>
+    <string name="settings_tailnet_btn_dns_probe">解析诊断</string>
+    <string name="settings_tailnet_dns_resolved">%1$s → %2$s</string>
+    <string name="settings_tailnet_dns_resolver">resolver %1$s</string>
+    <string name="settings_tailnet_dns_no_address">%1$s 未解析到地址（tailnet DNS 无该域名记录）</string>
     <string name="settings_version">版本号</string>
     <string name="settings_re_pair">重新配对设备</string>
     <string name="settings_section_data">数据</string>
