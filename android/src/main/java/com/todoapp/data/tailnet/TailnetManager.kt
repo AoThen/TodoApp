@@ -182,36 +182,44 @@ object TailnetManager {
             postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 未启用，请先开启")
             return
         }
+        // 未就绪时直接回显（不入 worker 队列）：阻塞中的 keyless start()
+        // 最长可占 worker 15 分钟，排队的诊断任务将长时间无反馈
+        val st = uiState.status
+        if (st != "running") {
+            postDnsDiagnostic(
+                host, emptyList(), emptyList(),
+                if (st == "error") "Tailnet 连接失败，暂无法诊断" else "Tailnet 节点未就绪，暂无法诊断"
+            )
+            return
+        }
         workerExec.execute {
-            when (uiState.status) {
-                "running" -> {
-                    val rawA = try {
-                        bridge.queryDns(host, "A")
-                    } catch (e: Exception) {
-                        postDnsDiagnostic(
-                            host, emptyList(), emptyList(),
-                            describeBridgeError(e.message ?: e.javaClass.simpleName)
-                        )
-                        return@execute
-                    } catch (e: LinkageError) {
-                        postDnsDiagnostic(host, emptyList(), emptyList(), "原生库不可用: ${e.message}")
-                        return@execute
-                    }
-                    val ips = parseJsonStringList(rawA, "ips").toMutableList()
-                    val resolvers = parseJsonStringList(rawA, "resolvers")
-                    val aaaIps = try {
-                        parseJsonStringList(bridge.queryDns(host, "AAAA"), "ips")
-                    } catch (e: Exception) {
-                        emptyList()
-                    } catch (e: LinkageError) {
-                        emptyList()
-                    }
-                    ips += aaaIps.filter { it !in ips }
-                    postDnsDiagnostic(host, ips, resolvers, "")
-                }
-                "error" -> postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 连接失败，暂无法诊断")
-                else -> postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 节点未就绪，暂无法诊断")
+            if (uiState.status != "running") {
+                postDnsDiagnostic(host, emptyList(), emptyList(), "Tailnet 节点未就绪，暂无法诊断")
+                return@execute
             }
+            val rawA = try {
+                bridge.queryDns(host, "A")
+            } catch (e: Exception) {
+                postDnsDiagnostic(
+                    host, emptyList(), emptyList(),
+                    describeBridgeError(e.message ?: e.javaClass.simpleName)
+                )
+                return@execute
+            } catch (e: LinkageError) {
+                postDnsDiagnostic(host, emptyList(), emptyList(), "原生库不可用: ${e.message}")
+                return@execute
+            }
+            val ips = parseJsonStringList(rawA, "ips").toMutableList()
+            val resolvers = parseJsonStringList(rawA, "resolvers")
+            val aaaIps = try {
+                parseJsonStringList(bridge.queryDns(host, "AAAA"), "ips")
+            } catch (e: Exception) {
+                emptyList()
+            } catch (e: LinkageError) {
+                emptyList()
+            }
+            ips += aaaIps.filter { it !in ips }
+            postDnsDiagnostic(host, ips, resolvers, "")
         }
     }
 

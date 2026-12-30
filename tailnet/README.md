@@ -52,10 +52,11 @@ gomobile 实际生成（x/mobile 将 Go int 生成为 Java long，如 `startHTTP
 代理目标白名单依赖它缓存）、`ConnectionInfo`（在线 peer 的直连/中继状态，
 JSON 含 `selfIPs` 与各 peer 的 `direct`/`relay`/`routes`）；
 DNS 诊断：`QueryDNS(name, queryType)`（经 tailnet 完整 DNS 链查询，含 split DNS 内网域名；
-JSON 含解析出的 `ips` 与 `resolvers`；Android 端接为设置页"解析诊断"，
-内网自签名域名的证书信任另由应用层证书 pin 承担）；
-预留（App 未消费）：`SetExitNode / ListExitNodes / GetDNSConfig`（exit node 与 DNS 配置查询，
-gomobile 签名为 `void setExitNode(String)` / `String listExitNodes()` / `String getDNSConfig()`）。
+JSON 含解析出的 `ips` 与 `resolvers`，另附 `bytes`（base64 原始报文）；Android 端接为
+设置页"解析诊断"，内网自签名域名的证书信任另由应用层证书 pin 承担）；
+预留（App 未消费）：`SetExitNode / ListExitNodes / GetDNSConfig / SetEphemeral`
+（exit node 与 DNS 配置查询、临时节点；gomobile 签名为 `void setExitNode(String)` /
+`String listExitNodes()` / `String getDNSConfig()` / `void setEphemeral(boolean)`）。
 
 安全：启动 tsnet 时设置 `TS_NO_LOGS_NO_SUPPORT=1` 与 `TS_LOG_TARGET` 黑洞地址，
 关闭默认日志上报；本地 HTTP 代理对 CONNECT 也做会话令牌鉴权（Basic 代理凭据），

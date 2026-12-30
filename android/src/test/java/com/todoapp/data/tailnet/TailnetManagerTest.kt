@@ -237,6 +237,11 @@ class TailnetManagerTest {
         val startsBefore = fake.callOrder.count { it == "start" }
         TailnetManager.saveConfig(context, "test-node", "tskey-auth-test", "", false)
         assertTrue("应热更新路由开关", fake.callOrder.contains("setAcceptRoutes:false"))
+        // 稳定窗口：若回归把热更新路径改回 start()（worker 异步入队），此处可捕获
+        val deadline = System.currentTimeMillis() + 500
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
         assertEquals("仅路由变更不应重启节点", startsBefore, fake.callOrder.count { it == "start" })
     }
 
@@ -246,6 +251,11 @@ class TailnetManagerTest {
         assertTrue(waitForReady(10_000))
         val startsBefore = fake.callOrder.count { it == "start" }
         TailnetManager.saveConfig(context, "test-node", "tskey-auth-test", "", true)
+        // 稳定窗口：同上，捕获回归 start()
+        val deadline = System.currentTimeMillis() + 500
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
         assertEquals("无变更不应重启节点", startsBefore, fake.callOrder.count { it == "start" })
     }
 
